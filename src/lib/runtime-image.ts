@@ -119,10 +119,13 @@ export const NATIVE_RUNTIME_IMAGE = 'log10x/edge-10x:latest';
  * symbol library as its own file. 1.1.184: compactFieldsForm takes
  * `labelled`, which writes each named field into the compact event's text as
  * a `CODE|VALUE` pair and sends the template once as a template record, and
- * the Splunk field profiles use it. Pinned by index digest.
+ * the Splunk field profiles use it. 1.1.185: the Forward input acknowledges
+ * each chunk once its records are done and bounds its open connections,
+ * pattern names say what kind of event a line is, and records written to a
+ * unix socket stay whole, templates first. Pinned by index digest.
  */
 export const EDGE_MANIFEST_IMAGE =
-  'log10x/edge-10x:1.1.184@sha256:5491830dcab25e4a3e4c2d0abc23a37a4072780606a9baee5083c9c9efb7530f';
+  'log10x/edge-10x:1.1.185@sha256:3cc4a56db10d7da0ea425f971bfc6589015b2ef9074f96a17e6578fff9fd4564';
 
 /** Aliases accepted by LOG10X_RUNTIME_IMAGE in place of a full image ref. */
 const NATIVE_ALIASES: ReadonlySet<string> = new Set(['native', 'runtime', 'edge']);
