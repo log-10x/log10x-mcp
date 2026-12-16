@@ -116,10 +116,13 @@ export const NATIVE_RUNTIME_IMAGE = 'log10x/edge-10x:latest';
  * (6) slices, the OTLP input reads the service from k8s.container.name,
  * under outputSoftDrop with receiverOptimize the lines routed to tier_down or
  * offload leave as their original text, and the release carries the security
- * symbol library as its own file. Pinned by index digest.
+ * symbol library as its own file. 1.1.184: compactFieldsForm takes
+ * `labelled`, which writes each named field into the compact event's text as
+ * a `CODE|VALUE` pair and sends the template once as a template record, and
+ * the Splunk field profiles use it. Pinned by index digest.
  */
 export const EDGE_MANIFEST_IMAGE =
-  'log10x/edge-10x:1.1.183@sha256:4f29ad1d29bf14868f58a3bb5d7c267289993c4824954aaa04631a8596eff9f4';
+  'log10x/edge-10x:1.1.184@sha256:5491830dcab25e4a3e4c2d0abc23a37a4072780606a9baee5083c9c9efb7530f';
 
 /** Aliases accepted by LOG10X_RUNTIME_IMAGE in place of a full image ref. */
 const NATIVE_ALIASES: ReadonlySet<string> = new Set(['native', 'runtime', 'edge']);
