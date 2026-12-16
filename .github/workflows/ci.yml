@@ -120,6 +120,8 @@ jobs:
         run: |
           npm ci
           npm run build
+      - name: Start Docker
+        run: docker info >/dev/null
       - name: Pack, install outside the repo, drive the engine
         run: |
           set -euo pipefail
