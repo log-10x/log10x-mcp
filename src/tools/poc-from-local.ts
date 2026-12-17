@@ -918,14 +918,14 @@ async function executePocFromLocalInner(args: PocFromLocalArgs): Promise<PocFrom
     // It replaces the old byte "droppable fraction" (which was destination-
     // blind and implicitly assumed drop, overstating e.g. 65% on a destination
     // whose real keep-everything lever was tier_down).
-    // A percent target is scale-invariant, so the sample solves as-is. A
-    // BUDGET is $/mo or GB/mo — the sample must be projected onto a 30-day
-    // month first or the comparison is meaningless. kubectl: the pull window;
-    // file: the files' span, over bytes scaled to the whole files.
+    // The plan states its events, bytes and dollars per 30-day month, so the
+    // sample is projected onto a month before solving, for a percent target as
+    // for a budget. kubectl: the pull window; file: the files' span, over bytes
+    // scaled to the whole files.
     let sampleWindowHours = fileSpan ? fileSpan.seconds / 3600 : windowHours;
     if (sampleWindowHours <= 0) sampleWindowHours = 1;
-    const monthScale = budgetCount > 0 ? (24 * 30) / sampleWindowHours : 1;
-    planSpanSeconds = Math.round((budgetCount > 0 ? 24 * 30 : sampleWindowHours) * 3600);
+    const monthScale = (24 * 30) / sampleWindowHours;
+    planSpanSeconds = 24 * 30 * 3600;
     const target: PlanTarget =
       args.budget_usd_monthly !== undefined
         ? { kind: 'usd_budget', value: args.budget_usd_monthly }
@@ -1254,7 +1254,7 @@ async function executePocFromLocalInner(args: PocFromLocalArgs): Promise<PocFrom
         caps_csv: built.capsCsv,
         actions_csv: built.actionsCsv,
         span_seconds: planSpanSeconds ?? Math.round(windowHoursForReport * 3600),
-        span_source: plan && budgetCount > 0 ? 'budget_month' : (fileSpan?.source ?? 'window'),
+        span_source: plan ? 'budget_month' : (fileSpan?.source ?? 'window'),
         reset_window_seconds: 240,
         unattributed_planned: built.unattributedPlanned,
       };

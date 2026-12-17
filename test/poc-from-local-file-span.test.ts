@@ -163,6 +163,9 @@ type PlanEnvelope = {
   };
 };
 
+/** The plan states its figures per 30-day month, whatever span the files cover. */
+const MONTH_SECONDS = 30 * 24 * 3600;
+
 /** Every tier_down row's cap equals the plan's bytes per 240 s over `spanSeconds`. */
 function assertCapsOverSpan(env: PlanEnvelope, spanSeconds: number): void {
   const policy = env.data.engine_policy;
@@ -182,7 +185,7 @@ function assertCapsOverSpan(env: PlanEnvelope, spanSeconds: number): void {
   assert.ok(checked > 0, `no tier_down cap rows to check in:\n${policy.caps_csv}`);
 }
 
-test('poc_from_local: a file whose lines span ten hours writes caps over 36,000 s', { skip }, async () => {
+test('poc_from_local: a file whose lines span ten hours is projected onto a month', { skip }, async () => {
   const file = join(tmpDir, 'ten-hours.log');
   await fs.writeFile(file, plainTenHourLines(3000).join('\n') + '\n');
   const env = (await executePocFromLocal({
@@ -193,10 +196,10 @@ test('poc_from_local: a file whose lines span ten hours writes caps over 36,000 
   })) as unknown as PlanEnvelope;
   assert.equal(env.data.span?.source, 'timestamps');
   assert.equal(env.data.span?.seconds, 36_000);
-  assert.equal(env.data.engine_policy?.span_seconds, 36_000);
-  assert.equal(env.data.engine_policy?.span_source, 'timestamps');
+  assert.equal(env.data.engine_policy?.span_seconds, MONTH_SECONDS);
+  assert.equal(env.data.engine_policy?.span_source, 'budget_month');
   assert.match(env.data.markdown, /Span: 10 hours \(36,000 s\), from the first to the last record timestamp/);
-  assertCapsOverSpan(env, 36_000);
+  assertCapsOverSpan(env, MONTH_SECONDS);
 });
 
 test('poc_from_local: a file with no timestamps uses `window` as the span', { skip }, async () => {
@@ -210,8 +213,25 @@ test('poc_from_local: a file with no timestamps uses `window` as the span', { sk
     target_percent_reduction: 40,
   })) as unknown as PlanEnvelope;
   assert.equal(env.data.span?.source, 'window');
-  assert.equal(env.data.engine_policy?.span_seconds, 36_000);
-  assert.equal(env.data.engine_policy?.span_source, 'window');
+  assert.equal(env.data.engine_policy?.span_seconds, MONTH_SECONDS);
+  assert.equal(env.data.engine_policy?.span_source, 'budget_month');
   assert.match(env.data.markdown, /Span: 10 hours \(36,000 s\), from the `window` argument/);
-  assertCapsOverSpan(env, 36_000);
+  assertCapsOverSpan(env, MONTH_SECONDS);
+});
+
+test('poc_from_local: a Datadog percent plan states its Flex move per month', { skip }, async () => {
+  const file = join(tmpDir, 'ten-hours-datadog.log');
+  const lines = plainTenHourLines(3000);
+  await fs.writeFile(file, lines.join('\n') + '\n');
+  const env = (await executePocFromLocal({
+    source: 'file',
+    path: file,
+    siem: 'datadog',
+    target_percent_reduction: 40,
+  })) as unknown as { data: { plan?: { perEventMove?: { events_moved: number; text: string } } } };
+  const move = env.data.plan?.perEventMove;
+  assert.ok(move, 'no perEventMove on a Datadog plan');
+  // Ten hours of lines is 1/72 of a month: the monthly move exceeds the whole file.
+  assert.ok(move.events_moved > lines.length, `events_moved ${move.events_moved} is not scaled to a month`);
+  assert.match(move.text, /a month out of the Standard index/);
 });

@@ -15,10 +15,48 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { patternDetailSchema, executePatternDetail, __testables } from '../src/tools/pattern-detail.js';
 import type { StructuredOutput } from '../src/lib/output-types.js';
 
 const { renderAsciiBarChart } = __testables;
+
+// A local Prometheus that answers every query with an empty result, so the
+// configured-environment path runs without reaching any live backend.
+async function withLocalPrometheus<T>(fn: () => Promise<T>): Promise<T> {
+  const server: Server = createServer((req, res) => {
+    res.setHeader('Content-Type', 'application/json');
+    const empty = req.url?.includes('/label/') || req.url?.includes('/series')
+      ? { status: 'success', data: [] }
+      : { status: 'success', data: { resultType: 'vector', result: [] } };
+    res.end(JSON.stringify(empty));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const { port } = server.address() as AddressInfo;
+  const home = mkdtempSync(join(tmpdir(), 'pattern-detail-'));
+  const saved = {
+    HOME: process.env.HOME,
+    LOG10X_METRICS_BACKEND_KIND: process.env.LOG10X_METRICS_BACKEND_KIND,
+    LOG10X_METRICS_URL: process.env.LOG10X_METRICS_URL,
+  };
+  process.env.HOME = home;
+  process.env.LOG10X_METRICS_BACKEND_KIND = 'prometheus';
+  process.env.LOG10X_METRICS_URL = `http://127.0.0.1:${port}`;
+  try {
+    return await fn();
+  } finally {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+    await new Promise<void>((resolve) => server.close(() => resolve()));
+    rmSync(home, { recursive: true, force: true });
+  }
+}
 
 // ── patternDetailSchema ────────────────────────────────────────────────────────
 
@@ -143,7 +181,7 @@ test('sample event truncation at 120 chars: short string is unchanged', () => {
 test('executePatternDetail: always returns a valid StructuredOutput envelope', async () => {
   // The tool fetches gracefully — all network calls return empty on failure.
   // So this path always produces a full envelope regardless of env state.
-  const out = await executePatternDetail({ pattern_hash: 'deadbeef0000' });
+  const out = await withLocalPrometheus(() => executePatternDetail({ pattern_hash: 'deadbeef0000', include_samples: false }));
   // Envelope must be a structured output (has schema_version).
   assert.ok(
     typeof out === 'object' && out !== null && 'schema_version' in out,
@@ -156,10 +194,10 @@ test('executePatternDetail: always returns a valid StructuredOutput envelope', a
 
 test('executePatternDetail: include_samples=false does not throw', async () => {
   // Should not throw regardless of SIEM availability.
-  const out = await executePatternDetail({
+  const out = await withLocalPrometheus(() => executePatternDetail({
     pattern_hash: 'cafebabe1234',
     include_samples: false,
-  });
+  }));
   assert.ok(typeof out === 'object' && out !== null);
   assert.equal(out.tool, 'log10x_pattern_detail');
 });
@@ -167,7 +205,7 @@ test('executePatternDetail: include_samples=false does not throw', async () => {
 // ── envelope data shape ────────────────────────────────────────────────────────
 
 test('executePatternDetail: data echoes pattern_hash', async () => {
-  const out = await executePatternDetail({ pattern_hash: 'testHash99' });
+  const out = await withLocalPrometheus(() => executePatternDetail({ pattern_hash: 'testHash99', include_samples: false }));
   const data = out.data as Record<string, unknown>;
   // buildChassisEnvelope nests the tool-specific PatternDetailEnvelope under
   // data.payload, so pattern_hash lives at out.data.payload.pattern_hash.
@@ -209,21 +247,23 @@ test('renderAsciiBarChart: capped at maxBarWidth columns of blocks per row', () 
 // ── actions[] ─────────────────────────────────────────────────────────────────
 
 test('pattern_detail: actions[] includes log10x_preview_filter entry', async () => {
-  const out = await executePatternDetail({ pattern_hash: 'deadbeef0000' });
+  const out = await withLocalPrometheus(() => executePatternDetail({ pattern_hash: 'deadbeef0000', include_samples: false }));
   const actions = (out as StructuredOutput & { actions?: Array<{ tool: string }> }).actions ?? [];
   const found = actions.some((a) => a.tool === 'log10x_preview_filter');
   assert.ok(found, 'Expected a log10x_preview_filter entry in actions[]');
 });
 
 test('pattern_detail: actions[] includes log10x_configure_engine entry', async () => {
-  const out = await executePatternDetail({ pattern_hash: 'deadbeef0000' });
+  const out = await withLocalPrometheus(() => executePatternDetail({ pattern_hash: 'deadbeef0000', include_samples: false }));
   const actions = (out as StructuredOutput & { actions?: Array<{ tool: string }> }).actions ?? [];
   const found = actions.some((a) => a.tool === 'log10x_configure_engine');
   assert.ok(found, 'Expected a log10x_configure_engine entry in actions[]');
 });
 
 test('pattern_detail: actions[] includes log10x_pattern_examples entry with pattern arg', async () => {
-  const out = await executePatternDetail({ pattern_hash: 'deadbeef0000' });
+  const out = await withLocalPrometheus(() =>
+    executePatternDetail({ pattern_hash: 'deadbeef0000', include_samples: false })
+  );
   const actions = (out as StructuredOutput & { actions?: Array<{ tool: string; args: Record<string, unknown>; role: string }> }).actions ?? [];
   const entry = actions.find((a) => a.tool === 'log10x_pattern_examples');
   assert.ok(entry !== undefined, 'Expected a log10x_pattern_examples entry in actions[]');
