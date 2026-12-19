@@ -1,47 +1,45 @@
 /**
- * Cross-platform best-effort browser launcher.
+ * Cross-platform best-effort browser launcher for the sign-in page.
  *
- * We can't depend on the `open` npm package because adding a runtime
- * dep for a single shell-out is overkill. The OS-native commands work
- * everywhere we ship: `open` on macOS, `xdg-open` on Linux, `start` on
- * Windows.
- *
- * Returns whether the launch was attempted successfully. We don't
- * actually know if the browser opened (the user might be over SSH,
- * in a container, or have no graphical environment), so the caller
- * MUST always also print the URL so the user can open it manually.
+ * Only an https URL on the Auth0 domain is opened; anything else returns
+ * false without spawning a process. The caller always prints the URL too,
+ * because a launch can succeed with no browser appearing (SSH, containers,
+ * headless hosts).
  */
 import { spawn } from 'child_process';
+import { LOG10X_AUTH0_DOMAIN } from './auth0-device-flow.js';
 
-export function tryOpenBrowser(url: string): boolean {
+export function isOpenableUrl(url: string, allowedHost: string = LOG10X_AUTH0_DOMAIN): boolean {
+  let parsed: URL;
   try {
-    const platform = process.platform;
+    parsed = new URL(url);
+  } catch {
+    return false;
+  }
+  return parsed.protocol === 'https:' && parsed.host === allowedHost.toLowerCase();
+}
+
+export function tryOpenBrowser(url: string, allowedHost: string = LOG10X_AUTH0_DOMAIN): boolean {
+  if (!isOpenableUrl(url, allowedHost)) return false;
+  const target = new URL(url).href;
+  try {
     let cmd: string;
     let args: string[];
-    if (platform === 'darwin') {
+    if (process.platform === 'darwin') {
       cmd = 'open';
-      args = [url];
-    } else if (platform === 'win32') {
-      // `start` is a cmd.exe builtin, not a standalone binary. The
-      // empty-string first arg is a Windows-ism: `start ""` treats the
-      // URL as the target instead of a window title.
-      cmd = 'cmd';
-      args = ['/c', 'start', '""', url];
+      args = [target];
+    } else if (process.platform === 'win32') {
+      // rundll32 takes the URL as a plain argument, with no cmd.exe parsing.
+      cmd = 'rundll32';
+      args = ['url.dll,FileProtocolHandler', target];
     } else {
-      // Linux / FreeBSD / etc.
       cmd = 'xdg-open';
-      args = [url];
+      args = [target];
     }
 
-    const child = spawn(cmd, args, {
-      detached: true,
-      stdio: 'ignore',
-    });
-    child.unref();
-    // We don't await — child fires-and-forgets. If the binary doesn't
-    // exist, spawn emits an `error` event asynchronously; we swallow
-    // it because the caller is also showing the URL in the tool result.
+    const child = spawn(cmd, args, { detached: true, stdio: 'ignore' });
     child.on('error', () => {});
+    child.unref();
     return true;
   } catch {
     return false;

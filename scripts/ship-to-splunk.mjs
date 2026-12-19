@@ -3,14 +3,16 @@
  * (HTTP Event Collector). Simpler than mounting files into the container.
  *
  * Usage:
- *   node scripts/ship-to-splunk.mjs <HEC_TOKEN> [events=60000] [host=localhost:8088]
+ *   node scripts/ship-to-splunk.mjs <HEC_TOKEN> [events=60000] [url]
+ *
+ * TLS certificates are verified. For a local container with a self-signed
+ * certificate, set SPLUNK_INSECURE_TLS=1 to skip verification.
  *
  * HEC endpoint: https://<host>:8088/services/collector/event
  * (Splunk Docker image exposes HEC on 8088 by default.)
  */
 import { createReadStream } from 'fs';
 import { createInterface } from 'readline';
-import https from 'https';
 
 const FILE = '/Users/talweiss/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
 const HEC_TOKEN = process.argv[2];
@@ -22,7 +24,10 @@ if (!HEC_TOKEN) {
   process.exit(2);
 }
 
-const agent = new https.Agent({ rejectUnauthorized: false });
+const INSECURE_TLS = process.env.SPLUNK_INSECURE_TLS === '1';
+const dispatcher = INSECURE_TLS
+  ? new (await import('undici')).Agent({ connect: { rejectUnauthorized: !INSECURE_TLS } })
+  : undefined;
 
 async function postBatch(batchBody) {
   const res = await fetch(HEC_URL, {
@@ -32,8 +37,7 @@ async function postBatch(batchBody) {
       'Content-Type': 'application/json',
     },
     body: batchBody,
-    // @ts-ignore — undici dispatcher
-    dispatcher: new (await import('undici')).Agent({ connect: { rejectUnauthorized: false } }),
+    ...(dispatcher ? { dispatcher } : {}),
   });
   if (!res.ok) {
     throw new Error(`HEC ${res.status}: ${(await res.text()).slice(0, 200)}`);
