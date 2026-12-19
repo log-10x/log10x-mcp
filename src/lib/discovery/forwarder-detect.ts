@@ -22,9 +22,25 @@
 
 import type { ForwarderKind, Log10xAppKind } from './types.js';
 
-/** Heuristic forwarder classifier. Order matters — specific before generic. */
-export function classifyForwarderImage(image: string): ForwarderKind {
+/**
+ * Heuristic forwarder classifier. Order matters — specific before generic.
+ *
+ * The Cribl image `cribl/cribl` runs the Leader, Stream Workers and Edge
+ * alike, so a Cribl workload counts as `cribl-stream` only when its labels or
+ * Helm chart name the Worker Group chart, `logstream-workergroup`.
+ */
+export function classifyForwarderImage(
+  image: string,
+  labels: Record<string, string> = {},
+  helmChart?: string
+): ForwarderKind {
   const s = image.toLowerCase();
+  if (s.includes('cribl/cribl')) {
+    const chart = [helmChart ?? '', labels['helm.sh/chart'] ?? '', labels['app.kubernetes.io/name'] ?? '']
+      .join(' ')
+      .toLowerCase();
+    return chart.includes('logstream-workergroup') ? 'cribl-stream' : 'unknown';
+  }
   // fluent-bit must be checked BEFORE fluentd because "fluent-bit" contains "fluent".
   if (s.includes('fluent-bit') || s.includes('fluentbit')) return 'fluentbit';
   if (s.includes('fluentd') || s.includes('fluent/fluentd')) return 'fluentd';

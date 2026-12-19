@@ -378,7 +378,7 @@ async function probeWorkloadsInNamespace(
     // are never forwarders — they're batch workloads.
     if (workloadKind === 'CronJob') return;
     for (const c of containers ?? []) {
-      const kind: ForwarderKind = classifyForwarderImage(c.image);
+      const kind: ForwarderKind = classifyForwarderImage(c.image, labels, helmRel?.chart);
       if (kind !== 'unknown') {
         forwarders.push({
           kind,
