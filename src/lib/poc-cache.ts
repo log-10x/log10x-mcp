@@ -138,7 +138,7 @@ export function readCachedEvents(dir: string): unknown[] {
   const out: unknown[] = [];
   let fd = -1;
   try {
-    fd = openSync(path, 'r');
+    fd = openSync(path, 'r', PRIVATE_FILE_MODE);
   } catch {
     return out;
   }
