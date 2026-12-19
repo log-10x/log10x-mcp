@@ -1133,7 +1133,7 @@ function buildVendorQuery(
   service?: string,
   severity?: string,
 ): string {
-  const phrases = tokens.map((t) => `"${t.replace(/"/g, '\\"')}"`);
+  const phrases = tokens.map((t) => `"${t.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
   switch (vendor) {
     case 'splunk': {
       // SPL: phrases AND'd by default. Service/severity filters are
@@ -1169,9 +1169,9 @@ function buildVendorQuery(
       // term '@'". See eval/gaps/MCP_cloudwatch_filterpattern_syntax_mismatch.md
       // for the full diagnosis. Filter-pattern reference:
       // https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/FilterAndPatternSyntax.html
-      const quotedPhrases = tokens.map((t) => `"${t.replace(/"/g, '\\"')}"`);
+      const quotedPhrases = tokens.map((t) => `"${t.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
       const parts: string[] = quotedPhrases;
-      if (severity) parts.push(`"${severity.replace(/"/g, '\\"')}"`);
+      if (severity) parts.push(`"${severity.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
       return parts.join(' ');
     }
     default:
