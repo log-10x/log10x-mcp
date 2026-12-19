@@ -15,7 +15,7 @@
  * `LABELS.hash`; anything else selects on `LABELS.pattern`.
  */
 
-import { LABELS } from './promql.js';
+import { LABELS, escapeLabel } from './promql.js';
 
 /**
  * Canonical regex for a `tenx_hash` value. Mirrors the output shape of
@@ -44,7 +44,7 @@ export function buildPatternAnchorRateQuery(
   metricsEnv: string,
   rangeSec: number,
 ): string {
-  const escaped = anchor.replace(/"/g, '\\"');
+  const escaped = escapeLabel(anchor);
   const selectorLabel = looksLikePatternHash(anchor) ? LABELS.hash : LABELS.pattern;
   return (
     `sum(rate(all_events_summaryBytes_total{` +

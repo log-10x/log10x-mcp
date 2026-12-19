@@ -22,7 +22,7 @@
 import { z } from 'zod';
 import { loadEnvironments, type EnvConfig } from '../lib/environments.js';
 import { queryInstant } from '../lib/api.js';
-import { LABELS } from '../lib/promql.js';
+import { LABELS, escapeLabel } from '../lib/promql.js';
 import { resolveMetricsEnv } from '../lib/resolve-env.js';
 import {
   parsePrometheusValue,
@@ -269,7 +269,7 @@ async function fetchServiceBytes(
     const metricsEnv = await resolveMetricsEnv(env);
     const q =
       `sum(increase(all_events_summaryBytes_total{` +
-      `${LABELS.service}="${service.replace(/"/g, '\\"')}",` +
+      `${LABELS.service}="${escapeLabel(service)}",` +
       `${LABELS.env}="${metricsEnv}"}[30d]))`;
     const res = await queryInstant(env, q);
     if (res.status === 'success' && res.data.result.length > 0) {

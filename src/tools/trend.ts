@@ -9,7 +9,7 @@ import type { EnvConfig } from '../lib/environments.js';
 import { iQueryInstant, iQueryRange, QUERY_BUDGET } from '../lib/interactive-query.js';
 import { formatPatternLabel } from '../lib/pattern-label.js';
 import * as pql from '../lib/promql.js';
-import { LABELS } from '../lib/promql.js';
+import { LABELS, escapeLabel } from '../lib/promql.js';
 import { bytesToCost, buildDisclosedDollarValue, type DisclosedDollarValue, parsePrometheusValue } from '../lib/cost.js';
 import { resolveMetricsEnv } from '../lib/resolve-env.js';
 import { fmtDollar, fmtPattern, fmtBytes, fmtDisclosedDollar, parseTimeframe, costPeriodLabel, normalizePattern } from '../lib/format.js';
@@ -180,7 +180,7 @@ export async function executeTrend(
       // discarded — so a [1h] window is enough and the budget is cheap.
       const q =
         `topk(1, sum by (${LABELS.pattern}) (increase(all_events_summaryBytes_total{` +
-        `${LABELS.hash}="${args.pattern_hash.replace(/"/g, '\\"')}",` +
+        `${LABELS.hash}="${escapeLabel(args.pattern_hash)}",` +
         `${LABELS.env}="${metricsEnv}"}[1h])))`;
       const res = await iQueryInstant(env, q, QUERY_BUDGET.cheap);
       recordQuery(chassisTelemetry);

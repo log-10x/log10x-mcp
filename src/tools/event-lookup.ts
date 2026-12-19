@@ -11,7 +11,7 @@ import type { EnvConfig } from '../lib/environments.js';
 import { iQueryInstant, QUERY_BUDGET } from '../lib/interactive-query.js';
 import { boundedFanout } from '../lib/concurrency.js';
 import * as pql from '../lib/promql.js';
-import { LABELS } from '../lib/promql.js';
+import { LABELS, escapeLabel } from '../lib/promql.js';
 import { bytesToCost, parsePrometheusValue, buildDisclosedDollarValue, type DisclosedDollarValue } from '../lib/cost.js';
 import { resolveRate, destinationFromEnvAnalyzer } from '../lib/rate-resolution.js';
 import { resolveMetricsEnv } from '../lib/resolve-env.js';
@@ -241,7 +241,7 @@ async function executeEventLookupInner(
   let inputPattern = args.pattern;
   if (args.tenxHash) {
     const h = args.tenxHash.trim();
-    const q = `count by (${LABELS.pattern}) (increase(all_events_summaryBytes_total{${LABELS.hash}="${h.replace(/"/g, '\\"')}",${LABELS.env}="${metricsEnv}"}[${tf.range}]))`;
+    const q = `count by (${LABELS.pattern}) (increase(all_events_summaryBytes_total{${LABELS.hash}="${escapeLabel(h)}",${LABELS.env}="${metricsEnv}"}[${tf.range}]))`;
     const r = await iQueryInstant(env, q, QUERY_BUDGET.cheap);
     const top = r && r.status === 'success'
       ? r.data.result
@@ -528,7 +528,7 @@ async function formatResults(
   try {
     let hashToQuery: string | undefined = resolvedFromHash;
     if (!hashToQuery) {
-      const hq = `topk(1, sum by (${LABELS.hash}) (increase(all_events_summaryBytes_total{${LABELS.pattern}="${pattern.replace(/"/g, '\\"')}",${LABELS.env}="${metricsEnv}"}[24h])))`;
+      const hq = `topk(1, sum by (${LABELS.hash}) (increase(all_events_summaryBytes_total{${LABELS.pattern}="${escapeLabel(pattern)}",${LABELS.env}="${metricsEnv}"}[24h])))`;
       const hr = await iQueryInstant(env, hq, QUERY_BUDGET.cheap);
       if (hr && hr.status === 'success' && hr.data.result.length > 0) {
         const h = hr.data.result[0].metric[LABELS.hash];
