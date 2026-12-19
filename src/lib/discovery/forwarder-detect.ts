@@ -27,7 +27,8 @@ import type { ForwarderKind, Log10xAppKind } from './types.js';
  *
  * The Cribl image `cribl/cribl` runs the Leader, Stream Workers and Edge
  * alike, so a Cribl workload counts as `cribl-stream` only when its labels or
- * Helm chart name the Worker Group chart, `logstream-workergroup`.
+ * Helm chart name the Worker Group chart, `logstream-workergroup`, and as
+ * `cribl-edge` only when they name the `edge` chart.
  */
 export function classifyForwarderImage(
   image: string,
@@ -36,10 +37,13 @@ export function classifyForwarderImage(
 ): ForwarderKind {
   const s = image.toLowerCase();
   if (s.includes('cribl/cribl')) {
-    const chart = [helmChart ?? '', labels['helm.sh/chart'] ?? '', labels['app.kubernetes.io/name'] ?? '']
-      .join(' ')
-      .toLowerCase();
-    return chart.includes('logstream-workergroup') ? 'cribl-stream' : 'unknown';
+    const names = [helmChart ?? '', labels['helm.sh/chart'] ?? '', labels['app.kubernetes.io/name'] ?? ''].map((n) =>
+      n.toLowerCase()
+    );
+    if (names.some((n) => n.includes('logstream-workergroup'))) return 'cribl-stream';
+    // The chart name with its version, `edge-4.21.2`, or the bare name label.
+    if (names.some((n) => /^edge(-\d[\w.+-]*)?$/.test(n))) return 'cribl-edge';
+    return 'unknown';
   }
   // fluent-bit must be checked BEFORE fluentd because "fluent-bit" contains "fluent".
   if (s.includes('fluent-bit') || s.includes('fluentbit')) return 'fluentbit';
