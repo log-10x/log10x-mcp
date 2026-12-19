@@ -46,11 +46,12 @@ import {
   type OutputDestination,
   type ForwarderSpec,
 } from './reporter-forwarders.js';
+import type { CriblPlanOptions } from './cribl.js';
 
 export type AdvisorApp = 'reporter' | 'receiver';
 
 /** Receiver forwarders whose overlay renders the Splunk compact-mode outputs. */
-export const SPLUNK_COMPACT_FORWARDERS: ForwarderKind[] = ['fluentbit', 'fluentd'];
+export const SPLUNK_COMPACT_FORWARDERS: ForwarderKind[] = ['fluentbit', 'fluentd', 'cribl-stream'];
 
 /**
  * Deployment shape — orthogonal to forwarder kind.
@@ -170,6 +171,8 @@ export interface ReporterAdviseArgs {
    * a demo JWT: both verify offline.
    */
   airgapped?: boolean;
+  /** Cribl Stream: the compact index, source filter, Splunk HEC Destination and field profile. */
+  cribl?: CriblPlanOptions;
   /** Skip install — for users who just want verify or teardown guidance. */
   skipInstall?: boolean;
   /** Skip teardown. */
@@ -265,7 +268,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   // indexed fields. The overlays render that for these forwarders only.
   if (effectiveOptimize && destination === 'splunk' && !SPLUNK_COMPACT_FORWARDERS.includes(forwarder)) {
     blockers.push(
-      `optimize=true with destination=splunk is configured for ${SPLUNK_COMPACT_FORWARDERS.join(' and ')} receivers, not ${forwarder}. Use one of those forwarders, or drop \`optimize\` and price tier_down/offload with \`log10x_estimate_savings\`.`
+      `optimize=true with destination=splunk is configured for ${SPLUNK_COMPACT_FORWARDERS.join(', ')} receivers, not ${forwarder}. Use one of those forwarders, or drop \`optimize\` and price tier_down/offload with \`log10x_estimate_savings\`.`
     );
   }
   // logstash receiver path is supported via the upstream elastic/logstash
@@ -290,7 +293,15 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
       'No licence choice reached the plan: pass a license JWT via `license_jwt` (a user-scoped one from `POST /api/v1/license`, or a 1-node 14-day demo from `POST /api/v1/license/demo`), or pass `builtinLicense: true` to run the engine on its built-in Free tier (up to 10 nodes, no expiry, airgapped). Teardown and verify plans work without either.'
     );
   }
-  if (destination === 'splunk' && !args.splunkHecToken && !args.skipInstall) {
+  // A Cribl Worker Group carries its compact events to Splunk only: its
+  // from_tenx Pipeline writes them as the Splunk events the Log10x App reads.
+  if (app === 'receiver' && forwarder === 'cribl-stream' && !(destination === 'splunk' && effectiveOptimize)) {
+    blockers.push(
+      'The Cribl Stream Receiver sends compact events to Splunk through the Worker Group\'s Splunk HEC Destination, which the Log10x App expands. Use destination=splunk with optimize=true.'
+    );
+  }
+  // Cribl's Splunk HEC Destination holds the token, not these values.
+  if (destination === 'splunk' && forwarder !== 'cribl-stream' && !args.splunkHecToken && !args.skipInstall) {
     blockers.push('destination=splunk requires `splunk_hec_token`.');
   }
 
@@ -753,6 +764,7 @@ function buildInstallSteps(opts: {
   engineEnv?: Array<[string, string]>;
   /** Receiver only: pull the policy files from git (GH_ENABLED) instead of the ConfigMap. */
   policyGit?: PolicyGitDelivery;
+  cribl?: CriblPlanOptions;
 }): PlanStep[] {
   const {
     spec,
@@ -870,6 +882,7 @@ function buildInstallSteps(opts: {
       backendCredentials,
       airgapped,
       installMode,
+      cribl: opts.cribl,
       ...(app === 'receiver' ? { engineOptions: opts.engineOptions, engineEnv: opts.engineEnv, policyGit: opts.policyGit } : {}),
     }),
     language: 'yaml' as const,
@@ -947,6 +960,10 @@ function buildInstallSteps(opts: {
     ],
     expectDurationSec: 600,
   });
+
+  if (spec.postInstallSteps) {
+    steps.push(...spec.postInstallSteps({ cribl: opts.cribl }));
+  }
 
   return steps;
 }

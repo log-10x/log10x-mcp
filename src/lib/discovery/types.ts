@@ -16,6 +16,7 @@ export type ForwarderKind =
   | 'logstash'
   | 'otel-collector'
   | 'vector'
+  | 'cribl-stream'
   | 'unknown';
 
 /** Log10x apps we look for already being installed. */
@@ -482,6 +483,8 @@ export interface WizardSession {
   serviceActions?: Record<string, 'tier_down' | 'offload'>;
   /** Pull the policy files from git instead of the ConfigMap. */
   policyGit?: { repo: string; branch: string; tokenSecretName: string };
+  /** Cribl Stream: the Splunk values the Cribl objects and the engine arguments carry. */
+  cribl?: { compactIndex?: string; sourceFilter?: string; splunkDestination?: string; fieldProfile?: string };
   /** Last-updated timestamp for diagnostics. */
   updatedAt: string;
 }

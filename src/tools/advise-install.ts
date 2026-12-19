@@ -73,6 +73,7 @@ import {
   BACKEND_ENV_SPECS,
   defaultSecretNameFor,
 } from '../lib/advisor/reporter-forwarders.js';
+import { SPLUNK_FIELD_PROFILES, type CriblPlanOptions } from '../lib/advisor/cribl.js';
 import { lambdaOtelExtensionRecipe, azureStreamsRecipe } from '../lib/offload-recipes.js';
 import { buildFleetDefaultStep } from '../lib/advisor/fleet-default-step.js';
 import { CEILING_MIN_ENGINE, engineReadsCeiling, receiverFleetValues } from '../lib/fleet-default-install.js';
@@ -83,8 +84,8 @@ import { buildEnvelope, type StructuredOutput, type ActionRole } from '../lib/ou
 
 // Forwarders the Receiver wizard knows how to install into. All entries
 // use the official upstream chart for their forwarder — no forked
-// log10x charts are served from the wizard. Five use the sidecar
-// pattern (extraContainers + extraVolumes); filebeat uses image swap
+// log10x charts are served from the wizard. Six use the sidecar
+// pattern (extraContainers); filebeat uses image swap
 // against `elastic/filebeat` (the engine runs as a child of filebeat's
 // entrypoint inside the same container — see RECEIVER_FORWARDER_SPECS
 // for the per-forwarder integrationMode docstring).
@@ -95,6 +96,7 @@ const SUPPORTED_FORWARDERS = [
   'logstash',
   'otel-collector',
   'vector',
+  'cribl-stream',
 ] as const;
 const SUPPORTED_BACKENDS: MetricsBackendKind[] = [
   'log10x',
@@ -260,6 +262,30 @@ export const adviseInstallSchema = {
     .record(z.string(), z.enum(['tier_down', 'offload']))
     .optional()
     .describe('Datadog Receiver: where each service\'s lines over its limit go, as the POC report or log10x_configure_engine planned them. Any `offload` keeps half of the error lines over a limit in Standard on engines before 1.1.146 (S3 has no monitors).'),
+  cribl: z
+    .object({
+      compact_index: z
+        .string()
+        .regex(/^[a-z0-9_][a-z0-9_-]*$/, 'a Splunk index name')
+        .optional()
+        .describe('The Splunk index for the compact events.'),
+      source_filter: z
+        .string()
+        .min(1)
+        .optional()
+        .describe("The Cribl filter expression for the sources sent to Log10x, such as `sourcetype=='XmlWinEventLog'`."),
+      splunk_destination: z
+        .string()
+        .regex(/^[A-Za-z0-9_-]+$/, 'a Cribl Destination id')
+        .optional()
+        .describe('The id of the Worker Group\'s Splunk HEC Destination.'),
+      field_profile: z
+        .enum(SPLUNK_FIELD_PROFILES)
+        .optional()
+        .describe('The field profile for the chosen sources: the fields their Splunk add-on reads, kept as indexed fields.'),
+    })
+    .optional()
+    .describe('Receiver with `forwarder: "cribl-stream"`: the Splunk values the plan fills into the Cribl objects and the engine arguments. Each one left out stays a placeholder in the plan.'),
   k8s_team_label: z
     .string()
     .optional()
@@ -1149,6 +1175,15 @@ export async function executeAdviseInstall(
       ? { repo: args.policy_git.repo, branch: args.policy_git.branch ?? 'log10x-policy', tokenSecretName: args.policy_git.token_secret ?? 'log10x-policy-git' }
       : undefined,
     serviceActions: args.service_actions,
+    cribl: args.cribl
+      ? {
+          ...(prior?.cribl ?? {}),
+          ...(args.cribl.compact_index !== undefined ? { compactIndex: args.cribl.compact_index } : {}),
+          ...(args.cribl.source_filter !== undefined ? { sourceFilter: args.cribl.source_filter } : {}),
+          ...(args.cribl.splunk_destination !== undefined ? { splunkDestination: args.cribl.splunk_destination } : {}),
+          ...(args.cribl.field_profile !== undefined ? { fieldProfile: args.cribl.field_profile } : {}),
+        }
+      : undefined,
     fleetDefault: args.fleet_default
       ? {
           ...(prior?.fleetDefault ?? {}),
@@ -2278,15 +2313,21 @@ async function renderInstallPlan(
     lines.push('');
   }
 
-  // Destination defaults to `mock` — the install wizard no longer asks
-  // for a forwarder-event destination (the user's existing forwarder
-  // still controls where events go; the overlay is additive with a
-  // documented placeholder for them to wire their own destination).
-  const destination: OutputDestination = 'mock';
   // session.app is constrained to 'reporter' | 'receiver' by the schema
   // — defaulting to 'reporter' below is just to satisfy the type-narrower
   // when session.app is undefined (unreachable after Q1 is answered).
   const app = session.app ?? 'reporter';
+  // Destination defaults to `mock` — the install wizard no longer asks
+  // for a forwarder-event destination (the user's existing forwarder
+  // still controls where events go; the overlay is additive with a
+  // documented placeholder for them to wire their own destination).
+  // A Cribl Worker Group's Receiver compacts for Splunk, through the Worker
+  // Group's own Splunk HEC Destination.
+  const criblSplunk =
+    app === 'receiver' &&
+    (session.forwarder ?? snapshot.recommendations.existingForwarder) === 'cribl-stream' &&
+    session.logDestination === undefined;
+  const destination: OutputDestination = criblSplunk ? 'splunk' : 'mock';
 
   // Receiver values for a Datadog fleet default and a team label, each written
   // only on an engine that declares its options (an undeclared option fails
@@ -2339,6 +2380,7 @@ async function renderInstallPlan(
     backends: session.backends,
     backendCredentials: session.backendCredentials,
     airgapped: session.airgapped,
+    ...(criblSplunk ? { optimize: true, cribl: session.cribl as CriblPlanOptions | undefined } : {}),
     skipInstall: action === 'verify' || action === 'teardown',
     skipVerify: action === 'install' || action === 'teardown',
     skipTeardown: action === 'install' || action === 'verify',

@@ -391,8 +391,10 @@ async function detectCapabilities(snapshotId?: string): Promise<Capabilities> {
       // otel-collector / unknown. Only fill in if a higher-priority
       // source (envs.json or env-var) didn't already declare one — those
       // are user-explicit and should win.
-      if (!out.forwarderKind && snap.recommendations.existingForwarder) {
-        out.forwarderKind = snap.recommendations.existingForwarder;
+      // Cribl Stream has no forwarder drop snippet here.
+      const detected = snap.recommendations.existingForwarder;
+      if (!out.forwarderKind && detected && detected !== 'cribl-stream') {
+        out.forwarderKind = detected;
         out.sources.forwarder = 'snapshot';
       }
     }
