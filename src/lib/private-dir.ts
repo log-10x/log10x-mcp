@@ -37,7 +37,7 @@ export function resolveStateDir(override: string | undefined, privateDefault: st
 
 /** Reads a file and its mtime through one descriptor, so both describe the same file. */
 export function readWithMtime(path: string): { mtime: number; raw: string } {
-  const fd = openSync(path, 'r');
+  const fd = openSync(path, 'r', PRIVATE_FILE_MODE);
   try {
     return { mtime: fstatSync(fd).mtimeMs, raw: readFileSync(fd, 'utf8') };
   } finally {
