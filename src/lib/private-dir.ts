@@ -6,7 +6,7 @@
  * `ensurePrivateDir` creates the directory with mode 0700 and refuses one that
  * is a symlink or belongs to another user, so callers never write into it.
  */
-import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
+import { chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync } from 'node:fs';
 
 export const PRIVATE_FILE_MODE = 0o600;
 
@@ -33,4 +33,14 @@ export function resolveStateDir(override: string | undefined, privateDefault: st
     return override;
   }
   return ensurePrivateDir(privateDefault);
+}
+
+/** Reads a file and its mtime through one descriptor, so both describe the same file. */
+export function readWithMtime(path: string): { mtime: number; raw: string } {
+  const fd = openSync(path, 'r');
+  try {
+    return { mtime: fstatSync(fd).mtimeMs, raw: readFileSync(fd, 'utf8') };
+  } finally {
+    closeSync(fd);
+  }
 }

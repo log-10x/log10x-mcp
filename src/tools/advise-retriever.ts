@@ -267,10 +267,10 @@ export interface RetrieverWizardSession {
 
 // ── Persisted retriever session helpers ─────────────────────────────────────
 
-import { readFileSync, writeFileSync, statSync, unlinkSync } from 'node:fs';
+import { writeFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PRIVATE_FILE_MODE, resolveStateDir } from '../lib/private-dir.js';
+import { PRIVATE_FILE_MODE, readWithMtime, resolveStateDir } from '../lib/private-dir.js';
 
 const TTL_MS = 30 * 60 * 1000;
 
@@ -291,12 +291,11 @@ function getRetrieverSession(snapshotId: string): RetrieverWizardSession | undef
   if (mem) return mem;
   try {
     const p = retrieverSessionPath(snapshotId);
-    const mtime = statSync(p).mtimeMs;
+    const { mtime, raw } = readWithMtime(p);
     if (Date.now() - mtime > TTL_MS) {
       try { unlinkSync(p); } catch { /* ignore */ }
       return undefined;
     }
-    const raw = readFileSync(p, 'utf8');
     const s = JSON.parse(raw) as RetrieverWizardSession;
     retrieverSessionStore.set(snapshotId, s);
     return s;

@@ -15,7 +15,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync, writeFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { PRIVATE_FILE_MODE, resolveStateDir } from '../private-dir.js';
+import { PRIVATE_FILE_MODE, readWithMtime, resolveStateDir } from '../private-dir.js';
 import type { DiscoverySnapshot, WizardSession } from './types.js';
 
 interface Entry {
@@ -98,12 +98,11 @@ export function getSnapshot(id: string): DiscoverySnapshot | undefined {
   // Disk fallback.
   try {
     const p = join(diskDir(), `${id}.json`);
-    const mtime = statSync(p).mtimeMs;
+    const { mtime, raw } = readWithMtime(p);
     if (now - mtime > TTL_MS) {
       unlinkSync(p);
       return undefined;
     }
-    const raw = readFileSync(p, 'utf8');
     const snap = JSON.parse(raw) as DiscoverySnapshot;
     // Also try to load any wizard session that was persisted alongside.
     let session: WizardSession | undefined;

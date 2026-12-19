@@ -126,7 +126,7 @@ const PURE_PUNCT_RE = /^[\s\t.,;:/\\|()[\]{}<>"'`~!@#$%^&*+=-]*$/;
  * the JSON key, then emit `<key>_partN` with `json_key_composite` source
  * and `medium` confidence (not `high` — the slot isn't the whole value).
  */
-const COMPOSITE_SUFFIX_RE = /(?:\$\d+[^"{},\s]*)+$/;
+const COMPOSITE_SUFFIX_RE = /\$\d+[^"{},\s]*$/;
 
 function toSnakeCase(s: string): string {
   return s
