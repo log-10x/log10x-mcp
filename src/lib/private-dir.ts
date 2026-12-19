@@ -18,7 +18,7 @@ export function ensurePrivateDir(dir: string): string {
   }
   const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
   if (uid !== undefined && st.uid !== uid) {
-    throw new Error(`${dir} belongs to another user; remove it or point the matching LOG10X_* directory variable elsewhere`);
+    throw new Error(`${dir} belongs to another user`);
   }
   if (uid !== undefined && (st.mode & 0o077) !== 0) {
     chmodSync(dir, 0o700);
