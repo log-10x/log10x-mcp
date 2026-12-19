@@ -24,8 +24,10 @@
  */
 
 import { createHash } from 'crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, statSync, openSync, writeSync, readSync, closeSync } from 'fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync, statSync, openSync, writeSync, readSync, closeSync } from 'fs';
+import { tmpdir } from 'os';
 import { join } from 'path';
+import { PRIVATE_FILE_MODE, resolveStateDir } from './private-dir.js';
 
 const CACHE_ROOT = process.env.LOG10X_POC_CACHE_DIR || '/tmp/log10x-poc-cache';
 
@@ -65,6 +67,12 @@ export function computeCacheKey(args: CacheKeyArgs): string {
 }
 
 export function getOrCreateCacheDir(key: string): CacheEntry {
+  try {
+    resolveStateDir(process.env.LOG10X_POC_CACHE_DIR, CACHE_ROOT);
+  } catch {
+    // The shared root is unusable; run uncached in a fresh private directory.
+    return { key, dir: mkdtempSync(join(tmpdir(), 'log10x-poc-cache-')), preExisted: false, ageSeconds: 0 };
+  }
   const dir = join(CACHE_ROOT, key);
   if (existsSync(dir)) {
     let ageSeconds = 0;
@@ -100,7 +108,7 @@ export function writeCachedEvents(dir: string, events: unknown[]): void {
   // file remains valid line-delimited JSON.
   const fd = (() => {
     try {
-      return openSync(join(dir, EVENTS_FILENAME), 'w');
+      return openSync(join(dir, EVENTS_FILENAME), 'w', PRIVATE_FILE_MODE);
     } catch {
       return -1;
     }
@@ -201,9 +209,9 @@ export function writeCachedTemplaterOutput(dir: string, out: CachedTemplaterOutp
   const t = join(dir, TEMPLATER_SUBDIR);
   try {
     mkdirSync(t, { recursive: true });
-    writeFileSync(join(t, 'templates.json'), out.templatesJson);
-    writeFileSync(join(t, 'encoded.log'), out.encodedLog);
-    writeFileSync(join(t, 'aggregated.csv'), out.aggregatedCsv);
+    writeFileSync(join(t, 'templates.json'), out.templatesJson, { mode: PRIVATE_FILE_MODE });
+    writeFileSync(join(t, 'encoded.log'), out.encodedLog, { mode: PRIVATE_FILE_MODE });
+    writeFileSync(join(t, 'aggregated.csv'), out.aggregatedCsv, { mode: PRIVATE_FILE_MODE });
   } catch {
     // ignore
   }

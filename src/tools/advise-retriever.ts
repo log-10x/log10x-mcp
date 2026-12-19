@@ -270,19 +270,13 @@ export interface RetrieverWizardSession {
 import { readFileSync, writeFileSync, statSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mkdirSync } from 'node:fs';
+import { PRIVATE_FILE_MODE, resolveStateDir } from '../lib/private-dir.js';
 
 const TTL_MS = 30 * 60 * 1000;
 
+/** Throws when the directory cannot be used; callers treat that as no disk tier. */
 function diskDir(): string {
-  const dir =
-    process.env.LOG10X_ADVISOR_STATE_DIR ?? join(tmpdir(), 'log10x-advisor-snapshots');
-  try {
-    mkdirSync(dir, { recursive: true });
-  } catch {
-  // ignore
-  }
-  return dir;
+  return resolveStateDir(process.env.LOG10X_ADVISOR_STATE_DIR, join(tmpdir(), 'log10x-advisor-snapshots'));
 }
 
 function retrieverSessionPath(snapshotId: string): string {
@@ -328,7 +322,7 @@ function updateRetrieverSession(
   };
   retrieverSessionStore.set(snapshotId, merged);
   try {
-    writeFileSync(retrieverSessionPath(snapshotId), JSON.stringify(merged));
+    writeFileSync(retrieverSessionPath(snapshotId), JSON.stringify(merged), { mode: PRIVATE_FILE_MODE });
   } catch {
   // disk write failure is non-fatal
   }

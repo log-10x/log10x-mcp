@@ -94,7 +94,7 @@ test('preview_filter: must_render_verbatim has no markdown separator line (no --
 
 // ─── CSV path stability ────────────────────────────────────────────────────────
 
-test('preview_filter: CSV path follows /tmp/log10x-preview-<mode>-<service> formula', async () => {
+test('preview_filter: CSV path follows /tmp/log10x-preview/<mode>-<service> formula', async () => {
   // The path formula is computed regardless of whether the write succeeds.
   // We can verify it by deriving the expected path from our own formula
   // and checking that csv_path matches when patterns are returned,
@@ -111,7 +111,7 @@ test('preview_filter: CSV path follows /tmp/log10x-preview-<mode>-<service> form
   if (d.csv_path !== null) {
     assert.match(
       d.csv_path,
-      /^\/tmp\/log10x-preview-sample-my.service.01\.csv$/,
+      /^\/tmp\/log10x-preview\/sample-my.service.01\.csv$/,
       `CSV path does not match expected formula. Got: ${d.csv_path}`,
     );
   }

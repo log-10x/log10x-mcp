@@ -1,6 +1,6 @@
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
-import { promises as fs } from 'fs';
+import { promises as fs, mkdtempSync } from 'fs';
 import * as path from 'path';
 import * as os from 'os';
 import {
@@ -16,7 +16,7 @@ import {
 
 // Use a per-test cache file under the OS temp dir so we don't touch the
 // real ~/.log10x/. LOG10X_MANIFEST_CACHE_PATH is the documented test override.
-const TMP_CACHE = path.join(os.tmpdir(), 'log10x-mcp-test-manifest-cache.json');
+const TMP_CACHE = path.join(mkdtempSync(path.join(os.tmpdir(), 'log10x-mcp-test-manifest-')), 'cache.json');
 
 const originalFetch = globalThis.fetch;
 

@@ -52,6 +52,8 @@ import { type StructuredOutput } from '../lib/output-types.js';
 import { buildChassisErrorEnvelope } from '../lib/chassis-envelope.js';
 import { buildNotConfiguredEnvelope } from '../lib/not-configured.js';
 import { type CompileConfig, type HelmRepo } from '../lib/compile-runner.js';
+import { COMPILE_TMP_ROOT } from '../lib/compile-jobs.js';
+import { ensurePrivateDir } from '../lib/private-dir.js';
 
 // prepareCompile's validation envelopes are returned through log10x_compile,
 // attribute them to that tool.
@@ -347,7 +349,7 @@ export function stableOutputKey(args: CompileArgs, runtimeName: string, compiler
 }
 
 function defaultOutputDir(runtimeName: string, key: string): string {
-  return join(tmpdir(), 'log10x-mcp-compile', `${runtimeName}-${key}`, 'symbols');
+  return join(ensurePrivateDir(COMPILE_TMP_ROOT), `${runtimeName}-${key}`, 'symbols');
 }
 
 

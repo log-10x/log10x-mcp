@@ -37,6 +37,7 @@ import { mkdtemp, readFile, writeFile as fsWriteFile, rm, mkdir, chmod } from 'f
 import { existsSync, statSync } from 'fs';
 import { tmpdir } from 'os';
 import { basename, join, dirname, resolve } from 'path';
+import { PRIVATE_FILE_MODE, ensurePrivateDir } from './private-dir.js';
 import { fileURLToPath } from 'url';
 
 import { tenxAvailabilityHint } from './install-hints.js';
@@ -348,6 +349,14 @@ export async function resolveEngineCredentials(): Promise<EngineCredentials> {
 // ── Public API ──
 
 /**
+ * Per-run directory under /tmp/log10x-mcp-pull. The root is private to this
+ * user; the run directory itself is opened up for the engine container.
+ */
+function pullDir(runtimeName: string): string {
+  return join(ensurePrivateDir('/tmp/log10x-mcp-pull'), runtimeName);
+}
+
+/**
  * Run `tenx @apps/mcp-file` with batch piped to stdin and read the three
  * artifact files the engine writes to
  * `/tmp/log10x-mcp-pull/<runtimeName>/`:
@@ -371,7 +380,7 @@ export async function runDevCliFileOutput(
 ): Promise<DevCliResult & { compactLog: string; encodedFile: string; compactFile: string; templatesFile: string; aggregatedFile: string; runtimeName: string }> {
   const mode = await resolveTenxMode();
   const name = runtimeName ?? `mcp-${Date.now()}-${process.pid}`;
-  const outputDir = `/tmp/log10x-mcp-pull/${name}`;
+  const outputDir = pullDir(name);
   await mkdir(outputDir, { recursive: true });
   // The engine container runs as uid 1000; this dir belongs to whatever uid
   // the MCP runs as. On Docker Desktop the file-sharing layer masks the
@@ -456,10 +465,10 @@ async function runAppsMcpFileViaLocalBinary(
   // exited immediately, and the pending stdin write died with EPIPE. The
   // docker backend already writes an input.log and mounts it; do the same
   // here so both backends drive the identical config.
-  const outputDir = '/tmp/log10x-mcp-pull/' + runtimeName;
+  const outputDir = pullDir(runtimeName);
   await mkdir(outputDir, { recursive: true });
   const inputFile = join(outputDir, 'input.log');
-  await fsWriteFile(inputFile, rawLogText, 'utf8');
+  await fsWriteFile(inputFile, rawLogText, { encoding: 'utf8', mode: PRIVATE_FILE_MODE });
   const env: NodeJS.ProcessEnv = {
     ...process.env,
     LOG10X_MCP_RUNTIME_NAME: runtimeName,
@@ -498,7 +507,7 @@ async function runAppsMcpFileViaDocker(
   const image = resolveRuntimeImage();
   const hostConfigPath = resolveConfigPath('LOG10X_MCP_FILE_CONFIG_PATH', 'tenx-mcp-file.config.yaml');
   const containerConfigPath = '/mcp/config/tenx-mcp-file.config.yaml';
-  const hostOutputDir = `/tmp/log10x-mcp-pull/${runtimeName}`;
+  const hostOutputDir = pullDir(runtimeName);
   const containerOutputDir = hostOutputDir;
   // Write the raw log text to a temp file so the file-input config can read it.
   // The container mounts this file read-only at /mcp/input/events.log.

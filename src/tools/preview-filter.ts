@@ -14,7 +14,7 @@
  *   forbidden_next_actions — apply tools locked until user commits.
  *
  * Side effect: writes the full data as CSV to
- *   /tmp/log10x-preview-<mode>-<service>.csv
+ *   /tmp/log10x-preview/<mode>-<service>.csv
  * (overwrite-in-place each call).
  *
  * Data source routing:
@@ -28,6 +28,8 @@
 
 import { z } from 'zod';
 import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { PRIVATE_FILE_MODE, ensurePrivateDir } from '../lib/private-dir.js';
 import type { EnvConfig } from '../lib/environments.js';
 import { loadEnvironments } from '../lib/environments.js';
 import { iQueryInstant, iQueryRange, QUERY_BUDGET } from '../lib/interactive-query.js';
@@ -194,7 +196,7 @@ function renderFixedWidthTable(
 async function writeCsv(rows: PreviewPatternRow[], mode: ExplainMode, service: string): Promise<string | null> {
   try {
     const safeSvc = service.replace(/[^a-zA-Z0-9_-]/g, '_').slice(0, 40);
-    const path = `/tmp/log10x-preview-${mode}-${safeSvc}.csv`;
+    const path = join(ensurePrivateDir('/tmp/log10x-preview'), `${mode}-${safeSvc}.csv`);
     const header = 'rank,descriptor,tenx_hash,bytes_per_month,percent_of_service,service,severity,first_seen_relative,trend_sparkline';
     const csvRows = rows.map((r) =>
       [
@@ -209,7 +211,7 @@ async function writeCsv(rows: PreviewPatternRow[], mode: ExplainMode, service: s
         `"${r.trend_sparkline}"`,
       ].join(',')
     );
-    await writeFile(path, [header, ...csvRows].join('\n'), 'utf8');
+    await writeFile(path, [header, ...csvRows].join('\n'), { encoding: 'utf8', mode: PRIVATE_FILE_MODE });
     return path;
   } catch {
     return null;
