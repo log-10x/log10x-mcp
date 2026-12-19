@@ -1,7 +1,7 @@
 /**
- * The Cribl Stream side of a Receiver install: the Source, Destination,
- * Pipelines and Routes a Worker Group needs on its Leader, and the Splunk
- * indexes and token they send to.
+ * The Cribl side of a Receiver install: the Source, Destination, Pipelines
+ * and Routes a Stream Worker Group or an Edge Fleet needs on its Leader, and
+ * the Splunk indexes and token they send to.
  *
  * Source of truth: modules pipelines/run/modules/input/forwarder/otel-collector/doc.md,
  * section "Cribl Stream and Cribl Edge". The objects below are that recipe,
@@ -29,11 +29,16 @@ export interface CriblPlanOptions {
   compactIndex?: string;
   /** Cribl filter expression for the sources sent to Log10x. */
   sourceFilter?: string;
-  /** Name of the Worker Group's Splunk HEC Destination. */
+  /** Name of the Worker Group's or Fleet's Splunk HEC Destination. */
   splunkDestination?: string;
   /** Field profile for the chosen sources, loaded as the engine's last argument. */
   fieldProfile?: SplunkFieldProfile;
 }
+
+/** Cribl Stream runs the objects in a Worker Group, Cribl Edge in a Fleet. */
+export type CriblProduct = 'stream' | 'edge';
+
+const GROUP_NAME: Record<CriblProduct, string> = { stream: 'Worker Group', edge: 'Fleet' };
 
 const SPLUNK_APP_SETUP_URL = 'https://doc.log10x.com/apps/receiver/compact/splunk/';
 
@@ -155,7 +160,7 @@ function routeYml(splunkDestination: string, sourceFilter: string): string {
 `;
 }
 
-/** The five Cribl configuration files, under the Worker Group's `cribl/` folder. */
+/** The five Cribl configuration files, under the Worker Group's or Fleet's `cribl/` folder. */
 export function criblObjectFiles(opts: CriblPlanOptions = {}): PlanFile[] {
   const compactIndex = opts.compactIndex ?? PLACEHOLDER_INDEX;
   const destination = opts.splunkDestination ?? PLACEHOLDER_DESTINATION;
@@ -170,7 +175,8 @@ export function criblObjectFiles(opts: CriblPlanOptions = {}): PlanFile[] {
 }
 
 /** The Splunk preparation and the Leader configuration, after the Receivers run. */
-export function criblPlanSteps(opts: CriblPlanOptions = {}): PlanStep[] {
+export function criblPlanSteps(opts: CriblPlanOptions = {}, product: CriblProduct = 'stream'): PlanStep[] {
+  const group = GROUP_NAME[product];
   const compactIndex = opts.compactIndex ?? PLACEHOLDER_INDEX;
   const destination = opts.splunkDestination ?? PLACEHOLDER_DESTINATION;
   return [
@@ -183,10 +189,10 @@ export function criblPlanSteps(opts: CriblPlanOptions = {}): PlanStep[] {
       commands: [],
     },
     {
-      title: 'Add the Log10x objects to the Worker Group on the Leader',
+      title: `Add the Log10x objects to the ${group} on the Leader`,
       rationale:
         'Add the Source `from_tenx`, the Destination `to_tenx`, the Pipelines `to_tenx` and `from_tenx` and the two Routes ' +
-        'under Data and Processing, or merge them into the Worker Group\'s files of the same names, then Commit and Deploy. ' +
+        `under Data and Processing, or merge them into the ${group}'s files of the same names, then Commit and Deploy. ` +
         'Place both Routes above your existing Routes, `from_tenx` first, so each chosen event reaches Splunk once, compact. ' +
         'Run every Function that changes or removes events (Mask, Serialize, Drop, Sampling, a Parser that rewrites `_raw`) before Log10x, ' +
         'for example at the top of the `to_tenx` Pipeline: a Function after Log10x reads the compact text.',

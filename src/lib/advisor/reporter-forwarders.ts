@@ -49,7 +49,7 @@ import type {
   BackendCredentialConfig,
 } from '../discovery/types.js';
 import { EDGE_MANIFEST_IMAGE } from '../runtime-image.js';
-import { criblPlanSteps, fieldProfileModule, type CriblPlanOptions } from './cribl.js';
+import { criblPlanSteps, fieldProfileModule, type CriblPlanOptions, type CriblProduct } from './cribl.js';
 
 export type OutputDestination = 'mock' | 'elasticsearch' | 'splunk' | 'datadog' | 'cloudwatch';
 
@@ -212,7 +212,7 @@ export interface ForwarderSpec {
     engineEnv?: Array<[string, string]>;
     /** Receiver only: pull the policy files from git instead of the ConfigMap. */
     policyGit?: PolicyGitDelivery;
-    /** Cribl Stream only: the Splunk values the plan carries. */
+    /** Cribl Stream and Cribl Edge only: the Splunk values the plan carries. */
     cribl?: CriblPlanOptions;
   }) => string;
   /**
@@ -873,6 +873,94 @@ ${envLines.join('\n')}${mountBlock}
 }
 
 // ── The spec map ──
+
+const CRIBL_CHARTS: Record<CriblProduct, {
+  label: string;
+  chart: string;
+  /** The pods the sidecar joins, and the group the Leader configures. */
+  pod: string;
+  group: string;
+  integrationMode: string;
+}> = {
+  stream: {
+    label: 'Cribl Stream',
+    chart: 'logstream-workergroup',
+    pod: 'Worker',
+    group: 'Worker Group',
+    integrationMode:
+      'Sidecar (`log10x/edge-10x`) added to each Worker pod of a Cribl Stream Worker Group through the `cribl/logstream-workergroup` chart\'s `extraContainers`. The Worker Group sends the chosen sources to the sidecar over OTLP/gRPC on 127.0.0.1:4317 (Destination `to_tenx`), and the sidecar sends the compact events and template records back to the Source `from_tenx` on port 24225, from where the Splunk HEC Destination ships them. The Source, Destination, Pipelines and Routes are configured on the Leader.',
+  },
+  edge: {
+    label: 'Cribl Edge',
+    chart: 'edge',
+    pod: 'Edge',
+    group: 'Fleet',
+    integrationMode:
+      'Sidecar (`log10x/edge-10x`) added to each pod of the Cribl Edge DaemonSet through the `cribl/edge` chart\'s `extraContainers`, so every node runs one Receiver beside its Edge Node. The Fleet sends the chosen sources to the sidecar over OTLP/gRPC on 127.0.0.1:4317 (Destination `to_tenx`), and the sidecar sends the compact events and template records back to the Source `from_tenx` on port 24225, from where the Splunk HEC Destination ships them. The Source, Destination, Pipelines and Routes are configured for the Fleet on the Leader.',
+  },
+};
+
+function criblForwarderSpec(product: CriblProduct): ForwarderSpec {
+  const c = CRIBL_CHARTS[product];
+  return {
+    label: c.label,
+    integrationMode: c.integrationMode,
+    helmRepo: 'https://criblio.github.io/helm-charts',
+    helmRepoAlias: 'cribl',
+    chartRef: `cribl/${c.chart}`,
+    chartAvailability: 'published',
+    primaryImageHint: 'log10x/edge-10x',
+    primaryContainerName: 'log10x',
+    hasTenxSidecar: true,
+    selectorStyle: 'k8s-recommended',
+    selectorLabel: (r) => k8sRecommendedSelector(r),
+    renderValues: ({ destination, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, installMode, cribl }) =>
+      renderCriblValues({
+        product,
+        destination,
+        optimize,
+        airgapped,
+        licenseSecretName: licenseSecretName ?? 'log10x-license',
+        licenseSecretKey: licenseSecretKey ?? 'license-jwt',
+        builtinLicense,
+        backends,
+        backendCredentials,
+        engineOptions,
+        engineEnv,
+        policyGit,
+        installMode,
+        cribl,
+      }),
+    postInstallSteps: ({ cribl }) => criblPlanSteps(cribl, product),
+    verifyProbes: ({ releaseName, namespace }) => {
+      const sel = k8sRecommendedSelector(releaseName);
+      return [
+        {
+          name: 'pods-ready',
+          question: `Are all ${c.pod} pods Ready (with the log10x sidecar)?`,
+          commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=5m`],
+          expectOutput: 'condition met',
+          timeoutSec: 300,
+        },
+        {
+          name: 'sidecar-present',
+          question: `Does every ${c.pod} pod run the log10x container beside the ${c.pod} container?`,
+          commands: [
+            `kubectl -n ${namespace} get pods -l ${sel} -o jsonpath='{range .items[*]}{.metadata.name}{": "}{.spec.containers[*].name}{"\\n"}{end}'`,
+          ],
+          expectOutput: 'log10x',
+        },
+        {
+          name: 'sidecar-alive',
+          question: 'Is the log10x sidecar running and processing events?',
+          commands: [
+            `kubectl -n ${namespace} logs -l ${sel} -c log10x --tail=400 | grep -E 'tenx|pattern|receiver|template' | head -20`,
+          ],
+        },
+      ];
+    },
+  };
+}
 
 export const RECEIVER_FORWARDER_SPECS: Record<Exclude<ForwarderKind, 'unknown'>, ForwarderSpec> = {
   'fluentbit': {
@@ -2083,78 +2171,26 @@ ${exporterBlock ? `${indent(exporterBlock, 4)}\n` : ''}
     },
   },
 
-  'cribl-stream': {
-    label: 'Cribl Stream',
-    integrationMode:
-      'Sidecar (`log10x/edge-10x`) added to each Worker pod of a Cribl Stream Worker Group through the `cribl/logstream-workergroup` chart\'s `extraContainers`. The Worker Group sends the chosen sources to the sidecar over OTLP/gRPC on 127.0.0.1:4317 (Destination `to_tenx`), and the sidecar sends the compact events and template records back to the Source `from_tenx` on port 24225, from where the Splunk HEC Destination ships them. The Source, Destination, Pipelines and Routes are configured on the Leader.',
-    helmRepo: 'https://criblio.github.io/helm-charts',
-    helmRepoAlias: 'cribl',
-    chartRef: 'cribl/logstream-workergroup',
-    chartAvailability: 'published',
-    primaryImageHint: 'log10x/edge-10x',
-    primaryContainerName: 'log10x',
-    hasTenxSidecar: true,
-    selectorStyle: 'k8s-recommended',
-    selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ destination, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, installMode, cribl }) =>
-      renderCriblWorkerGroupValues({
-        destination,
-        optimize,
-        airgapped,
-        licenseSecretName: licenseSecretName ?? 'log10x-license',
-        licenseSecretKey: licenseSecretKey ?? 'license-jwt',
-        builtinLicense,
-        backends,
-        backendCredentials,
-        engineOptions,
-        engineEnv,
-        policyGit,
-        installMode,
-        cribl,
-      }),
-    postInstallSteps: ({ cribl }) => criblPlanSteps(cribl),
-    verifyProbes: ({ releaseName, namespace }) => {
-      const sel = k8sRecommendedSelector(releaseName);
-      return [
-        {
-          name: 'pods-ready',
-          question: 'Are all Worker pods Ready (with the log10x sidecar)?',
-          commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=5m`],
-          expectOutput: 'condition met',
-          timeoutSec: 300,
-        },
-        {
-          name: 'sidecar-present',
-          question: 'Does every Worker pod run the log10x container beside the Worker?',
-          commands: [
-            `kubectl -n ${namespace} get pods -l ${sel} -o jsonpath='{range .items[*]}{.metadata.name}{": "}{.spec.containers[*].name}{"\\n"}{end}'`,
-          ],
-          expectOutput: 'log10x',
-        },
-        {
-          name: 'sidecar-alive',
-          question: 'Is the log10x sidecar running and processing events?',
-          commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c log10x --tail=400 | grep -E 'tenx|pattern|receiver|template' | head -20`,
-          ],
-        },
-      ];
-    },
-  },
+  'cribl-stream': criblForwarderSpec('stream'),
+
+  'cribl-edge': criblForwarderSpec('edge'),
 };
 
 /**
- * Values for `cribl/logstream-workergroup`: the sidecar in `extraContainers`,
- * which the chart renders into the Worker pod beside the Worker container.
- * The chart has no pod-volume key of its own, so the engine writes /tmp in its
- * image (world-writable) and a licence Secret, when there is one, reaches the
- * pod through `extraSecretMounts`. A fresh release also carries the Leader
- * connection, which an upgrade keeps from the release's values.
+ * Values for `cribl/logstream-workergroup` or `cribl/edge`: the sidecar in
+ * `extraContainers`, which the chart renders into the Worker or Edge pod.
+ * Neither chart has a pod-volume key of its own, so the engine writes /tmp in
+ * its image (world-writable) and a licence Secret, when there is one, reaches
+ * the pod through `extraSecretMounts`. A fresh release also carries the Leader
+ * connection, which an upgrade keeps from the release's values. The Edge
+ * values leave `extraVolumeMounts` unset, so the chart's `host-root` mount stays.
  */
-function renderCriblWorkerGroupValues(opts: Omit<Log10xSidecarOptions, 'forwarderKind' | 'splunkAppOptions'> & {
+function renderCriblValues(opts: Omit<Log10xSidecarOptions, 'forwarderKind' | 'splunkAppOptions'> & {
+  product: CriblProduct;
   installMode?: 'upgrade-existing' | 'fresh-release';
   cribl?: CriblPlanOptions;
 }): string {
+  const c = CRIBL_CHARTS[opts.product];
   const splunkCompact = opts.destination === 'splunk' && opts.optimize === true;
   const profile = splunkCompact ? opts.cribl?.fieldProfile : undefined;
   const { argLines, envLines } = log10xSidecarArgsAndEnv({
@@ -2177,7 +2213,7 @@ function renderCriblWorkerGroupValues(opts: Omit<Log10xSidecarOptions, 'forwarde
   const secretMounts = licensed
     ? `
 
-# The licence Secret as a pod volume. The chart also mounts it in the Worker
+# The licence Secret as a pod volume. The chart also mounts it in the ${c.pod}
 # container, at the same path.
 extraSecretMounts:
   - name: tenx-license
@@ -2186,20 +2222,24 @@ extraSecretMounts:
     defaultMode: 288  # 0440
     readOnly: true`
     : '';
+  const leaderValues = opts.product === 'edge'
+    ? `cribl:
+  leader: "tcp://<leader auth token>@<leader host>:4200?group=<fleet>"`
+    : `config:
+  host: <leader host>
+  group: <worker group>
+  token: <leader auth token>`;
   const leader = opts.installMode === 'upgrade-existing'
     ? ''
     : `
-# The Leader this Worker Group connects to.
-config:
-  host: <leader host>
-  group: <worker group>
-  token: <leader auth token>
+# The Leader this ${c.group} connects to.
+${leaderValues}
 `;
-  return `# Receiver overlay for a Cribl Stream Worker Group (cribl/logstream-workergroup chart).
-# Each Worker pod runs the Log10x Receiver beside the Worker. The Destination
-# to_tenx reaches it on 127.0.0.1:4317, and it sends events back to the Source
-# from_tenx on port 24225. Helm replaces lists whole, so add to each list below
-# the entries your values already set under the same key.
+  return `# Receiver overlay for a ${c.label} ${c.group} (cribl/${c.chart} chart).
+# Each ${c.pod} pod runs the Log10x Receiver beside the ${c.pod} container. The
+# Destination to_tenx reaches it on 127.0.0.1:4317, and it sends events back to
+# the Source from_tenx on port 24225. Helm replaces lists whole, so add to each
+# list below the entries your values already set under the same key.
 ${leader}
 extraContainers:
   - name: log10x

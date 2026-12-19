@@ -51,7 +51,7 @@ import type { CriblPlanOptions } from './cribl.js';
 export type AdvisorApp = 'reporter' | 'receiver';
 
 /** Receiver forwarders whose overlay renders the Splunk compact-mode outputs. */
-export const SPLUNK_COMPACT_FORWARDERS: ForwarderKind[] = ['fluentbit', 'fluentd', 'cribl-stream'];
+export const SPLUNK_COMPACT_FORWARDERS: ForwarderKind[] = ['fluentbit', 'fluentd', 'cribl-stream', 'cribl-edge'];
 
 /**
  * Deployment shape — orthogonal to forwarder kind.
@@ -171,7 +171,7 @@ export interface ReporterAdviseArgs {
    * a demo JWT: both verify offline.
    */
   airgapped?: boolean;
-  /** Cribl Stream: the compact index, source filter, Splunk HEC Destination and field profile. */
+  /** Cribl Stream and Cribl Edge: the compact index, source filter, Splunk HEC Destination and field profile. */
   cribl?: CriblPlanOptions;
   /** Skip install — for users who just want verify or teardown guidance. */
   skipInstall?: boolean;
@@ -293,15 +293,17 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
       'No licence choice reached the plan: pass a license JWT via `license_jwt` (a user-scoped one from `POST /api/v1/license`, or a 1-node 14-day demo from `POST /api/v1/license/demo`), or pass `builtinLicense: true` to run the engine on its built-in Free tier (up to 10 nodes, no expiry, airgapped). Teardown and verify plans work without either.'
     );
   }
-  // A Cribl Worker Group carries its compact events to Splunk only: its
-  // from_tenx Pipeline writes them as the Splunk events the Log10x App reads.
-  if (app === 'receiver' && forwarder === 'cribl-stream' && !(destination === 'splunk' && effectiveOptimize)) {
+  // A Cribl Worker Group or Fleet carries its compact events to Splunk only:
+  // its from_tenx Pipeline writes them as the Splunk events the Log10x App reads.
+  const cribl = forwarder === 'cribl-stream' || forwarder === 'cribl-edge';
+  if (app === 'receiver' && cribl && !(destination === 'splunk' && effectiveOptimize)) {
+    const [label, group] = forwarder === 'cribl-edge' ? ['Cribl Edge', 'Fleet'] : ['Cribl Stream', 'Worker Group'];
     blockers.push(
-      'The Cribl Stream Receiver sends compact events to Splunk through the Worker Group\'s Splunk HEC Destination, which the Log10x App expands. Use destination=splunk with optimize=true.'
+      `The ${label} Receiver sends compact events to Splunk through the ${group}'s Splunk HEC Destination, which the Log10x App expands. Use destination=splunk with optimize=true.`
     );
   }
   // Cribl's Splunk HEC Destination holds the token, not these values.
-  if (destination === 'splunk' && forwarder !== 'cribl-stream' && !args.splunkHecToken && !args.skipInstall) {
+  if (destination === 'splunk' && !cribl && !args.splunkHecToken && !args.skipInstall) {
     blockers.push('destination=splunk requires `splunk_hec_token`.');
   }
 

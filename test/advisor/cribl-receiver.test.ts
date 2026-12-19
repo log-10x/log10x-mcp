@@ -1,7 +1,7 @@
 /**
- * The Receiver beside each Worker of a Cribl Stream Worker Group: the
- * logstream-workergroup values, the Cribl objects for the Leader, the Splunk
- * step, detection, and the wizard path that reaches them.
+ * The Receiver beside each Worker of a Cribl Stream Worker Group and each
+ * Edge Node of a Cribl Edge Fleet: the chart values, the Cribl objects for the
+ * Leader, the Splunk step, detection, and the wizard path that reaches them.
  */
 
 import { test } from 'node:test';
@@ -227,7 +227,6 @@ test('detection: a cribl/cribl workload is a Stream Worker Group only under the 
   assert.equal(classifyForwarderImage('docker.io/cribl/cribl:4.21.2', { 'app.kubernetes.io/name': 'logstream-workergroup' }), 'cribl-stream');
   assert.equal(classifyForwarderImage('cribl/cribl:4.21.2', {}, 'logstream-workergroup-4.21.2'), 'cribl-stream');
   assert.equal(classifyForwarderImage('cribl/cribl:4.21.2', { 'helm.sh/chart': 'logstream-leader-4.21.2' }), 'unknown');
-  assert.equal(classifyForwarderImage('cribl/cribl:4.21.2', { 'helm.sh/chart': 'edge-4.21.2' }), 'unknown');
   assert.equal(classifyForwarderImage('cribl/cribl:4.21.2'), 'unknown');
 });
 
@@ -276,4 +275,129 @@ test('advise_install: a Cribl Worker Group with another log destination is refus
   const md = String((out.data as Record<string, unknown>).markdown);
   assert.match(md, /destination=splunk with optimize=true/);
   assert.doesNotMatch(md, /helm upgrade wg/);
+});
+
+// ── Cribl Edge ──
+
+function edgeSnapshot(id: string, opts: { existingRelease?: boolean } = {}): DiscoverySnapshot {
+  const snap = snapshot(id, opts);
+  snap.kubectl.forwarders = [
+    {
+      kind: 'cribl-edge',
+      namespace: 'cribl',
+      workloadKind: 'DaemonSet',
+      workloadName: 'edge',
+      image: 'cribl/cribl:4.21.2',
+      containerName: 'edge',
+      labels: { 'app.kubernetes.io/instance': 'edge', 'app.kubernetes.io/name': 'edge', 'helm.sh/chart': 'edge-4.21.2' },
+      readyReplicas: 3,
+    },
+  ];
+  snap.kubectl.helmReleases = opts.existingRelease
+    ? [{ name: 'edge', namespace: 'cribl', chart: 'edge-4.21.2', status: 'deployed' } as never]
+    : [];
+  snap.recommendations.existingForwarder = 'cribl-edge';
+  return snap;
+}
+
+async function edgePlan(extra: Partial<Parameters<typeof buildReporterPlan>[0]> = {}): Promise<AdvisePlan> {
+  return criblPlan({ snapshot: edgeSnapshot('snap-edge'), forwarder: 'cribl-edge', releaseName: 'edge', ...extra });
+}
+
+test('cribl-edge spec: the edge chart, the log10x container, the release selector', () => {
+  const spec = RECEIVER_FORWARDER_SPECS['cribl-edge'];
+  assert.equal(spec.chartRef, 'cribl/edge');
+  assert.equal(spec.helmRepo, 'https://criblio.github.io/helm-charts');
+  assert.equal(spec.helmRepoAlias, 'cribl');
+  assert.equal(spec.primaryContainerName, 'log10x');
+  assert.equal(spec.hasTenxSidecar, true);
+  assert.equal(spec.selectorLabel('edge'), 'app.kubernetes.io/instance=edge');
+});
+
+test('cribl-edge values: the same log10x container as Stream, and no extraVolumeMounts', async () => {
+  const plan = await edgePlan();
+  assert.deepEqual(plan.blockers, []);
+  const v = values(plan);
+  assert.equal(v.extraVolumeMounts, undefined);
+  const edge = sidecar(v);
+  const stream = sidecar(values(await criblPlan()));
+  assert.deepEqual(edge, stream);
+  assert.deepEqual(edge.args.slice(-3), ['groupJoinLines', 'false', '@run/fields/windows-security-xml.yaml']);
+});
+
+test('cribl-edge values: a fresh release carries the Leader URL placeholder, an upgrade only extraContainers', async () => {
+  const fresh = values(await edgePlan());
+  assert.deepEqual(Object.keys(fresh).sort(), ['cribl', 'extraContainers']);
+  assert.deepEqual(fresh.cribl, { leader: 'tcp://<leader auth token>@<leader host>:4200?group=<fleet>' });
+
+  const upgradePlan = await edgePlan({ snapshot: edgeSnapshot('snap-edge-up', { existingRelease: true }), releaseName: undefined });
+  assert.equal(upgradePlan.installMode, 'upgrade-existing');
+  assert.deepEqual(Object.keys(values(upgradePlan)), ['extraContainers']);
+  const helm = upgradePlan.install.flatMap((s) => s.commands).find((cmd) => cmd.startsWith('helm upgrade'));
+  assert.match(helm ?? '', /helm upgrade edge cribl\/edge[\s\S]*--reuse-values/);
+});
+
+test('cribl-edge values: a licence reaches the sidecar through extraSecretMounts', async () => {
+  const v = values(await edgePlan({ builtinLicense: false, licenseJwt: 'eyJ.a.b', isDemoLicense: false }));
+  assert.deepEqual(v.extraSecretMounts, [
+    { name: 'tenx-license', secretName: 'log10x-license', mountPath: '/etc/tenx/license', defaultMode: 288, readOnly: true },
+  ]);
+  assert.deepEqual(sidecar(v).volumeMounts, [
+    { name: 'tenx-license', mountPath: '/etc/tenx/license/license.jwt', subPath: 'license-jwt', readOnly: true },
+  ]);
+  assert.equal(v.extraVolumeMounts, undefined);
+});
+
+test('cribl-edge plan: the Leader step names the Fleet and carries the same five files', async () => {
+  const plan = await edgePlan();
+  const titles = plan.install.map((s) => s.title);
+  const rollout = titles.indexOf('Wait for rollout');
+  assert.deepEqual(titles.slice(rollout + 1), ['Prepare Splunk', 'Add the Log10x objects to the Fleet on the Leader']);
+  const leaderStep = plan.install[rollout + 2];
+  assert.match(leaderStep.rationale, /the Fleet's files of the same names/);
+  assert.doesNotMatch(leaderStep.rationale, /Worker Group/);
+  const streamStep = (await criblPlan()).install.find((s) => s.title.startsWith('Add the Log10x objects'))!;
+  assert.deepEqual(leaderStep.files, streamStep.files);
+});
+
+test('cribl-edge plan: Splunk compact only, and no HEC token asked of the plan', async () => {
+  const mock = await edgePlan({ destination: 'mock', optimize: false });
+  assert.ok(mock.blockers.some((b) => b.includes("Fleet's Splunk HEC Destination")), mock.blockers.join('\n'));
+  assert.equal(mock.install.length, 0);
+  assert.ok(!(await edgePlan()).blockers.some((b) => b.includes('splunk_hec_token')));
+});
+
+test('detection: a cribl/cribl workload is Edge only under the edge chart', () => {
+  assert.equal(classifyForwarderImage('cribl/cribl:4.21.2', { 'helm.sh/chart': 'edge-4.21.2' }), 'cribl-edge');
+  assert.equal(classifyForwarderImage('docker.io/cribl/cribl:4.21.2', { 'app.kubernetes.io/name': 'edge' }), 'cribl-edge');
+  assert.equal(classifyForwarderImage('cribl/cribl:4.21.2', {}, 'edge-4.21.2'), 'cribl-edge');
+  assert.equal(classifyForwarderImage('cribl/cribl:4.21.2', { 'helm.sh/chart': 'logstream-workergroup-4.21.2' }), 'cribl-stream');
+  assert.equal(classifyForwarderImage('cribl/cribl:4.21.2', { 'helm.sh/chart': 'logstream-leader-4.21.2' }), 'unknown');
+  assert.equal(classifyForwarderImage('cribl/cribl:4.21.2', { 'app.kubernetes.io/name': 'my-edge-proxy' }), 'unknown');
+  assert.equal(classifyForwarderImage('log10x/edge-10x:1.1.185', { 'helm.sh/chart': 'edge-4.21.2' }), 'unknown');
+});
+
+test('advise_install: a detected Cribl Edge Fleet gets the Splunk compact plan with the cribl values', async () => {
+  const { putSnapshot } = await import('../../src/lib/discovery/snapshot-store.js');
+  const { executeAdviseInstall } = await import('../../src/tools/advise-install.js');
+  putSnapshot(edgeSnapshot('snap-edge-wizard', { existingRelease: true }));
+  const out = await executeAdviseInstall(
+    {
+      snapshot_id: 'snap-edge-wizard',
+      app: 'receiver',
+      backends: ['prometheus'],
+      backend_credentials: { prometheus: { secretName: 'prom-creds' } },
+      airgapped: false,
+      license_source: 'builtin',
+      cribl: { compact_index: 'win_compact', source_filter: "sourcetype=='XmlWinEventLog'", splunk_destination: 'splunk_hec', field_profile: 'windows-security-xml' },
+    } as never,
+    {} as never,
+  );
+  const d = out.data as Record<string, unknown>;
+  assert.equal(d.mode, 'plan');
+  const md = String(d.markdown);
+  assert.match(md, /helm upgrade edge cribl\/edge/);
+  assert.match(md, /Add the Log10x objects to the Fleet on the Leader/);
+  assert.match(md, /output: splunk_hec/);
+  assert.doesNotMatch(md, /extraVolumeMounts/);
 });

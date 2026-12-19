@@ -84,7 +84,7 @@ import { buildEnvelope, type StructuredOutput, type ActionRole } from '../lib/ou
 
 // Forwarders the Receiver wizard knows how to install into. All entries
 // use the official upstream chart for their forwarder — no forked
-// log10x charts are served from the wizard. Six use the sidecar
+// log10x charts are served from the wizard. Seven use the sidecar
 // pattern (extraContainers); filebeat uses image swap
 // against `elastic/filebeat` (the engine runs as a child of filebeat's
 // entrypoint inside the same container — see RECEIVER_FORWARDER_SPECS
@@ -97,6 +97,7 @@ const SUPPORTED_FORWARDERS = [
   'otel-collector',
   'vector',
   'cribl-stream',
+  'cribl-edge',
 ] as const;
 const SUPPORTED_BACKENDS: MetricsBackendKind[] = [
   'log10x',
@@ -278,14 +279,14 @@ export const adviseInstallSchema = {
         .string()
         .regex(/^[A-Za-z0-9_-]+$/, 'a Cribl Destination id')
         .optional()
-        .describe('The id of the Worker Group\'s Splunk HEC Destination.'),
+        .describe('The id of the Worker Group\'s or Fleet\'s Splunk HEC Destination.'),
       field_profile: z
         .enum(SPLUNK_FIELD_PROFILES)
         .optional()
         .describe('The field profile for the chosen sources: the fields their Splunk add-on reads, kept as indexed fields.'),
     })
     .optional()
-    .describe('Receiver with `forwarder: "cribl-stream"`: the Splunk values the plan fills into the Cribl objects and the engine arguments. Each one left out stays a placeholder in the plan.'),
+    .describe('Receiver with `forwarder: "cribl-stream"` or `"cribl-edge"`: the Splunk values the plan fills into the Cribl objects and the engine arguments. Each one left out stays a placeholder in the plan.'),
   k8s_team_label: z
     .string()
     .optional()
@@ -2321,11 +2322,12 @@ async function renderInstallPlan(
   // for a forwarder-event destination (the user's existing forwarder
   // still controls where events go; the overlay is additive with a
   // documented placeholder for them to wire their own destination).
-  // A Cribl Worker Group's Receiver compacts for Splunk, through the Worker
-  // Group's own Splunk HEC Destination.
+  // A Cribl Worker Group's or Fleet's Receiver compacts for Splunk, through
+  // its own Splunk HEC Destination.
+  const sessionForwarder = session.forwarder ?? snapshot.recommendations.existingForwarder;
   const criblSplunk =
     app === 'receiver' &&
-    (session.forwarder ?? snapshot.recommendations.existingForwarder) === 'cribl-stream' &&
+    (sessionForwarder === 'cribl-stream' || sessionForwarder === 'cribl-edge') &&
     session.logDestination === undefined;
   const destination: OutputDestination = criblSplunk ? 'splunk' : 'mock';
 
