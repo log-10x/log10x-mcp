@@ -71,6 +71,11 @@ export function newSnapshotId(): string {
   return `disc-${randomUUID()}`;
 }
 
+/** True for an id of the form `newSnapshotId` mints, with or without the `uf-` of a host session; only such ids name files. */
+export function isMintedSnapshotId(id: string): boolean {
+  return /^disc-(uf-)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(id);
+}
+
 /** Put a finished snapshot in memory AND on disk. */
 export function putSnapshot(snapshot: DiscoverySnapshot): string {
   const now = Date.now();
@@ -79,6 +84,7 @@ export function putSnapshot(snapshot: DiscoverySnapshot): string {
     snapshot,
     expiresAt: now + TTL_MS,
   });
+  if (!isMintedSnapshotId(snapshot.snapshotId)) return snapshot.snapshotId;
   try {
     const dir = diskDir();
     writeFileSync(join(dir, `${snapshot.snapshotId}.json`), JSON.stringify(snapshot));
@@ -100,6 +106,7 @@ export function getSnapshot(id: string): DiscoverySnapshot | undefined {
     }
   }
   // Disk fallback.
+  if (!isMintedSnapshotId(id)) return undefined;
   try {
     const p = join(diskDir(), `${id}.json`);
     const mtime = statSync(p).mtimeMs;
@@ -148,11 +155,12 @@ export function getWizardSession(id: string): WizardSession | undefined {
  * wizard's `next_question` actions carry only the field being answered
  * this turn, with every other field implicitly absent; a naive spread
  * would wipe previously-collected answers and trap the wizard in a loop
- * re-asking Q1.
+ * re-asking Q1. Keys in `clear` are removed.
  */
 export function updateWizardSession(
   snapshotId: string,
-  partial: Partial<Omit<WizardSession, 'snapshotId' | 'updatedAt'>>
+  partial: Partial<Omit<WizardSession, 'snapshotId' | 'updatedAt'>>,
+  clear: Array<keyof Omit<WizardSession, 'snapshotId' | 'updatedAt'>> = []
 ): WizardSession | undefined {
   const snap = getSnapshot(snapshotId);
   if (!snap) return undefined;
@@ -168,7 +176,9 @@ export function updateWizardSession(
     snapshotId,
     updatedAt: new Date().toISOString(),
   };
+  for (const k of clear) delete merged[k];
   entry.session = merged;
+  if (!isMintedSnapshotId(snapshotId)) return merged;
   // Persist alongside the snapshot on disk so a CLI shim invocation can
   // resume the session. Best-effort — disk failures don't break the
   // in-memory flow.

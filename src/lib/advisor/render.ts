@@ -10,7 +10,7 @@
 
 import type { AdvisePlan, GitopsExplainer } from './types.js';
 
-export function renderPlan(plan: AdvisePlan, action: 'install' | 'verify' | 'teardown' | 'all'): string {
+export function renderPlan(plan: AdvisePlan, action: 'install' | 'verify' | 'teardown' | 'all', heading?: string): string {
   const lines: string[] = [];
 
   const actionLabel =
@@ -22,7 +22,7 @@ export function renderPlan(plan: AdvisePlan, action: 'install' | 'verify' | 'tea
       ? 'verify'
       : 'teardown';
 
-  lines.push(`# ${titleCase(plan.app)} advisor: ${actionLabel}`);
+  lines.push(heading ?? `# ${titleCase(plan.app)} advisor: ${actionLabel}`);
   lines.push('');
 
   // ── Target ──
@@ -136,9 +136,9 @@ export function renderPlan(plan: AdvisePlan, action: 'install' | 'verify' | 'tea
   }
 
   // ── Footer ──
+  if (plan.hosts) return lines.join('\n');
   lines.push('---');
   lines.push(`_Plan built from snapshot \`${plan.snapshotId}\`._`);
-  if (plan.hosts) return lines.join('\n');
 
   // Discoverability: after the user (or agent) runs the install plan,
   // the natural chain is verify-install (doctor catches setup issues
