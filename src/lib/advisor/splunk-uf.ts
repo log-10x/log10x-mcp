@@ -28,7 +28,7 @@ const ORIGINAL_SOURCETYPE_URL =
   'https://github.com/log-10x/splunk-app/blob/main/tenx-for-splunk/README.md#compact-events-under-the-original-sourcetype';
 
 /** The placements the wizard writes files for; any other placement returns its docs link. */
-export const SPLUNK_UF_PLACEMENTS_WITH_PLAN: ReadonlySet<SplunkUfPlacement> = new Set<SplunkUfPlacement>([]);
+export const SPLUNK_UF_PLACEMENTS_WITH_PLAN: ReadonlySet<SplunkUfPlacement> = new Set<SplunkUfPlacement>(['per-host']);
 
 export const FLUENT_BIT_IMAGE = 'fluent/fluent-bit:5.1.5';
 
@@ -249,7 +249,7 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         '/opt/splunkforwarder/bin/splunk remove app tenx_relay',
         '/opt/splunkforwarder/bin/splunk restart',
         'docker rm -f tenx-fluentbit tenx-receiver tenx-fluentbit-back',
-        `rm -rf ${PH_FOLDER_B} /opt/tenx/fluent-bit /opt/tenx/fluent-bit-back ${dir}/flb-storage ${dir}/flb-storage-back ${log}.db`,
+        `rm -rf ${PH_FOLDER_B} /opt/tenx/fluent-bit /opt/tenx/fluent-bit-back ${dir}/flb-storage ${dir}/flb-storage-back ${log}.db ${log}.db-shm ${log}.db-wal`,
       ],
     },
   ];

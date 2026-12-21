@@ -99,6 +99,11 @@ test('per-host plan: the containers mount the folders the Fluent Bit files read 
   for (const r of [runs[0], runs[2]]) assert.match(r, /fluent\/fluent-bit:5\.1\.5$/);
 });
 
+test('per-host plan: the teardown removes the tail database with its write-ahead files', () => {
+  const rm = commands(splunkUfRecipe({ placement: 'per-host', logPath: '/srv/app/logs/app.log' }).teardown).find((c) => c.startsWith('rm -rf'))!;
+  for (const f of ['app.log.db', 'app.log.db-shm', 'app.log.db-wal']) assert.ok(rm.split(' ').includes(`/srv/app/logs/${f}`), f);
+});
+
 test('heavy forwarder files: with the recipe values they equal the recipe blocks', () => {
   const f = heavyForwarderFiles();
   assert.equal(f.outputs.contents, HF_OUTPUTS);
