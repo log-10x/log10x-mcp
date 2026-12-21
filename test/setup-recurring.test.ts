@@ -48,6 +48,11 @@ async function driveToEmit(overrides?: {
   data = getData(result);
   assert.equal(data.mode, 'next_question');
 
+  // Q2b: severity_rules
+  result = await executeSetupRecurring({ session_id, severity_rules: { DEBUG: 'drop' } });
+  data = getData(result);
+  assert.equal(data.mode, 'next_question');
+
   // Q3: schedule
   result = await executeSetupRecurring({ session_id, schedule: 'every-6h' });
   data = getData(result);
@@ -106,7 +111,12 @@ test('each answer advances to the next question', async () => {
   const sid = d1.session_id as string;
   const r2 = await executeSetupRecurring({ session_id: sid, target_percent: 20 });
   const d2 = getData(r2);
-  assert.equal(d2.question_id, 'schedule', 'after target_percent comes schedule');
+  assert.equal(d2.question_id, 'severity_rules', 'after target_percent comes severity_rules');
+  assert.match(String(d2.markdown), /Which severities may this job sample or drop/);
+
+  const r2b = await executeSetupRecurring({ session_id: sid, severity_rules: { DEBUG: 'drop' } });
+  const d2b = getData(r2b);
+  assert.equal(d2b.question_id, 'schedule', 'after severity_rules comes schedule');
 
   const r3 = await executeSetupRecurring({ session_id: sid, schedule: 'every-12h' });
   const d3 = getData(r3);
@@ -196,6 +206,7 @@ test('all-at-once call: supplying all fields in one call advances to confirm', a
   const result = await executeSetupRecurring({
     target_services: ['api'],
     target_percent: 30,
+    severity_rules: { DEBUG: 'drop' },
     schedule: 'daily-03utc',
     scheduler: 'github_actions',
     config_plane: 'https://github.com/acme/log10x-config',
@@ -210,6 +221,7 @@ test('all-at-once with confirm: true emits immediately', async () => {
   const result = await executeSetupRecurring({
     target_services: ['api'],
     target_percent: 30,
+    severity_rules: { DEBUG: 'drop' },
     schedule: 'daily-03utc',
     scheduler: 'github_actions',
     config_plane: 'https://github.com/acme/log10x-config',
@@ -224,6 +236,7 @@ test('exceptions are reflected in policy_yaml', async () => {
   const result = await executeSetupRecurring({
     target_services: ['api'],
     target_percent: 30,
+    severity_rules: { DEBUG: 'drop' },
     schedule: 'daily-03utc',
     scheduler: 'github_actions',
     config_plane: 'https://github.com/acme/cfg',
@@ -241,6 +254,7 @@ test('min_delta_pp default is 2 when not supplied', async () => {
   const result = await executeSetupRecurring({
     target_services: ['api'],
     target_percent: 30,
+    severity_rules: { DEBUG: 'drop' },
     schedule: 'daily-03utc',
     scheduler: 'github_actions',
     config_plane: 'https://github.com/acme/cfg',
@@ -249,6 +263,59 @@ test('min_delta_pp default is 2 when not supplied', async () => {
   const data = getData(result);
   const policyYaml = data.policy_yaml as string;
   assert.ok(policyYaml.includes('min_delta_pp: 2'), 'default min_delta_pp must be 2');
+});
+
+test('no severity named: every event kept, nothing emitted; a named one is recorded', async () => {
+  const base = {
+    target_services: ['api'],
+    target_percent: 30,
+    schedule: 'daily-03utc',
+    scheduler: 'github_actions' as const,
+    config_plane: 'https://github.com/acme/cfg',
+    confirm: true,
+  };
+  const asked = getData(await executeSetupRecurring(base));
+  assert.equal(asked.question_id, 'severity_rules', 'the wizard asks before it emits');
+
+  for (const goal of [{ target_percent: 30 }, { budget_gb_monthly: 2000 }]) {
+    const result = await executeSetupRecurring({ target_services: [], ...goal, severity_rules: {} });
+    StructuredOutputSchema.parse(result);
+    const kept = getData(result);
+    assert.equal(kept.mode, 'nothing_to_schedule');
+    assert.equal(kept.policy_yaml, undefined);
+    assert.equal(kept.scheduler_manifest, undefined);
+    const md = String(kept.markdown);
+    assert.match(md, /Every event is kept: nothing to schedule/);
+    assert.match(md, /stay in force until a run with no severity set to sample or drop in policy\.yaml reads and rewrites that config plane/);
+    assert.match(md, /with `LOG10X_GITOPS_REPO_PATH` set to a checkout of the policy repo, or, on an S3 plane, with credentials that read and write the prefix/);
+    for (const way of ['log10x_configure_engine', 'budget_usd_monthly', 'hot_tier_gb', 'rows_per_hour']) {
+      assert.ok(md.includes(way), way);
+    }
+    assert.ok(!/schedule|scheduler/.test(String(kept.question_id ?? '')), 'no further question is asked');
+  }
+
+  const lossy = getData(await executeSetupRecurring({ ...base, session_id: asked.session_id as string, severity_rules: { DEBUG: 'drop' } }));
+  assert.equal(lossy.mode, 'emit');
+  const p = parsePolicyYaml(lossy.policy_yaml as string);
+  assert.equal(p.severity_rules.DEBUG, 'drop');
+  assert.equal(p.severity_rules.INFO, 'keep');
+  assert.match(String(lossy.human_summary), /Set to sample or drop: DEBUG drop/);
+});
+
+test('severity_rules: any case is recorded as the policy names it; a label outside the six is refused', async () => {
+  const r = getData(await executeSetupRecurring({
+    target_services: [], target_percent: 30, severity_rules: { debug: 'drop', Trace: 'sample' },
+    schedule: 'daily-03utc', scheduler: 'github_actions', config_plane: 'https://github.com/acme/cfg', confirm: true,
+  }));
+  assert.equal(r.mode, 'emit');
+  const p = parsePolicyYaml(r.policy_yaml as string);
+  assert.equal(p.severity_rules.DEBUG, 'drop');
+  assert.equal(p.severity_rules.TRACE, 'sample');
+  await assert.rejects(executeSetupRecurring({ target_services: [], severity_rules: { FATAL: 'drop' } }), /FATAL is not a severity/);
+  await assert.rejects(
+    executeSetupRecurring({ target_services: [], severity_rules: { DEBUG: 'drop', debug: 'keep' } }),
+    /severity_rules: DEBUG and debug name the same severity; name each severity once\./
+  );
 });
 
 test('unknown session_id starts a fresh session', async () => {
@@ -267,6 +334,7 @@ test('eventbridge: Q5 asks for an S3 prefix and a git URL is re-asked', async ()
   let result = await executeSetupRecurring({ target_services: [] });
   const session_id = getData(result).session_id as string;
   await executeSetupRecurring({ session_id, target_percent: 30 });
+  await executeSetupRecurring({ session_id, severity_rules: { DEBUG: 'drop' } });
   await executeSetupRecurring({ session_id, schedule: 'daily-03utc' });
 
   result = await executeSetupRecurring({ session_id, scheduler: 'eventbridge' as any });
@@ -290,6 +358,7 @@ test('eventbridge: emit returns the CloudFormation manifest and S3-aware instruc
   let result = await executeSetupRecurring({ target_services: ['checkout'] });
   const session_id = getData(result).session_id as string;
   await executeSetupRecurring({ session_id, target_percent: 25 });
+  await executeSetupRecurring({ session_id, severity_rules: { DEBUG: 'drop' } });
   await executeSetupRecurring({ session_id, schedule: 'every-6h' });
   await executeSetupRecurring({ session_id, scheduler: 'eventbridge' as any });
   await executeSetupRecurring({ session_id, config_plane: 's3://acme-logs/log10x-config' });
@@ -313,6 +382,7 @@ test('container_apps_job: a non-git plane is re-asked, a repo URL advances', asy
   let result = await executeSetupRecurring({ target_services: [] });
   const session_id = getData(result).session_id as string;
   await executeSetupRecurring({ session_id, target_percent: 30 });
+  await executeSetupRecurring({ session_id, severity_rules: { DEBUG: 'drop' } });
   await executeSetupRecurring({ session_id, schedule: 'daily-03utc' });
   await executeSetupRecurring({ session_id, scheduler: 'container_apps_job' as any });
 
@@ -331,6 +401,7 @@ test('container_apps_job: emit returns the az deploy script and gitops-aware ins
   let result = await executeSetupRecurring({ target_services: ['checkout'] });
   const session_id = getData(result).session_id as string;
   await executeSetupRecurring({ session_id, target_percent: 25 });
+  await executeSetupRecurring({ session_id, severity_rules: { DEBUG: 'drop' } });
   await executeSetupRecurring({ session_id, schedule: 'every-6h' });
   await executeSetupRecurring({ session_id, scheduler: 'container_apps_job' as any });
   await executeSetupRecurring({ session_id, config_plane: 'https://github.com/acme/log10x-policy' });

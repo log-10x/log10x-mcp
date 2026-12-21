@@ -50,7 +50,7 @@ reduction:
   severity_rules:
     ERROR: keep
     CRITICAL: keep
-    WARN: auto
+    WARN: keep
     INFO: drop
     DEBUG: drop
 
@@ -103,12 +103,16 @@ test('parse full policy: all optional fields populated', () => {
   assert.equal(p.config_plane.base_branch, 'develop');
 });
 
-test('default severity_rules: ERROR and CRITICAL are keep', () => {
+test('default severity_rules: every severity is keep', () => {
   const p = parsePolicyYaml(MINIMAL_POLICY);
-  assert.equal(p.severity_rules.ERROR, 'keep');
-  assert.equal(p.severity_rules.CRITICAL, 'keep');
-  assert.equal(p.severity_rules.INFO, 'auto');
-  assert.equal(p.severity_rules.DEBUG, 'auto');
+  assert.deepEqual(p.severity_rules, {
+    ERROR: 'keep',
+    CRITICAL: 'keep',
+    WARN: 'keep',
+    INFO: 'keep',
+    DEBUG: 'keep',
+    TRACE: 'keep',
+  });
 });
 
 test('default lookback_window when absent', () => {
@@ -333,4 +337,17 @@ test('budget_gb_monthly + explicit target_percent is rejected as ambiguous', () 
 test('budget_gb_monthly must be positive', () => {
   const bad = BUDGET_POLICY.replace('budget_gb_monthly: 2000', 'budget_gb_monthly: -5');
   assert.throws(() => parsePolicyYaml(bad), PolicyLoadError);
+});
+
+test('severity_rules: labels in any case; an unknown severity, a severity named twice or an empty value is refused plainly', () => {
+  const yaml = (rules: string) =>
+    `reduction:\n  target_percent: 30\n  severity_rules:\n${rules}\nconfig_plane:\n  repo: https://github.com/acme/x\n`;
+  const p = parsePolicyYaml(yaml('    debug: drop\n    Info: sample'));
+  assert.equal(p.severity_rules.DEBUG, 'drop');
+  assert.equal(p.severity_rules.INFO, 'sample');
+  assert.equal(p.severity_rules.WARN, 'keep');
+  assert.throws(() => parsePolicyYaml(yaml('    FATAL: drop')), /severity_rules\.FATAL: the severity must be one of ERROR, CRITICAL, WARN, INFO, DEBUG, TRACE \(any case\)/);
+  assert.throws(() => parsePolicyYaml(yaml('    WARNING: drop')), /must be one of/);
+  assert.throws(() => parsePolicyYaml(yaml('    DEBUG:')), /severity_rules\.DEBUG must be keep, sample or drop; got: \(empty\)$/);
+  assert.throws(() => parsePolicyYaml(yaml('    DEBUG: drop\n    debug: keep')), /severity_rules: DEBUG and debug name the same severity; name each severity once$/);
 });

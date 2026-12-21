@@ -22,11 +22,10 @@
  *     exceptions: []               # service names never touched
  *     min_delta_pp: 2              # minimum savings change before commit
  *     lookback_window: "24h"       # PromQL range for the volume query
- *     severity_rules:              # per-severity action overrides
- *       ERROR: keep                # kept at floor regardless of volume
- *       INFO: auto                 # auto = apply cost policy
- *       DEBUG: auto
- *       WARN: auto
+ *     severity_rules:              # keep (default), sample or drop
+ *       ERROR: keep
+ *       INFO: keep
+ *       DEBUG: drop                # opted in: this severity's events may be dropped
  *
  *   schedule:
  *     preset: daily-03utc
@@ -46,19 +45,32 @@ import { DATADOG_FLEX_LIST_PRICING } from './cost.js';
 export const DATADOG_STANDARD_LIST_USD_PER_MILLION = DATADOG_FLEX_LIST_PRICING.standard_index_usd_per_million_events;
 
 /**
- * Per-severity rules the tick applies. Compaction is not one of them: it is a
- * per-source switch (the sidecar's `optimize` flag), set at install from a
- * measured ratio, not a per-pattern row the tick writes.
+ * Per-severity rules the tick applies. `keep` is the default for every
+ * severity. `sample` and `drop` discard events, so the tick applies them only
+ * to a severity the operator sets to one of them in policy.yaml.
  */
-export type SeverityAction = 'keep' | 'auto' | 'drop' | 'sample';
+export type SeverityAction = 'keep' | 'drop' | 'sample';
 
-export interface SeverityRules {
-  ERROR?: SeverityAction;
-  CRITICAL?: SeverityAction;
-  WARN?: SeverityAction;
-  INFO?: SeverityAction;
-  DEBUG?: SeverityAction;
-  TRACE?: SeverityAction;
+export const SEVERITIES = ['ERROR', 'CRITICAL', 'WARN', 'INFO', 'DEBUG', 'TRACE'] as const;
+
+export type SeverityRules = Partial<Record<(typeof SEVERITIES)[number], SeverityAction>>;
+
+/** The policy's name for a severity label, case-insensitive; undefined for a label outside SEVERITIES. */
+export function severityKey(label: string): (typeof SEVERITIES)[number] | undefined {
+  const up = label.trim().toUpperCase();
+  return (SEVERITIES as readonly string[]).includes(up) ? (up as (typeof SEVERITIES)[number]) : undefined;
+}
+
+function plainValue(v: unknown): string {
+  if (v === undefined || v === '' || (v && typeof v === 'object' && Object.keys(v).length === 0)) return '(empty)';
+  return typeof v === 'string' ? v : JSON.stringify(v);
+}
+
+/** The severities the operator set to sample or drop, as `DEBUG drop`; empty when every severity is kept. */
+export function lossySeverities(rules: SeverityRules): string[] {
+  return Object.entries(rules)
+    .filter(([, a]) => a === 'sample' || a === 'drop')
+    .map(([sev, a]) => `${sev} ${a}`);
 }
 
 export interface ConfigPlane {
@@ -253,10 +265,10 @@ const POLICY_DEFAULTS: Omit<Policy, 'config_plane'> = {
   severity_rules: {
     ERROR: 'keep',
     CRITICAL: 'keep',
-    WARN: 'auto',
-    INFO: 'auto',
-    DEBUG: 'auto',
-    TRACE: 'auto',
+    WARN: 'keep',
+    INFO: 'keep',
+    DEBUG: 'keep',
+    TRACE: 'keep',
   },
 };
 
@@ -536,25 +548,22 @@ export function parsePolicyYaml(text: string): Policy {
   // severity_rules
   const rawSev = red?.['severity_rules'] as Record<string, unknown> | undefined;
   const severity_rules: SeverityRules = { ...POLICY_DEFAULTS.severity_rules };
-  const VALID_SEVERITY_ACTIONS: ReadonlySet<string> = new Set([
-    'keep', 'auto', 'drop', 'sample',
-  ]);
   if (rawSev && typeof rawSev === 'object') {
+    const named = new Map<string, string>();
     for (const [sev, action] of Object.entries(rawSev)) {
-      if (typeof action === 'string' && VALID_SEVERITY_ACTIONS.has(action)) {
-        (severity_rules as Record<string, SeverityAction>)[sev.toUpperCase()] =
-          action as SeverityAction;
-      } else if (action === 'compact') {
-        // A rule written for the per-pattern compact row the tick no longer
-        // writes. The intent was lossless, so the severity is kept, never
-        // sampled or dropped under `auto`; compaction is the sidecar's
-        // optimize flag.
-        (severity_rules as Record<string, SeverityAction>)[sev.toUpperCase()] = 'keep';
-        process.stderr.write(
-          `[tenx-recur] severity_rules.${sev}: "compact" is not a tick action; the severity is kept. ` +
-            'Compaction is the sidecar\'s optimize flag, set at install.\n'
-        );
+      const key = severityKey(sev);
+      if (!key) {
+        throw new PolicyLoadError(`severity_rules.${sev}: the severity must be one of ${SEVERITIES.join(', ')} (any case)`);
       }
+      const earlier = named.get(key);
+      if (earlier !== undefined) {
+        throw new PolicyLoadError(`severity_rules: ${earlier} and ${sev} name the same severity; name each severity once`);
+      }
+      named.set(key, sev);
+      if (action !== 'keep' && action !== 'sample' && action !== 'drop') {
+        throw new PolicyLoadError(`severity_rules.${sev} must be keep, sample or drop; got: ${plainValue(action)}`);
+      }
+      severity_rules[key] = action;
     }
   }
 

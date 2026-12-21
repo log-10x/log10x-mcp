@@ -10,6 +10,8 @@
  * No network calls. Pure string emitters, fully unit-testable.
  */
 
+import { SEVERITIES, type SeverityRules } from './policy-loader.js';
+
 // ─── shared types ─────────────────────────────────────────────────────────────
 
 export type SchedulePreset =
@@ -37,6 +39,11 @@ export interface PolicyOptions {
   config_plane: string;
   /** Services that must never be touched regardless of the policy. */
   exceptions: string[];
+  /**
+   * The severities the operator set to sample or drop. Every severity not
+   * named is `keep`. Written for the mute-list tick only; a budget run ignores it.
+   */
+  severity_rules?: SeverityRules;
   /**
    * Minimum savings delta (percentage points) required before a new CSV
    * is committed. Prevents churn on small week-to-week fluctuations.
@@ -192,6 +199,7 @@ export function emitPolicyYaml(opts: PolicyOptions): string {
           `  budget_gb_monthly: ${opts.budget_gb_monthly}`,
         ]
       : [`  target_percent: ${opts.target_percent}`]),
+    ...(isBudgetRun(opts) ? [] : severityRulesLines(opts.severity_rules ?? {})),
     exceptionsYaml.trimEnd(),
     `  min_delta_pp: ${opts.min_delta_pp}`,
     ``,
@@ -213,6 +221,15 @@ export function emitPolicyYaml(opts: PolicyOptions): string {
     ``,
   ];
   return lines.join('\n') + '\n';
+}
+
+function severityRulesLines(rules: SeverityRules): string[] {
+  return [
+    `  # keep: the run never touches a severity. sample (1 line in 10 kept) and drop`,
+    `  # discard events and apply only to a severity set to them here.`,
+    `  severity_rules:`,
+    ...SEVERITIES.map((sev) => `    ${sev}: ${rules[sev] ?? 'keep'}`),
+  ];
 }
 
 function rowsPolicyLines(opts: PolicyOptions): string[] {
