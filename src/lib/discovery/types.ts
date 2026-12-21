@@ -486,6 +486,16 @@ export interface WizardSession {
   policyGit?: { repo: string; branch: string; tokenSecretName: string };
   /** Cribl Stream and Cribl Edge: the Splunk values the Cribl objects and the engine arguments carry. */
   cribl?: { compactIndex?: string; sourceFilter?: string; splunkDestination?: string; fieldProfile?: string };
+  /** Splunk Universal Forwarder hosts: the placement, the host OS and the Splunk values the plan carries. */
+  splunkUf?: {
+    placement?: 'per-host' | 'heavy-forwarder';
+    hostOs?: 'linux' | 'windows';
+    compactIndex?: string;
+    sourcetype?: string;
+    logPath?: string;
+    fieldProfile?: string;
+    cleanupMinutes?: number;
+  };
   /** Last-updated timestamp for diagnostics. */
   updatedAt: string;
 }

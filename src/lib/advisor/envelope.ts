@@ -37,6 +37,8 @@ export interface AdvisePlanSummary {
   release_name: string;
   namespace: string;
   forwarder?: string;
+  /** Hosts the plan runs on, for a plan outside Kubernetes; release_name and namespace are then empty. */
+  hosts?: string;
   action: AdviseAction;
   preflight: { name: string; status: 'ok' | 'warn' | 'fail' | 'unknown'; detail: string }[];
   preflight_summary: { ok: number; warn: number; fail: number; unknown: number };
@@ -149,6 +151,7 @@ function summarize(plan: AdvisePlan, action: AdviseAction): AdvisePlanSummary {
     release_name: plan.releaseName,
     namespace: plan.namespace,
     forwarder: plan.forwarder,
+    ...(plan.hosts ? { hosts: plan.hosts } : {}),
     action,
     preflight: plan.preflight.map((p) => ({ name: p.name, status: p.status, detail: p.detail })),
     preflight_summary: { ok, warn, fail, unknown },
@@ -192,11 +195,12 @@ function buildPlanHumanSummary(
   const fwd = plan.forwarder ? ` on ${plan.forwarder}` : '';
   const stepCount = plan.install.length;
   const verifyCount = plan.verify.length;
+  const where = plan.hosts ? `for ${plan.hosts}` : `for release "${plan.releaseName}" in namespace "${plan.namespace}"`;
   if (plan.blockers.length > 0) {
-    return `Built a ${plan.app} ${action} plan${fwd} for release "${plan.releaseName}" in namespace "${plan.namespace}". The plan is blocked by ${plan.blockers.length} item${plan.blockers.length !== 1 ? 's' : ''}: ${plan.blockers.slice(0, 3).join('; ')}. Resolve the blockers and re-run before applying.`;
+    return `Built a ${plan.app} ${action} plan${fwd} ${where}. The plan is blocked by ${plan.blockers.length} item${plan.blockers.length !== 1 ? 's' : ''}: ${plan.blockers.slice(0, 3).join('; ')}. Resolve the blockers and re-run before applying.`;
   }
   const preflight = `Preflight: ${pre.ok} ok, ${pre.warn} warn, ${pre.fail} fail.`;
-  return `Built a ${plan.app} ${action} plan${fwd} for release "${plan.releaseName}" in namespace "${plan.namespace}". ${stepCount} install step${stepCount !== 1 ? 's' : ''} across ${fileCount} file${fileCount !== 1 ? 's' : ''}, ${verifyCount} verify probe${verifyCount !== 1 ? 's' : ''}, ${plan.teardown.length} teardown step${plan.teardown.length !== 1 ? 's' : ''}. ${preflight}`;
+  return `Built a ${plan.app} ${action} plan${fwd} ${where}. ${stepCount} install step${stepCount !== 1 ? 's' : ''} across ${fileCount} file${fileCount !== 1 ? 's' : ''}, ${verifyCount} verify probe${verifyCount !== 1 ? 's' : ''}, ${plan.teardown.length} teardown step${plan.teardown.length !== 1 ? 's' : ''}. ${preflight}`;
 }
 
 function planHeadline(plan: AdvisePlan, action: AdviseAction): string {
