@@ -8,11 +8,19 @@
  *   1. Load policy (already parsed by caller and passed in).
  *   2. For each scoped service, query Prometheus for top patterns over the
  *      policy lookback window.
- *   3. Rank patterns by bytes; walk top-N applying severity + threshold rules.
+ *   3. Rank patterns by bytes; walk them biggest first, sampling or dropping
+ *      only the severities policy.yaml sets to sample or drop.
  *   4. Compute delta vs. current applied state (read existing CSVs / action-intent).
  *   5a. If delta < min_delta_pp → exit 0 with "no change needed".
  *   5b. Else write mute/action-intent files and commit via gh CLI or
  *       direct git push.
+ *
+ * Every severity is `keep` unless policy.yaml sets it to `sample` or `drop`.
+ * With none set, the run reads no metrics, only mutes.csv from the config
+ * plane itself (origin's base branch, or the S3 prefix). When that file carries
+ * sample or drop rows in force, the run writes the empty file a run with no
+ * decisions writes, so every event is kept from the engine's next reload;
+ * otherwise it changes nothing. A read that fails returns read_failed.
  *
  * The runner NEVER directly imports heavy MCP tool modules — it only uses the
  * lower-level libs (cost.ts, mute-csv-writer.ts,
@@ -24,12 +32,12 @@
  */
 
 import { execFile } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { join as pathJoin } from 'node:path';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
 
-import type { HotTierBudget, Policy } from './policy-loader.js';
+import { lossySeverities, type HotTierBudget, type Policy } from './policy-loader.js';
 import type { CustomerMetricsBackend } from './customer-metrics.js';
 import { emitMuteRows, type MuteCsvRow } from './mute-csv-writer.js';
 import {
@@ -65,10 +73,10 @@ export interface TickOptions {
 }
 
 export type TickStatus =
-  | 'no_change'    // delta < min_delta_pp — no CSV written
-  | 'applied'      // new CSVs committed to config plane
+  | 'no_change'    // delta < min_delta_pp, or no severity set to sample or drop and no such row in force; nothing written
+  | 'applied'      // new CSVs committed to config plane, or a removal of sample or drop rows proposed for review
   | 'dry_run'      // would have applied but --dry-run was set
-  | 'read_failed'  // budget run: a Datadog or cluster read failed; the last files stay in force
+  | 'read_failed'  // a Datadog, cluster or config plane read failed; the last files stay in force
   | 'refused'      // budget run: the Receiver is not recorded as counting events; nothing written
   | 'error';       // fatal; message is set
 
@@ -122,11 +130,51 @@ interface PromRow {
 
 const HISTORY_FILE = pathJoin(tmpdir(), 'log10x-recur-history.jsonl');
 
-// Default threshold: patterns over this byte count per lookback window are
-// eligible for cost reduction when severity_rules says 'auto'.
-// 50 MB over the window is a reasonable default.  Policy can override via
-// threshold_bytes (reserved field — not yet in schema v1.0 but forward-safe).
-const DEFAULT_THRESHOLD_BYTES = 50 * 1024 * 1024;
+const KEEP_EVERY_EVENT_WAYS =
+  'To cap spend and keep every event, use budget_usd_monthly on Datadog, hot_tier_gb on Elasticsearch or rows_per_hour on ClickHouse, ' +
+  'or log10x_configure_engine for a plan that compacts, routes to a cheaper tier or offloads.';
+
+/** The result of a run whose policy sets no severity to sample or drop, with no such row in force. */
+export const KEEP_EVERY_EVENT_MESSAGE =
+  'Every event kept: policy.yaml sets no severity to sample or drop, and mutes.csv on the config plane carries no sample or drop row in force, ' +
+  'so this run read no metrics and changed nothing. ' + KEEP_EVERY_EVENT_WAYS;
+
+function rowsText(rows: number): string {
+  return `${rows} sample or drop row${rows === 1 ? '' : 's'}`;
+}
+
+/**
+ * The result of a run that removed sample or drop rows because policy.yaml
+ * sets no severity to either. `review` names the pull request or branch the
+ * removal waits in (commit_strategy pr); without it the removal is in force.
+ */
+export function keepEveryEventRemovedMessage(rows: number, review?: string): string {
+  return review
+    ? `Proposed the removal of ${rowsText(rows)} from mutes.csv ${review}: policy.yaml sets no severity to sample or drop, ` +
+        "so once it is merged every event is kept from the engine's next reload of the file. " + KEEP_EVERY_EVENT_WAYS
+    : `Removed ${rowsText(rows)} from mutes.csv: policy.yaml sets no severity to sample or drop, ` +
+        "so every event is kept from the engine's next reload of the file. " + KEEP_EVERY_EVENT_WAYS;
+}
+
+/** The pr-strategy branch a keep-every-event run proposes its removal on. */
+export const KEEP_EVERY_EVENT_BRANCH = 'log10x-recur-keep-every-event';
+
+const MUTES_REL = 'pipelines/run/receive/rate/mutes.csv';
+const INTENT_REL = 'data/action-intent.json';
+
+/** Rows of a mutes.csv that sample or drop (rate below 1) and have not expired. */
+export function lossyMuteRowsInForce(mutesCsv: string, nowSec: number): number {
+  let n = 0;
+  for (const line of mutesCsv.split(/\r?\n/).slice(1)) {
+    const comma = line.indexOf(',');
+    if (comma <= 0) continue;
+    const [rate, until] = line.slice(comma + 1).split(':');
+    const r = Number(rate);
+    const u = until ? Number(until) : 0;
+    if (rate !== '' && Number.isFinite(r) && r < 1 && !(u > 0 && u <= nowSec)) n++;
+  }
+  return n;
+}
 
 // ─── backend loader seam (dependency injection) ─────────────────────────────
 
@@ -299,62 +347,31 @@ function readCurrentSavingsPct(
 // ─── per-pattern decision engine ──────────────────────────────────────────
 
 /**
- * Determine the action for one pattern given the policy rules.
- *
- * Decision tree:
- *   1. Service is in exceptions → 'pass' (skip entirely)
- *   2. Severity rule is 'keep'  → 'pass' (floor: never reduce)
- *   3. Severity rule specifies a concrete action → use it
- *   4. Severity rule is 'auto', unset or unknown → look at bytes vs threshold
- *      - below threshold → 'pass'
- *      - at or above threshold → choose based on bytes magnitude:
- *          very high (>= 500 MB)  → 'drop'
- *          otherwise              → 'sample'
+ * The action for one pattern: `pass` for a service in exceptions or a
+ * severity on `keep` (every severity unless policy.yaml says otherwise), else
+ * the `sample` or `drop` the operator set for its severity.
  *
  * Compaction is not a tick decision. It is a per-source switch, the
  * sidecar's `optimize` flag, set at install from the ratio
- * log10x_measure_compaction reads off the stream; a per-pattern row cannot
- * trade saving for anything, so the tick writes none.
+ * log10x_measure_compaction reads off the stream.
  */
 function decideAction(
   service: string,
   severity: string,
-  bytes: number,
   policy: Policy
 ): { action: Action; reason: string } {
   if (policy.exceptions.includes(service)) {
     return { action: 'pass', reason: 'service is in exceptions list' };
   }
-
   const sevKey = severity.toUpperCase() as keyof typeof policy.severity_rules;
-  const sevRule = policy.severity_rules[sevKey] ?? 'auto';
-
-  if (sevRule === 'keep') {
-    return { action: 'pass', reason: `severity ${severity} is kept at floor by policy` };
+  const sevRule = policy.severity_rules[sevKey] ?? 'keep';
+  if (sevRule === 'sample') {
+    return { action: 'sample', reason: `severity ${severity} is set to sample in policy.yaml; 1 line in 10 kept` };
   }
-  if (sevRule === 'drop' || sevRule === 'sample') {
-    return {
-      action: sevRule,
-      reason: `severity ${severity} rule → ${sevRule}`,
-    };
+  if (sevRule === 'drop') {
+    return { action: 'drop', reason: `severity ${severity} is set to drop in policy.yaml` };
   }
-  if (sevRule !== 'auto') {
-    // A rule the tick does not know (a stale `compact`) never makes the
-    // severity lossy: it is kept, as a `keep` rule would be.
-    return { action: 'pass', reason: `severity ${severity} rule "${String(sevRule)}" is not a tick action; kept` };
-  }
-
-  // auto mode: threshold-based
-  const threshold = DEFAULT_THRESHOLD_BYTES;
-  if (bytes < threshold) {
-    return { action: 'pass', reason: `bytes ${bytes} below auto threshold ${threshold}` };
-  }
-
-  const GB = 1024 * 1024 * 1024;
-  if (bytes >= 0.5 * GB) {
-    return { action: 'drop', reason: `high volume ${fmtBytes(bytes)} over lookback window` };
-  }
-  return { action: 'sample', reason: `moderate volume ${fmtBytes(bytes)}; sampling to 10%` };
+  return { action: 'pass', reason: `severity ${severity || '(none)'} is kept` };
 }
 
 /** PromQL range string -> hours ("24h" -> 24, "7d" -> 168, "30m" -> 0.5). 24h fallback. */
@@ -506,7 +523,7 @@ export function writeRunReport(
     `- **Observed**: ${fmtBytes(totalBytes)} across ${decisions.length} pattern rows`,
     `- **Acted on**: ${acted.length} rows (${actionMix}) · projected ${projectedSavingsPct.toFixed(1)}% of lookback volume${basis ? ` (${basis})` : ''}`,
     `- **Delta vs previous applied state**: ${deltaPatterns} pattern change(s), ${deltaPp.toFixed(1)}pp`,
-    `- **Severity floor**: every ERROR/CRITICAL row passed untouched`,
+    `- **Set to sample or drop in policy.yaml**: ${lossySeverities(policy.severity_rules).join(', ') || 'none'}; every other severity kept`,
     ``,
     `## Largest actions`,
     ``,
@@ -663,6 +680,8 @@ export async function runTick(policy: Policy, opts: TickOptions = {}): Promise<T
   if (policy.budget_usd) return runBudgetTick(policy, opts);
   const { dryRun = false, verbose = false } = opts;
 
+  if (lossySeverities(policy.severity_rules).length === 0) return runKeepEveryEvent(policy, opts);
+
   // Resolve env ID — policy takes priority, then env var.
   const envId =
     policy.config_plane.env_id ||
@@ -766,7 +785,7 @@ export async function runTick(policy: Policy, opts: TickOptions = {}): Promise<T
       action = 'pass';
       reason = `target already met (${goalLabel} reached)`;
     } else {
-      const decided = decideAction(row.service, row.severity, row.bytes, policy);
+      const decided = decideAction(row.service, row.severity, policy);
       action = decided.action;
       reason = decided.reason;
     }
@@ -780,9 +799,6 @@ export async function runTick(policy: Policy, opts: TickOptions = {}): Promise<T
           break;
         case 'sample':
           cumulativeSavedBytes += row.bytes * 0.9;
-          break;
-        case 'compact':
-          cumulativeSavedBytes += row.bytes * 0.75;
           break;
       }
     }
@@ -909,6 +925,207 @@ export async function runTick(policy: Policy, opts: TickOptions = {}): Promise<T
   };
   appendHistory(result);
   return result;
+}
+
+/** `owner/name` for a GitHub repo URL or shorthand, else undefined. */
+function githubSlug(repo: string): string | undefined {
+  const m = /^(?:https:\/\/github\.com\/|git@github\.com:)?([\w.-]+\/[\w.-]+?)(?:\.git)?\/?$/.exec(repo.trim());
+  return m && !repo.startsWith('/') && !repo.startsWith('.') ? m[1] : undefined;
+}
+
+function firstLine(err: unknown): string {
+  const e = err as { stderr?: string; message?: string };
+  const text = (e?.stderr || e?.message || String(err)).trim();
+  return text.split('\n').find((l) => l.trim() !== '')?.trim() ?? text;
+}
+
+type PlaneRead = { ok: true; mutes: string | undefined } | { ok: false; reason: string };
+
+/** mutes.csv as the S3 plane serves it; only a missing key reads as no file. */
+async function readS3Mutes(src: string): Promise<PlaneRead> {
+  const scratch = mkdtempSync(pathJoin(tmpdir(), 'log10x-keep-'));
+  try {
+    const dest = pathJoin(scratch, 'mutes.csv');
+    await execFileP('aws', ['s3', 'cp', src, dest], { timeout: 30_000 });
+    return { ok: true, mutes: readFileSync(dest, 'utf8') };
+  } catch (err) {
+    const text = `${(err as { stderr?: string }).stderr ?? ''} ${String(err)}`;
+    if (/\(404\)|NoSuchKey|Not Found/i.test(text)) return { ok: true, mutes: undefined };
+    return { ok: false, reason: firstLine(err) };
+  } finally {
+    rmSync(scratch, { recursive: true, force: true });
+  }
+}
+
+/**
+ * mutes.csv on the base branch of origin, fetched first. The checkout must be
+ * a git checkout of the policy repo at its top level.
+ */
+async function readGitMutes(repoPath: string, base: string): Promise<PlaneRead> {
+  let top: string;
+  try {
+    top = (await git(repoPath, ['rev-parse', '--show-toplevel'])).trim();
+  } catch {
+    top = '';
+  }
+  if (!top || !existsSync(repoPath) || realpathSync(top) !== realpathSync(repoPath)) {
+    return { ok: false, reason: `${repoPath} is not a git checkout of the policy repo (set LOG10X_GITOPS_REPO_PATH to one)` };
+  }
+  try {
+    await git(repoPath, ['fetch', 'origin', `+refs/heads/${base}:refs/remotes/origin/${base}`]);
+  } catch (err) {
+    return { ok: false, reason: `git fetch of ${base} from origin failed: ${firstLine(err)}` };
+  }
+  const spec = `refs/remotes/origin/${base}:${MUTES_REL}`;
+  try {
+    await git(repoPath, ['cat-file', '-e', spec]);
+  } catch {
+    return { ok: true, mutes: undefined };
+  }
+  try {
+    return { ok: true, mutes: await git(repoPath, ['show', spec]) };
+  } catch (err) {
+    return { ok: false, reason: firstLine(err) };
+  }
+}
+
+/**
+ * True when KEEP_EVERY_EVENT_BRANCH on origin is one commit on the current tip
+ * of the base branch, so the removal it carries is still the one to merge.
+ */
+async function branchProposesOnBase(repoPath: string, base: string): Promise<boolean> {
+  if (!(await git(repoPath, ['ls-remote', '--heads', 'origin', KEEP_EVERY_EVENT_BRANCH])).trim()) return false;
+  const ref = `refs/remotes/origin/${KEEP_EVERY_EVENT_BRANCH}`;
+  await git(repoPath, ['fetch', 'origin', `+refs/heads/${KEEP_EVERY_EVENT_BRANCH}:${ref}`]);
+  const [parent, tip] = await Promise.all([
+    git(repoPath, ['rev-parse', `${ref}^`]),
+    git(repoPath, ['rev-parse', `refs/remotes/origin/${base}`]),
+  ]);
+  return parent.trim() === tip.trim();
+}
+
+/**
+ * A run whose policy sets no severity to sample or drop. Reads mutes.csv from
+ * the config plane itself (origin's base branch, or the S3 prefix); a read
+ * that fails is reported as one, never as an empty file. When the file carries
+ * sample or drop rows in force, writes the files a run with no decisions
+ * writes (mutes.csv with its header only, an empty action-intent.json) without
+ * the delta gate: an upload, a push to the base branch, or one pull request on
+ * KEEP_EVERY_EVENT_BRANCH. The local checkout is left as it was.
+ */
+async function runKeepEveryEvent(policy: Policy, opts: TickOptions): Promise<TickResult> {
+  const { dryRun = false } = opts;
+  const finish = (status: TickStatus, message: string, rows = 0): TickResult => {
+    const result: TickResult = {
+      status,
+      message,
+      projected_savings_pct: 0,
+      applied_changes: [],
+      delta_patterns: rows,
+      delta_pp: 0,
+      ...(status === 'applied' ? { history_path: HISTORY_FILE } : {}),
+    };
+    appendHistory(result);
+    return result;
+  };
+  const repo = policy.config_plane.repo;
+  const s3 = isS3ConfigPlane(repo);
+  const base = policy.config_plane.base_branch ?? 'main';
+  const s3Base = repo.replace(/\/+$/, '');
+  const repoPath = s3 ? '' : resolveRepoPath(repo);
+  const where = s3 ? `${s3Base}/${MUTES_REL}` : `${MUTES_REL} on origin/${base} (checkout ${repoPath})`;
+
+  const read = s3 ? await readS3Mutes(`${s3Base}/${MUTES_REL}`) : await readGitMutes(repoPath, base);
+  if (!read.ok) {
+    return finish('read_failed', `Could not read ${where}: ${read.reason}. Any sample or drop rows there stay in force; nothing was written.`);
+  }
+  const rows = read.mutes === undefined ? 0 : lossyMuteRowsInForce(read.mutes, Math.floor(Date.now() / 1000));
+  if (rows === 0) return finish('no_change', KEEP_EVERY_EVENT_MESSAGE);
+  if (dryRun) {
+    return finish('dry_run', `dry-run: would remove ${rowsText(rows)} from ${where}, since policy.yaml sets no severity to sample or drop.`, rows);
+  }
+  const writeFailed = (reason: string): TickResult =>
+    finish('error', `Could not write the removal of ${rowsText(rows)} to ${where}: ${reason}. The ${rowsText(rows)} stay in force.`, rows);
+  const now = new Date().toISOString();
+  const files: Record<string, string> = {
+    [INTENT_REL]: writeActionIntent([], { updated_at_iso: now }),
+    [MUTES_REL]: emitMuteRows([]),
+  };
+
+  if (s3) {
+    const scratch = mkdtempSync(pathJoin(tmpdir(), 'log10x-keep-'));
+    try {
+      for (const [rel, body] of Object.entries(files)) {
+        const local = pathJoin(scratch, rel.replace(/\//g, '_'));
+        writeFileSync(local, body);
+        await execFileP('aws', ['s3', 'cp', local, `${s3Base}/${rel}`], { timeout: 30_000 });
+      }
+    } catch (err) {
+      return writeFailed(firstLine(err));
+    } finally {
+      rmSync(scratch, { recursive: true, force: true });
+    }
+    return finish('applied', keepEveryEventRemovedMessage(rows), rows);
+  }
+
+  const review = (policy.config_plane.commit_strategy ?? 'pr') === 'pr';
+  let slug: string | undefined;
+  if (review) {
+    slug = githubSlug(repo) ?? githubSlug((await git(repoPath, ['remote', 'get-url', 'origin']).catch(() => '')).trim());
+    try {
+      const open = slug
+        ? (await execFileP('gh', ['pr', 'list', '--repo', slug, '--head', KEEP_EVERY_EVENT_BRANCH, '--state', 'open', '--json', 'url', '--jq', '.[0].url // ""'], { timeout: 30_000 })).stdout.trim()
+        : (await branchProposesOnBase(repoPath, base))
+        ? `branch ${KEEP_EVERY_EVENT_BRANCH} on origin`
+        : '';
+      if (open) {
+        return finish(
+          'applied',
+          `The removal of sample or drop rows from mutes.csv is already proposed (${open}) and waits to be merged; no new proposal was made. ` +
+            `The ${rowsText(rows)} on ${base} stay in force until it is merged.`,
+          rows,
+        );
+      }
+    } catch (err) {
+      return writeFailed(`could not check for an open proposal: ${firstLine(err)}`);
+    }
+  }
+
+  const scratch = mkdtempSync(pathJoin(tmpdir(), 'log10x-keep-'));
+  const tmp = pathJoin(scratch, 'worktree');
+  let proposal: string | undefined;
+  try {
+    await git(repoPath, ['worktree', 'add', '--detach', tmp, `refs/remotes/origin/${base}`]);
+    for (const [rel, body] of Object.entries(files)) {
+      const p = pathJoin(tmp, ...rel.split('/'));
+      mkdirSync(pathJoin(p, '..'), { recursive: true });
+      writeFileSync(p, body);
+    }
+    await git(tmp, ['add', ...Object.keys(files)]);
+    await git(tmp, ['commit', '-m', `chore(log10x): recurring run, every event kept, ${rowsText(rows)} removed`]);
+    if (!review) {
+      await git(tmp, ['push', 'origin', `HEAD:refs/heads/${base}`]);
+    } else {
+      await git(tmp, ['push', '--force', 'origin', `HEAD:refs/heads/${KEEP_EVERY_EVENT_BRANCH}`]);
+      proposal = `on branch ${KEEP_EVERY_EVENT_BRANCH}`;
+      if (slug) {
+        const { stdout } = await execFileP(
+          'gh',
+          ['pr', 'create', '--repo', slug, '--base', base, '--head', KEEP_EVERY_EVENT_BRANCH,
+            '--title', `log10x: keep every event, remove ${rowsText(rows)}`,
+            '--body', keepEveryEventRemovedMessage(rows, `on branch ${KEEP_EVERY_EVENT_BRANCH}`)],
+          { timeout: 30_000 },
+        );
+        proposal = `in pull request ${stdout.trim()}`;
+      }
+    }
+  } catch (err) {
+    return writeFailed(proposal ? `branch ${KEEP_EVERY_EVENT_BRANCH} was pushed but the pull request could not be opened: ${firstLine(err)}` : firstLine(err));
+  } finally {
+    await git(repoPath, ['worktree', 'remove', '--force', tmp]).catch(() => undefined);
+    rmSync(scratch, { recursive: true, force: true });
+  }
+  return finish('applied', keepEveryEventRemovedMessage(rows, proposal), rows);
 }
 
 // ─── budget run ────────────────────────────────────────────────────────────

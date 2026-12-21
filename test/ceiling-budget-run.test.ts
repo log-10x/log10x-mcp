@@ -800,7 +800,7 @@ test('service_budgets gate: without budget_usd_monthly it is refused by the load
   const done = await executeSetupRecurring({ session_id: sid, target_services: [], budget_usd_monthly: 20_000, standard_indexes: ['main'], scheduler: 'k8s_cron', namespace: 'logging', confirm: true } as never);
   assert.equal((done as unknown as { data: { mode: string } }).data.mode, 'emit');
   await assert.rejects(
-    executeSetupRecurring({ target_services: [], target_percent: 30, schedule: 'daily-03utc', scheduler: 'crontab', config_plane: '/srv/x', service_budgets: { payments: 4_000 }, confirm: true } as never),
+    executeSetupRecurring({ target_services: [], target_percent: 30, severity_rules: { DEBUG: 'drop' }, schedule: 'daily-03utc', scheduler: 'crontab', config_plane: '/srv/x', service_budgets: { payments: 4_000 }, confirm: true } as never),
     /service_budgets needs budget_usd_monthly/,
   );
 });

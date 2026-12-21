@@ -10,6 +10,8 @@
  * Steps (in dependency order):
  *   Q1. target_services  — multi-select from log10x_services or user-supplied list
  *   Q2. target_percent   — integer 1-95, default 30
+ *   Q2b. severity_rules: the severities the job may sample or drop; naming none ends the wizard
+ *        without emitting, since every event is kept and the job would have nothing to do
  *   Q3. schedule         — preset or custom cron
  *   Q4. scheduler        — k8s_cron | github_actions | crontab
  *   Q5. config_plane     — gitops repo URL or direct kubectl path
@@ -40,7 +42,15 @@ import {
   type SchedulerKind,
 } from '../lib/scheduler-manifest-emitter.js';
 import { buildEnvelope, type StructuredOutput, type ActionRole } from '../lib/output-types.js';
-import { serviceBudgetsProblem, serviceBudgetUsd, type ServiceBudgetInput } from '../lib/policy-loader.js';
+import {
+  lossySeverities,
+  serviceBudgetsProblem,
+  serviceBudgetUsd,
+  SEVERITIES,
+  severityKey,
+  type ServiceBudgetInput,
+  type SeverityRules,
+} from '../lib/policy-loader.js';
 import { ELASTIC_KEEP_HOT_DAYS } from '../lib/offload-recipes.js';
 
 // ─── constants ────────────────────────────────────────────────────────────────
@@ -192,6 +202,15 @@ export const setupRecurringSchema = {
     .optional()
     .describe('With hot_tier_gb on k8s_cron: the Secret holding LOG10X_ES_URL and LOG10X_ES_API_KEY (an encoded API key). Default: log10x-elasticsearch.'),
 
+  severity_rules: z
+    .record(z.string(), z.enum(['keep', 'sample', 'drop']))
+    .optional()
+    .describe(
+      `The severities this job may sample (1 line in 10 kept) or drop, e.g. {"DEBUG": "drop"}, named as ${SEVERITIES.join(', ')} in any case. Every severity not named is kept. ` +
+        'Asked for target_percent and budget_gb_monthly, whose job writes only sample and drop rows (mutes.csv). Naming none ({}) keeps every event: ' +
+        'the wizard then emits nothing and names the ways to cap spend that keep every event. The budget runs (budget_usd_monthly, rows_per_hour, hot_tier_gb) keep every event and ignore it.'
+    ),
+
   /**
    * Tick schedule. Either a preset name or a raw 5-field cron expression.
    * The wizard asks if omitted.
@@ -311,6 +330,7 @@ interface RecurringWizardSession {
   clickhouse_secret_name?: string;
   hot_tier_gb?: number | 'auto';
   elasticsearch_secret_name?: string;
+  severity_rules?: SeverityRules;
   schedule?: SchedulePreset;
   scheduler?: SchedulerKind;
   config_plane?: string;
@@ -392,6 +412,19 @@ function mergeIntoSession(session: RecurringWizardSession, args: SetupRecurringA
     delete session.rows_per_hour;
   }
   if (args.elasticsearch_secret_name !== undefined) session.elasticsearch_secret_name = args.elasticsearch_secret_name;
+  if (args.severity_rules !== undefined) {
+    const rules: SeverityRules = {};
+    const named = new Map<string, string>();
+    for (const [label, action] of Object.entries(args.severity_rules)) {
+      const key = severityKey(label);
+      if (!key) throw new Error(`severity_rules: ${label} is not a severity; name one of ${SEVERITIES.join(', ')} (any case).`);
+      const earlier = named.get(key);
+      if (earlier !== undefined) throw new Error(`severity_rules: ${earlier} and ${label} name the same severity; name each severity once.`);
+      named.set(key, label);
+      rules[key] = action;
+    }
+    session.severity_rules = rules;
+  }
   if (args.schedule !== undefined) session.schedule = args.schedule as SchedulePreset;
   if (args.scheduler !== undefined) session.scheduler = args.scheduler as SchedulerKind;
   if (args.config_plane !== undefined) session.config_plane = args.config_plane;
@@ -409,6 +442,7 @@ function mergeIntoSession(session: RecurringWizardSession, args: SetupRecurringA
 type QuestionId =
   | 'target_services'
   | 'target_percent'
+  | 'severity_rules'
   | 'schedule'
   | 'scheduler'
   | 'config_plane'
@@ -426,7 +460,11 @@ interface AllAnswered {
   kind: 'done';
 }
 
-function nextQuestion(session: RecurringWizardSession): NextQuestion | AllAnswered {
+interface NothingToSchedule {
+  kind: 'nothing_to_schedule';
+}
+
+function nextQuestion(session: RecurringWizardSession): NextQuestion | AllAnswered | NothingToSchedule {
   if (session.target_services === undefined) {
     return {
       kind: 'ask',
@@ -453,7 +491,7 @@ function nextQuestion(session: RecurringWizardSession): NextQuestion | AllAnswer
         'What savings target (% of current log volume): or a standing volume budget?',
         [
           'Integer 1-95. Default: **30** (a conservative starting point).',
-          'The per-pattern planner works backward from this target using current byte volumes.',
+          'The per-pattern planner works backward from this target using current byte volumes, sampling or dropping only the severities named in the next question.',
           'Example: `target_percent: 30`',
           'Alternative: `budget_gb_monthly: 2000` keeps ingest under a standing line instead, each tick cuts only the overage.',
           'Datadog: `budget_usd_monthly: 20000` holds the account\'s Standard indexing at that many dollars a month, month to date (k8s_cron or github_actions).',
@@ -464,6 +502,27 @@ function nextQuestion(session: RecurringWizardSession): NextQuestion | AllAnswer
         session
       ),
     };
+  }
+  if (session.severity_rules === undefined && !isBudgetRun(session)) {
+    return {
+      kind: 'ask',
+      question_id: 'severity_rules',
+      markdown: buildQuestion(
+        'Q2b',
+        'Which severities may this job sample or drop?',
+        [
+          'This job meets the target by sampling or dropping lines, so it acts only on the severities named here; every other severity is kept.',
+          '`sample` keeps 1 line in 10 of each statement at that severity and `drop` discards them, biggest statements first until the target is met. Both lose events.',
+          'Example: `severity_rules: {"DEBUG": "drop", "TRACE": "drop"}`',
+          'Naming none (`severity_rules: {}`) keeps every event. The job would then have nothing to do, so the wizard stops and names the ways to cap spend that keep every event.',
+        ],
+        'severity_rules',
+        session
+      ),
+    };
+  }
+  if (!isBudgetRun(session) && lossySeverities(session.severity_rules ?? {}).length === 0) {
+    return { kind: 'nothing_to_schedule' };
   }
   if (session.schedule === undefined && !isBudgetRun(session)) {
     return {
@@ -666,6 +725,7 @@ function buildProgressLine(session: RecurringWizardSession): string {
     parts.push(`services=${session.target_services.length === 0 ? 'all' : session.target_services.join(',')}`);
   if (session.target_percent !== undefined) parts.push(`target=${session.target_percent}%`);
   if (session.budget_gb_monthly !== undefined) parts.push(`budget=${session.budget_gb_monthly}GB/mo`);
+  if (session.severity_rules !== undefined) parts.push(`sample_or_drop=${lossySeverities(session.severity_rules).join(',') || 'none'}`);
   if (session.budget_usd_monthly !== undefined) parts.push(`standard_budget=$${session.budget_usd_monthly}/mo`);
   if (session.rows_per_hour !== undefined) parts.push(`rows_per_hour=${session.rows_per_hour}`);
   if (session.hot_tier_gb !== undefined) parts.push(`hot_tier_gb=${session.hot_tier_gb}`);
@@ -700,6 +760,7 @@ function buildConfigSummary(session: RecurringWizardSession): string {
       : session.budget_gb_monthly !== undefined
       ? `| Volume budget    | ${session.budget_gb_monthly} GB/mo (standing line) |`
       : `| Target savings   | ${session.target_percent ?? 30}% |`,
+    ...(isBudgetRun(session) ? [] : [`| Sample or drop   | ${lossySeverities(session.severity_rules ?? {}).join(', ')} |`]),
     `| Exceptions       | ${exc} |`,
     `| Min delta        | ${session.min_delta_pp ?? 2}pp |`,
     `| Schedule         | ${scheduleOf(session)} (${resolveCronExpression(scheduleOf(session))}) |`,
@@ -758,6 +819,7 @@ function buildPolicyOptions(session: RecurringWizardSession): PolicyOptions {
           ...(session.elasticsearch_secret_name !== undefined ? { elasticsearch_secret_name: session.elasticsearch_secret_name } : {}),
         }
       : {}),
+    ...(session.severity_rules !== undefined ? { severity_rules: session.severity_rules } : {}),
     schedule: scheduleOf(session),
     scheduler: (session.scheduler ?? 'k8s_cron') as SchedulerKind,
     config_plane: session.config_plane ?? '',
@@ -1052,7 +1114,7 @@ function emitArtifacts(session: RecurringWizardSession): EmitResult {
 
 // ─── wizard output types ──────────────────────────────────────────────────────
 
-type WizardMode = 'next_question' | 'emit';
+type WizardMode = 'next_question' | 'emit' | 'nothing_to_schedule';
 
 type WizardData =
   | {
@@ -1060,6 +1122,13 @@ type WizardData =
       ok: false;
       session_id: string;
       question_id: QuestionId;
+      markdown: string;
+      human_summary: string;
+    }
+  | {
+      mode: 'nothing_to_schedule';
+      ok: true;
+      session_id: string;
       markdown: string;
       human_summary: string;
     }
@@ -1096,6 +1165,13 @@ function wizardReturn(data: WizardData): StructuredOutput {
       reason: `answer "${data.question_id}" and re-invoke to advance the wizard`,
       role: 'required-next',
     });
+  } else if (data.mode === 'nothing_to_schedule') {
+    actions.push({
+      tool: 'log10x_configure_engine',
+      args: {},
+      reason: 'writes per-service limits the engine applies continuously, with every event kept',
+      role: 'optional-followup',
+    });
   } else {
     actions.push({
       tool: 'log10x_doctor',
@@ -1108,6 +1184,8 @@ function wizardReturn(data: WizardData): StructuredOutput {
   const headline =
     data.mode === 'next_question'
       ? `Recurring wizard: question "${data.question_id}" (session ${data.session_id})`
+      : data.mode === 'nothing_to_schedule'
+      ? 'Recurring wizard: every event kept, nothing to schedule'
       : `Recurring policy emitted: ${data.scheduler_manifest_filename} + policy.yaml ready`;
 
   return buildEnvelope({
@@ -1142,6 +1220,18 @@ export async function executeSetupRecurring(args: SetupRecurringArgs): Promise<S
     });
   }
 
+  if (next.kind === 'nothing_to_schedule') {
+    return wizardReturn({
+      mode: 'nothing_to_schedule',
+      ok: true,
+      session_id: session.session_id,
+      markdown: NOTHING_TO_SCHEDULE_MARKDOWN,
+      human_summary:
+        'Every event is kept and there is nothing for this job to schedule, so no policy.yaml or scheduler manifest was emitted. ' +
+        'To cap spend with every event kept: log10x_configure_engine, budget_usd_monthly on Datadog, hot_tier_gb on Elasticsearch, rows_per_hour on ClickHouse.',
+    });
+  }
+
   // All questions answered — emit.
   const result = emitArtifacts(session);
   const md = buildEmitMarkdown(session, result);
@@ -1161,6 +1251,23 @@ export async function executeSetupRecurring(args: SetupRecurringArgs): Promise<S
     human_summary: buildEmitHumanSummary(session, result),
   });
 }
+
+const NOTHING_TO_SCHEDULE_MARKDOWN = [
+  '## Every event is kept: nothing to schedule',
+  '',
+  'No severity is named to sample or drop, so this job would have nothing to do. No policy.yaml or scheduler manifest was emitted.',
+  '',
+  'Sample or drop rows written by a job set up earlier stay in force until a run with no severity set to sample or drop in policy.yaml reads and rewrites that config plane. ' +
+    'To make that run, use `npx --yes --package=log10x-mcp@latest tenx-recur --policy policy.yaml` with `LOG10X_GITOPS_REPO_PATH` set to a checkout of the policy repo, or, on an S3 plane, with credentials that read and write the prefix. ' +
+    'On a git plane the removal is proposed as a pull request (opened with `gh` for a GitHub repo) unless the policy sets `commit_strategy: direct_push`, and the rows stay in force until it is merged.',
+  '',
+  'To cap spend with every event kept:',
+  '',
+  '- `log10x_configure_engine` writes per-service limits that the engine applies continuously; lines over a limit are compacted, routed to a cheaper tier or offloaded to the account\'s own bucket.',
+  '- Datadog: `budget_usd_monthly` caps Standard indexing at a dollar figure a month.',
+  '- Elasticsearch: `hot_tier_gb` keeps the hot tier under a size.',
+  '- ClickHouse: `rows_per_hour` caps the rows written into the logs table an hour.',
+].join('\n');
 
 function buildEmitMarkdown(session: RecurringWizardSession, result: EmitResult): string {
   const opts = buildPolicyOptions(session);
@@ -1220,12 +1327,16 @@ function buildEmitHumanSummary(session: RecurringWizardSession, result: EmitResu
       : session.budget_gb_monthly !== undefined
       ? `a ${session.budget_gb_monthly} GB/mo budget`
       : `${session.target_percent ?? 30}% savings`;
+  const keepNote = isBudgetRun(session)
+    ? ''
+    : `Set to sample or drop: ${lossySeverities(session.severity_rules ?? {}).join(', ')}; every other severity is kept. `;
   const svcDesc =
     !session.target_services || session.target_services.length === 0
       ? 'all services'
       : `${session.target_services.length} service${session.target_services.length !== 1 ? 's' : ''}`;
   return (
     `Recurring policy emitted for ${svcDesc} targeting ${target} via ${scheduler}. ` +
+    keepNote +
     `Artifacts: policy.yaml + ${result.scheduler_manifest_filename}. ` +
     `Apply instructions are in data.apply_instructions. ` +
     `Run log10x_commitment_report after the first week to verify realized savings.`

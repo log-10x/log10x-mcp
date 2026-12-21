@@ -458,3 +458,24 @@ test('emitPolicyYaml: no budget keeps the classic target_percent line', () => {
   assert.ok(yaml.includes('target_percent: 30'));
   assert.ok(!yaml.includes('budget_gb_monthly'));
 });
+
+// ─── severity_rules in policy.yaml ────────────────────────────────────────────
+
+test('emitPolicyYaml: with no severity named, every severity is written as keep', async () => {
+  const { parsePolicyYaml } = await import('../src/lib/policy-loader.js');
+  const yaml = emitPolicyYaml(BASE_OPTS);
+  assert.ok(yaml.includes('  severity_rules:\n    ERROR: keep\n'), yaml);
+  assert.ok(!/: (sample|drop)$/m.test(yaml), yaml);
+  assert.ok(Object.values(parsePolicyYaml(yaml).severity_rules).every((a) => a === 'keep'));
+});
+
+test('emitPolicyYaml: a severity set to drop is recorded; a budget run carries no severity rules', async () => {
+  const { parsePolicyYaml } = await import('../src/lib/policy-loader.js');
+  const yaml = emitPolicyYaml({ ...BASE_OPTS, severity_rules: { DEBUG: 'drop', TRACE: 'sample' } });
+  const p = parsePolicyYaml(yaml);
+  assert.equal(p.severity_rules.DEBUG, 'drop');
+  assert.equal(p.severity_rules.TRACE, 'sample');
+  assert.equal(p.severity_rules.INFO, 'keep');
+  const budget = emitPolicyYaml({ ...BASE_OPTS, budget_usd_monthly: 1000, standard_indexes: ['main'], severity_rules: { DEBUG: 'drop' } });
+  assert.ok(!budget.includes('severity_rules'), budget);
+});
