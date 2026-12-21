@@ -1,158 +1,163 @@
 # Log10x MCP Server
 
-Ask your AI assistant about log costs, log patterns, and incidents in plain English, and get structured answers backed by per-pattern metrics. "Why did our log costs spike this week?", "what's driving payments-svc volume?", "pull the payment_retry events for acme-corp from Jan 15 to Apr 15." The server exposes the 10x platform to Claude and any MCP-compatible assistant as a set of tools.
+`log10x-mcp` is an MCP server that lets an AI assistant break down a Splunk, Datadog or other logging bill by service and log statement, then cap it at a monthly budget with zero data loss. The caps are set per service and arrive as a pull request.
 
-10x groups your logs by message type. The same lines repeat over and over with only the timestamp or request ID changing, so 10x collapses each flood of near-identical lines into one message type and ranks them by volume and cost. Names come from symbols compiled from code, so the same line gets the same name on every node under the same engine, library and configuration.
+On Splunk, the Log10x engine runs beside the forwarder and stores the events above a cap in a compact encoding. The 10x Splunk app expands them at search time, so Splunk ingests fewer bytes and keeps every event. On Datadog the engine routes those events to Flex, and on a platform with no lower-cost tier the engine sends a capped service's events to the team's own S3 bucket and fetches them back on demand.
 
-This server is open source under MIT. A Log10x product license (API key) unlocks the account-scoped tools; without one, the server boots read-only against a public demo dataset so the tools can be explored immediately.
-
-## What you can ask
-
-| You say | What happens |
-|---|---|
-| "Where do I start? Help me cut log costs." | A guided menu asks what you want (cut cost, investigate, install) and routes to the right next step, plus what's new and what changed. `log10x_start`, `log10x_whats_new`, `log10x_whats_changing` |
-| "Sign me in." / "Who am I connected as?" | GitHub sign-in mints and stores an API key, and shows the environments your account can reach. `log10x_signin_start`, `log10x_login_status`, `log10x_create_env` |
-| "Show me how to install this on my stack." | Paste-ready setup steps for your own pipeline, fetch-back wiring, and a recommended action per service. A policy ships as a pull request to merge, or, for a ConfigMap, is written only by a second, explicit call. `log10x_advise_install`, `log10x_advise_retriever`, `log10x_configure_engine` |
-| "Estimate savings on my data before I deploy." | A no-install savings report from a local log file or your existing log platform. `log10x_poc_from_local`, `log10x_poc_from_siem_submit`, `log10x_poc_from_siem_status`. A keyless boot attaches to the public demo dataset and registers these three as well, since they run on the user's machine and never touch the demo backend. `LOG10X_DEMO_FALLBACK=off` boots into POC mode instead, which drops `log10x_top_patterns`, `log10x_investigate`, `log10x_savings` and every Retriever tool. |
-| "How much can I cut, and how much have I cut?" | Projected and realized savings with the per-pattern math behind every number. `log10x_estimate_savings`, `log10x_savings`, `log10x_commitment_report` |
-| "What's driving my cost right now?" | The repeating message types and services driving volume and cost, and what moved week over week. `log10x_top_patterns`, `log10x_whats_changing`, `log10x_services` |
-| "Why did payments-svc spike?" | A single-call investigation: timeline, correlated patterns, and the strongest temporal evidence, with confidence shown so nothing is presented as proven cause. `log10x_investigate`, `log10x_metrics_that_moved`, `log10x_metric_overlay` |
-| "This message type is noise, cut it." | Sample, drop, compact, tier down, or offload a chosen message type, with examples and trend so the action is clear. `log10x_pattern_mitigate`, `log10x_pattern_examples`, `log10x_pattern_trend` |
-| "We are 100% Lambda, no cluster. Install there." | The install plan comes back for the serverless estate: the engine as a Lambda extension paired with the function's OTel collector, a CDK construct, and an AWS-native recurring tick over an S3 config plane. `log10x_advise_install`, `log10x_setup_recurring` |
-| "Get me the actual events I offloaded." | Fetch the exact events back on demand from your own S3. `log10x_retriever_query`, `log10x_offload_add`, `log10x_retriever_register` |
-| "Recognize more of my message types." | Compile your own source code, binaries and container images into a symbol library so the engine names more of your message types. `log10x_compile`, `log10x_compile_link`, `log10x_compile_status` |
+In a test on Splunk Enterprise with CIM and the Windows add-on, 487,316 Windows and Kubernetes events indexed in compact form used 50% less license than the same events indexed raw: 54% less on Windows Security XML, 48% on classic Windows Security, 44% on Kubernetes and 38% on Sysmon ([test record](https://github.com/log-10x/splunk-app#measured-licence-bytes)).
 
 ## Install
 
-**Claude Code**
-
 ```bash
-claude mcp add --transport stdio --env LOG10X_API_KEY=your-api-key log10x -- npx -y log10x-mcp
+claude mcp add --env SPLUNK_HOST=<host> --env SPLUNK_TOKEN=<token> --transport stdio log10x -- npx -y log10x-mcp
 ```
 
-Verify with `/mcp`. Omit the `--env` flag to run read-only against the public demo dataset.
+This registers the server with Claude Code. `SPLUNK_HOST` is the search head's management URL, for example `https://splunk.example.com:8089`, and `SPLUNK_TOKEN` is a bearer token with search rights. Other platforms take their own variables, listed under [Credentials](#credentials).
 
-**Claude Desktop**
+The server needs Node.js 20 or later, and Docker or a local install of the engine (`tenx`). The first estimate runs without an account, and the engine is free for up to 10 nodes.
 
-Add to `~/Library/Application Support/Claude/claude_desktop_config.json` (macOS) or `%APPDATA%\Claude\claude_desktop_config.json` (Windows):
+The server pulls up to 1,000,000 events from the last 14 days by default, and the engine processes them on the same machine. Tool results, which can include sample log lines, go to the AI client and its model. Production changes only when the team applies a plan from the install wizard (`log10x_advise_install`) or merges a policy pull request.
+
+<details>
+<summary>Claude Desktop, Cursor, Devin Desktop, VS Code, Codex, Gemini CLI</summary>
+
+Add this entry to the client's MCP config file:
 
 ```json
-{
-  "mcpServers": {
-    "log10x": {
-      "command": "npx",
-      "args": ["-y", "log10x-mcp"],
-      "env": {
-        "LOG10X_API_KEY": "your-api-key"
-      }
-    }
-  }
-}
+{ "mcpServers": { "log10x": { "command": "npx", "args": ["-y", "log10x-mcp"] } } }
 ```
 
-**Cursor, Windsurf, and other MCP clients**
+| Client | Config file |
+|---|---|
+| Claude Desktop | `claude_desktop_config.json` (Settings > Developer > Edit Config) |
+| Cursor | `~/.cursor/mcp.json` |
+| Devin Desktop | `~/.config/devin/mcp_config.json` |
+| VS Code, GitHub Copilot | `.vscode/mcp.json`, with `servers` as the top-level key |
+| Codex, Gemini CLI | [per-client snippets](https://doc.log10x.com/install/#get-started) |
 
-Add an `mcpServers` entry of the same shape: `"command": "npx"`, `"args": ["-y", "log10x-mcp"]`, and `LOG10X_API_KEY` in `env`. Omit the key to run read-only demo mode.
+</details>
 
-Full setup walkthrough: https://doc.log10x.com/apps/mcp/
+## First prompts
 
-Chart images (`include_chart` on `log10x_top_patterns` and `log10x_pattern_trend`) need `chart.js` and `chartjs-node-canvas`, optional peers that are not installed with the package; without them charts render as text.
+| Ask the assistant | What comes back |
+|---|---|
+| "Run a cost POC on our Splunk index `main`." | The top cost drivers by statement and service, the reduction each action gives on that sample, and any dashboards or alerts that read those statements. |
+| "Scan my cluster and plan the install." | Helm steps that add the engine beside the forwarder already in place, with verify and teardown steps. |
+| "Cut our Splunk license use by 30%." | A volume cap per service that reaches the target, delivered as a pull request. |
 
-The Elasticsearch, Azure Monitor and GCP Cloud Logging connectors, and the Azure App Configuration and GCP Secret Manager config stores, also use optional SDKs that keep the default install small. Add them when the server starts, for example `npx -y -p log10x-mcp -p @azure/monitor-query -p @azure/identity log10x-mcp`; the connector names the packages it needs if they are missing.
+## How it works
+
+1. The server pulls a sample from Splunk, Datadog, Elasticsearch, CloudWatch, Azure Monitor, Google Cloud Logging, Sumo Logic or ClickHouse, or reads local files and `kubectl` logs. The engine groups the sample by log statement and ranks each statement and service by bytes and cost.
+2. `log10x_advise_install` reads the cluster and returns a Helm plan for the forwarder it finds.
+3. `log10x_configure_engine` turns a monthly budget or a target percentage into one cap and one action per service and opens a pull request against the Git repo the engine pulls its policy from. The policy takes effect when the pull request is merged.
+4. `log10x_commitment_report` compares delivered volume with the budget each week.
+
+The action on volume above a cap depends on the platform:
+
+| Action | Where it applies | What happens to the events |
+|---|---|---|
+| Compact | Splunk, self-managed Elasticsearch and OpenSearch | Events are stored in a compact encoding, and on Splunk the [10x Splunk app](https://doc.log10x.com/apps/receiver/compact/splunk/) expands them at search time. |
+| Tier down | Datadog, CloudWatch, Azure Monitor, Coralogix, self-managed Elasticsearch, Amazon OpenSearch Service | Events are routed to Datadog Flex or the platform's lower-cost tier. |
+| Offload | Every platform | The service's events go to the team's own S3 bucket, and `log10x_retriever_query` fetches them back by log statement or field value. |
+
+The default plan keeps every event. Sample and drop apply only when chosen.
+
+## Data boundary
+
+- The MCP server runs as a local subprocess of the AI client. The engine processes log samples on the same machine and writes its reports to a local folder.
+- The server calls Log10x for the tool manifest at startup, for account and license requests, and to check that the Log10x metrics endpoint is reachable.
+- A deployed engine publishes per-statement volume metrics to the team's own metrics backend. On the built-in Free tier the engine sends nothing to Log10x.
+- Tool results go to the AI client and from there to the client's model.
+
+For a POC where nothing may leave the machine, run the server and the engine in one container with `--network none` against an exported sample, as described in the [fenced POC guide](https://github.com/log-10x/log10x-mcp/blob/main/docs/fenced-poc.md).
+
+## Tools
+
+The table drops the `log10x_` prefix from each tool name. A pattern in a tool name is one log statement.
+
+<details>
+<summary>Tools by group: Start, Estimate, Install, Cost, Act, Identify, Investigate, Retrieve, Compile, Account</summary>
+
+| Group | Example ask | Tools |
+|---|---|---|
+| Start | "Where do I start?" | `start` |
+| Estimate | "Cost POC on our Splunk." | `poc_from_siem_submit`, `poc_from_siem_status`, `poc_from_local`, `emit_sample_plan` |
+| Install | "Plan the install for this cluster." | `discover_env`, `advise_install`, `advise_retriever`, `siem_connector`, `doctor`, `configure_env`, `set_gitops_repo`, `dest_set`, `env_validate`, `env_diff_vs_envvars`, `offload_add`, `offload_archive`, `retriever_register` |
+| Cost | "Which services cost the most this week?" | `top_patterns`, `services`, `whats_changing`, `whats_new`, `pattern_diff`, `pattern_detail`, `estimate_savings`, `savings`, `baseline`, `commitment_report`, `overflow_contents`, `discover_labels`, `datadog_change_report`, `datadog_spike_audit`, `clickhouse_census` |
+| Act | "Cap payments-svc and open the PR." | `cost_options`, `explain_mode`, `preview_filter`, `pattern_mitigate`, `dependency_check`, `configure_engine`, `setup_recurring` |
+| Identify | "Is this log line new, and is it spiking?" | `event_lookup`, `pattern_examples`, `pattern_trend`, `find_skew`, `measure_compaction`, `resolve_batch`, `extract_templates`, `product_qa` |
+| Investigate | "Why did payments-svc jump since yesterday?" | `investigate`, `metrics_that_moved`, `rank_by_shape_similarity`, `metric_overlay`, `customer_metrics_query`, `discover_join` |
+| Retrieve | "Get last quarter's auth errors from S3." | `retriever_query`, `retriever_series`, `retriever_query_status`, `retriever_probe` |
+| Compile | "Build a symbol library from our repos." | `compile`, `compile_link`, `compile_status` |
+| Account | "Sign me in." | `signin_start`, `signin_complete`, `signout`, `login_status`, `update_settings`, `create_env`, `update_env`, `delete_env`, `env_register`, `rotate_api_key` |
+
+</details>
+
+## Where the engine installs
+
+`log10x_advise_install` asks one question at a time and returns a plan to review before anything is applied.
+
+<details>
+<summary>Kubernetes forwarders, Cribl Stream and Edge, AWS Lambda, Azure Functions, Splunk Universal Forwarder hosts</summary>
+
+| Estate | Plan |
+|---|---|
+| Kubernetes with Fluent Bit, Fluentd, Filebeat, Logstash, OpenTelemetry Collector or Vector | Helm values that add the engine as a sidecar of the existing forwarder, or as its own DaemonSet for reporting only. |
+| Cribl Stream, Cribl Edge | The engine as a sidecar on Worker Group pods or the Edge DaemonSet, with the Cribl Source, Destination, Pipelines and Routes that pass events through it to an existing Splunk HEC Destination. |
+| AWS Lambda | The engine as a Lambda extension beside the function's OpenTelemetry collector, with a CDK construct. |
+| Azure Functions | Event Hub streaming to a central engine. |
+| Hosts with the Splunk Universal Forwarder | Two placements in the [forwarder guide](https://doc.log10x.com/run/input/forwarder/splunkUF/): Fluent Bit with the engine on each host, writing to a folder the Universal Forwarder monitors, or the engine beside a heavy forwarder. |
+
+</details>
 
 ## Credentials
 
-Account-scoped tools need a Log10x API key. Two ways to get one:
+| For | Set |
+|---|---|
+| Splunk sample | `SPLUNK_HOST` and `SPLUNK_TOKEN`, or `~/.splunkrc` |
+| Datadog sample | `DD_API_KEY` and `DD_APP_KEY` |
+| Elasticsearch sample | `ELASTIC_URL` and `ELASTIC_API_KEY` |
+| CloudWatch sample | The AWS credential chain |
+| Log10x account | Ask the assistant to sign in: a browser flow with GitHub or Google stores a key in `~/.log10x/credentials`. Setting `LOG10X_API_KEY` skips the browser flow. |
+| Engine license | Nothing for the built-in Free tier, which covers up to 10 nodes. Above 10 nodes, the install wizard adds the account's license to the plan. |
 
-- **GitHub sign-in:** run `log10x_signin_start`, complete the flow, then `log10x_signin_complete`. The key is stored for you. `log10x_login_status` shows who you're connected as.
-- **Environment variable:** set `LOG10X_API_KEY` directly.
+Platform variables go in the `env` block of the client's MCP config, or after `--env` on the `claude mcp add` line.
 
-**No key?** The server boots read-only against the public 10x demo dataset (the same sample data the website console shows), so analysis, discovery, and the install advisors all work out of the box. Mutating tools are disabled in this mode so shared demo state stays untouched. Set `LOG10X_DEMO_FALLBACK=off` to boot into pure POC mode (savings estimates on your own files, no account). The mode is fixed at startup; restart the server to re-detect.
+<details>
+<summary>Environment variables</summary>
 
-## Environment variables
-
-All optional. The common path is just `LOG10X_API_KEY` (or no key at all).
+All of these variables are optional.
 
 | Variable | Purpose |
 |---|---|
-| `LOG10X_API_KEY` | Your Log10x API key. Omit to boot read-only on the public demo dataset. |
-| `LOG10X_API_BASE` | Gateway base URL override for account, sign-in and licence calls (default `https://api.log10x.com`). |
-| `LOG10X_ENV_ID` | Pin a specific environment id instead of autodiscovering from your account. |
-| `LOG10X_DEMO_FALLBACK` | Set to `off` to boot into POC mode instead of attaching to the public demo dataset when no key is set. |
-| `LOG10X_MCP_READ_ONLY` | Set to `true` or `1` to force read-only mode (all mutating tools refuse). |
-| `LOG10X_CUSTOMER_METRICS_URL` / `_TYPE` / `_AUTH` | Point at your own metrics backend (Prometheus, Grafana Cloud, Mimir, Thanos, AMP) for BYO-metrics setups. |
-| `DD_API_KEY` / `DD_APP_KEY` / `DD_SITE` | Datadog credentials for backfilling per-pattern metrics into Datadog. |
-| `PROMETHEUS_REMOTE_WRITE_URL` / `PROMETHEUS_URL` | Prometheus endpoints for backfilling and reading per-pattern series. |
-| `__SAVE_LOG10X_RETRIEVER_URL__` / `__SAVE_LOG10X_RETRIEVER_BUCKET__` | Retriever query endpoint and the bucket it indexes, for fetch-back. Both are needed; `log10x_retriever_register` sets the same pair. A Lambda function URL is signed with your AWS credentials. |
-| `__SAVE_LOG10X_RETRIEVER_TARGET__` | Default target app prefix for fetch-back queries, e.g. `app`. |
-| `LOG10X_RETRIEVER_LOG_GROUP` | CloudWatch log group the Retriever writes query events to, the value of its `TENX_QUERY_LOG_GROUP`. With it, a zero-result query says which stage matched nothing. |
-| `LOG10X_RETRIEVER_TIMEOUT_MS` / `LOG10X_RETRIEVER_POLL_MS` | Fetch-back query timeout (default 90000) and poll interval (default 1500). |
-| `LOG10X_RETRIEVER_AUTH_HEADER` / `LOG10X_RETRIEVER_AUTH_VALUE` | Override the fetch-back auth header (defaults derive from the active environment). |
-| `LOG10X_OFFLOAD_BUCKET` / `LOG10X_STREAMER_BUCKET` | S3 bucket names the offload tools manage. |
-| `TENX_LICENSE_KEY` | Engine license key. Passed through to the engine on both the compile path and the local-engine run path (`log10x_resolve_batch`, `log10x_extract_templates`), in docker mode as well as local mode. In docker mode, a key the engine rejects is withheld on an automatic retry so the run falls back to the image's built-in limited license rather than failing; the downgrade is logged on the server's stderr. |
-| `OTEL_EXPORTER_OTLP_ENDPOINT` | Sends the server's own tool-call traces to an OTLP endpoint. The OpenTelemetry SDK is an optional peer and is not installed with the package: install `@opentelemetry/sdk-node`, `@opentelemetry/exporter-trace-otlp-http` and `@opentelemetry/resources` beside it, or tracing stays off and the server says so on stderr. |
-| `TENX_LICENSE_FILE` | Path to an engine license file, the alternative to `TENX_LICENSE_KEY`. Read by the engine itself, so it must name a path the engine process can see (inside the container when the engine runs in docker). |
-| `LOG10X_TENX_MODE` | `local` or `docker` for the local-engine and compile tools. Unset auto-detects: a `tenx` on PATH wins, docker is the fallback. Set `docker` to run the engine image instead of a local install, which is also the escape when a local `tenx` has no license. |
-| `LOG10X_TENX_PATH` | Path to the local `tenx` binary (used when the resolved mode is `local`). Defaults to `tenx` on PATH. |
-| `LOG10X_RUNTIME_IMAGE` | Engine image for the run path in docker mode (default `log10x/pipeline-10x:latest`). Accepts the alias `native`, which selects the GraalVM-native `log10x/edge-10x`. |
-| `LOG10X_TENX_IMAGE` | Engine image shared by the run path and, as a fallback, `log10x_compile`. A runtime-flavor image here is refused on the compile path. |
-| `LOG10X_COMPILER_IMAGE` | Compiler image for `log10x_compile` / `log10x_compile_link` (default `log10x/compiler-10x:1.1.136` pinned by digest, so every run goes through the same compiler; set it to `:latest` to track releases; falls back to `LOG10X_TENX_IMAGE` when unset). Only the compiler flavor can build a symbol library. |
-| `LOG10X_GH_REPO` / `LOG10X_GITOPS_REPO_PATH` | GitHub repo and local path for GitOps-aware config tools. |
+| `LOG10X_API_KEY` | Log10x API key, the alternative to signing in. |
+| `LOG10X_API_BASE` | Base URL for account, sign-in and license calls. Default `https://api.log10x.com`. |
+| `LOG10X_ENV_ID` | Selects which environment in the account to use. |
+| `LOG10X_MCP_DISABLE_WRITE` | `true` registers only the read-only tools. |
+| `LOG10X_MCP_ENABLED_CATEGORIES`, `LOG10X_MCP_DISABLED_CATEGORIES` | Comma-separated tool groups to allow or skip. |
+| `LOG10X_CUSTOMER_METRICS_URL`, `_TYPE`, `_AUTH` | The Prometheus-compatible backend the cost tools read the engine's metrics from: Grafana Cloud, Amazon Managed Prometheus, Datadog or generic Prometheus. |
+| `LOG10X_TENX_MODE` | `local` or `docker` for tools that run the engine. When unset, the server uses `tenx` from PATH if present, otherwise Docker. |
+| `LOG10X_TENX_PATH` | Path to the local `tenx` binary, the engine's CLI. |
+| `LOG10X_RUNTIME_IMAGE`, `LOG10X_TENX_IMAGE` | Engine image in Docker mode. Default `log10x/pipeline-10x:latest`. |
+| `LOG10X_COMPILER_IMAGE` | Compiler image for `log10x_compile` and `log10x_compile_link`. |
+| `TENX_LICENSE_KEY`, `TENX_LICENSE_FILE` | Engine license for tools that run the engine locally. |
+| `LOG10X_REPORT_DIR` | Folder for POC reports. Default `/tmp/log10x-reports`. |
+| `LOG10X_GH_REPO`, `LOG10X_GITOPS_REPO_PATH` | Policy repo and its local checkout for `log10x_configure_engine`. |
+| `LOG10X_RETRIEVER_TIMEOUT_MS`, `LOG10X_RETRIEVER_POLL_MS` | Retriever query timeout (default 180000) and poll interval (default 1500). |
+| `LOG10X_RETRIEVER_LOG_GROUP` | CloudWatch log group of the Retriever's query events, used to explain an empty result. |
+| `LOG10X_RETRIEVER_AUTH_HEADER`, `LOG10X_RETRIEVER_AUTH_VALUE` | Auth header for Retriever queries. |
+| `LOG10X_OFFLOAD_BUCKET`, `LOG10X_STREAMER_BUCKET` | S3 buckets for offloaded events. |
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | Sends the server's own tool-call traces to an OTLP endpoint. Needs `@opentelemetry/sdk-node`, `@opentelemetry/exporter-trace-otlp-http` and `@opentelemetry/resources` installed beside the package. |
 
-## Connect your own data (optional)
+The Elasticsearch, Azure Monitor and Google Cloud Logging connectors use optional SDKs. The connector names the packages to add when one is missing, for example `npx -y -p log10x-mcp -p @azure/monitor-query -p @azure/identity log10x-mcp`. With `chart.js` and `chartjs-node-canvas` installed, `log10x_top_patterns` and `log10x_pattern_trend` also return chart images.
 
-10x keeps logs queryable without paying to index everything. The Receiver ships budget-overflow noise to your own S3, and the Retriever fetches those exact events back on demand when you need them. `log10x_offload_add` and `log10x_retriever_register` wire up the offload-and-fetch path; `log10x_backfill_metric` pushes per-pattern volume and cost series into your existing Datadog or Prometheus so the cost views light up alongside the rest of your dashboards.
+</details>
 
-## Security
+## Links
 
-The server runs locally as a subprocess of your AI client. Only pre-aggregated metric queries (per-pattern volume and cost) leave the machine, never raw log content. Local triage with `log10x_resolve_batch` runs entirely on your machine over stdin and stdout. Connections to your own log platform use read-only credentials. Set `LOG10X_MCP_READ_ONLY=true` to refuse every mutating tool regardless of mode.
+- Docs: [doc.log10x.com/apps/mcp](https://doc.log10x.com/apps/mcp/)
+- Splunk setup: [doc.log10x.com/apps/receiver/compact/splunk](https://doc.log10x.com/apps/receiver/compact/splunk/)
+- Blog: [Why an AI agent needs a stable pattern ID to cut the log bill](https://www.log10x.com/blog/mcp-tools-for-cutting-log-costs/)
+- Issues and run reports: [github.com/log-10x/log10x-mcp/issues](https://github.com/log-10x/log10x-mcp/issues)
 
-## The fenced POC: provably offline
-
-For an evaluation that has to be checkable rather than promised: MCP server and
-log engine in one container started with `--network none`, over a log sample
-you exported yourself with your own credentials.
-
-```
-docker run -i --rm --pull=never --network none --hostname localhost \
-  --cap-drop ALL --security-opt no-new-privileges \
-  -v "$PWD/poc/logs:/data:ro" -v "$PWD/poc/out:/out" \
-  -e TENX_LICENSE_KEY -e TENX_AIRGAPPED=true log10x/poc:local
-```
-
-There is no `npx` variant of this line, and that is not an oversight. `npx`
-resolves and executes a package at run time, and a package's postinstall
-script is unconfined code running with whatever network the host has; the
-exact thing the fence exists to rule out. Everything in the image is baked at
-build time; nothing is installed when the container starts.
-
-The licence is minted by you, with one visible `curl`, before any log data is
-in scope: in this profile the server never mints, and a missing licence fails
-with those instructions rather than with a fetch. The log sample is exported
-by you: `log10x_emit_sample_plan` renders a read-only shell script per
-analyzer that you read once and run outside the container.
-
-Verify it with one `docker inspect` line, then settle it by turning Wi-Fi off
-and running the analysis again.
-
-Full walkthrough, including what to check in the export script and the
-residuals we do not paper over: [docs/fenced-poc.md](docs/fenced-poc.md).
-
-## Open source and license
-
-MIT. Published on npm as `log10x-mcp` (Node 20+). The source is public so the behavior behind every tool can be read directly. Account-scoped tools require a Log10x product license (API key); the public demo dataset needs none.
-
-MCP clients run the server as a long-lived child process. After upgrading the package, restart the client so the new version takes effect.
-
-## Reporting a run
-
-Optional, and there is nothing to sign up for. If you point this at your own
-logs, open an issue with the platform it read, what the run showed or where it
-stopped, and whether you want a reply. Say if you do not, and you will not get
-one.
-
-## Documentation
-
-https://doc.log10x.com/apps/mcp/
-
-Why the tools key on a stable pattern ID: [blog post](https://www.log10x.com/blog/mcp-tools-for-cutting-log-costs/).
+Licensed under MIT and published on npm as [`log10x-mcp`](https://www.npmjs.com/package/log10x-mcp). Pin a release by replacing `log10x-mcp` with `log10x-mcp@<version>` in the install command.
