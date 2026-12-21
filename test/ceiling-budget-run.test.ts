@@ -513,7 +513,7 @@ test('git path gate: the install pulls log10x/policy from the branch with GH_* a
   // The token never lands in a remote URL or a file, and the clone is removed.
   assert.doesNotMatch(md, /x-access-token:\$\{GH_TOKEN\}@/);
   assert.match(md, /trap 'rm -rf "\$SEED"' EXIT/);
-  assert.doesNotMatch(md, /Seed the engine-policy ConfigMap/);
+  assert.doesNotMatch(md, /Create the Log10x Receiver policy ConfigMap/);
   // The seed step comes before the Helm values step, and the seed records events.
   assert.ok(md.indexOf('Seed the policy files on the pulled branch') < md.indexOf('Write Helm values'));
   assert.match(md, /printf 'events\\n' > log10x\/policy\/regulator-unit/);

@@ -77,8 +77,9 @@ import {
   BACKEND_ENV_SPECS,
   defaultSecretNameFor,
 } from '../lib/advisor/reporter-forwarders.js';
-import { SPLUNK_APP_SETUP_URL, SPLUNK_FIELD_PROFILES, type CriblPlanOptions, type SplunkFieldProfile } from '../lib/advisor/cribl.js';
+import { SPLUNK_FIELD_PROFILES, type CriblPlanOptions, type SplunkFieldProfile } from '../lib/advisor/cribl.js';
 import type { CollectorSplunkOptions } from '../lib/advisor/collector-splunk.js';
+import type { SplunkHecOptions } from '../lib/advisor/splunk-hec-plan.js';
 import {
   SPLUNK_UF_HOST_OS,
   SPLUNK_UF_PLACEMENTS,
@@ -233,7 +234,7 @@ export const adviseInstallSchema = {
     .enum(['datadog', 'clickhouse', 'elasticsearch', 'splunk'])
     .optional()
     .describe(
-      'Where the forwarder ships the log events (not the metrics; `backends` is the metrics). `datadog` adds the step after the POC to a Receiver plan: the fleet default for every service the POC report gives no rule, with the Flex index and its `@routeState:tier_down` filter (or the S3 branch for offload), the always-pass sample, and what an error monitor sees. `clickhouse` installs the Receiver the rows run (log10x_setup_recurring `rows_per_hour`) holds: limits and totals in lines, `tenx_hash` on every record. `elasticsearch` installs the Receiver the hot-tier run (log10x_setup_recurring `hot_tier_gb`) holds: limits in bytes, and `tenx_hash` and `utf8Size` (the size the limits count) on every record it returns. `splunk` installs an OpenTelemetry Collector Receiver (`forwarder: "otel-collector"`) that compacts every event for the Log10x App, with the Collector pipeline that sends template records to `tenx_dml` and compact events to the compact index (values in `splunk`). A Cribl Stream or Cribl Edge Receiver sends to Splunk with or without it.'
+      'Where the forwarder ships the log events (not the metrics; `backends` is the metrics). `datadog` adds the step after the POC to a Receiver plan: the fleet default for every service the POC report gives no rule, with the Flex index and its `@routeState:tier_down` filter (or the S3 branch for offload), the always-pass sample, and what an error monitor sees. `clickhouse` installs the Receiver the rows run (log10x_setup_recurring `rows_per_hour`) holds: limits and totals in lines, `tenx_hash` on every record. `elasticsearch` installs the Receiver the hot-tier run (log10x_setup_recurring `hot_tier_gb`) holds: limits in bytes, and `tenx_hash` and `utf8Size` (the size the limits count) on every record it returns. `splunk` installs an OpenTelemetry Collector Receiver (`forwarder: "otel-collector"`) that compacts every event for the Log10x App, with the Collector pipeline that sends template records to `tenx_dml` and compact events to the compact index (values in `splunk`). With `forwarder: "fluentbit"` or `"fluentd"` it installs that forwarder with a Receiver that compacts every event and sends both over HEC (values in `splunk`; the token stays a placeholder in the values). A Cribl Stream or Cribl Edge Receiver sends to Splunk with or without it.'
     ),
   splunk: z
     .object({
@@ -247,13 +248,18 @@ export const adviseInstallSchema = {
         .regex(/^[a-z0-9_][a-z0-9_-]*$/, 'a Splunk index name')
         .optional()
         .describe('The Splunk index for the compact events.'),
+      sourcetype: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('The sourcetype these events carry in Splunk today, which the Log10x App applies after expanding them. Fluent Bit and Fluentd only.'),
       field_profile: z
         .enum(SPLUNK_FIELD_PROFILES)
         .optional()
         .describe('The field profile for the sources: the fields their Splunk add-on reads, kept as indexed fields.'),
     })
     .optional()
-    .describe('Receiver with `forwarder: "otel-collector"` and `log_destination: "splunk"`: the values the plan fills into the Collector\'s Splunk HEC exporter and the engine arguments. Each one left out stays a placeholder in the plan.'),
+    .describe('Receiver with `forwarder: "otel-collector"`, `"fluentbit"` or `"fluentd"` and `log_destination: "splunk"`: the values the plan fills into the forwarder\'s Splunk HEC output and the engine arguments. Each one left out stays a placeholder in the plan.'),
   fleet_default: z
     .object({
       action: z
@@ -1674,6 +1680,7 @@ export async function executeAdviseInstall(
           ...(prior?.splunk ?? {}),
           ...(args.splunk.hec_url !== undefined ? { hecUrl: args.splunk.hec_url } : {}),
           ...(args.splunk.compact_index !== undefined ? { compactIndex: args.splunk.compact_index } : {}),
+          ...(args.splunk.sourcetype !== undefined ? { sourcetype: args.splunk.sourcetype } : {}),
           ...(args.splunk.field_profile !== undefined ? { fieldProfile: args.splunk.field_profile } : {}),
         }
       : undefined,
@@ -2646,7 +2653,7 @@ function askLicensePaste(): string {
   return [
     '# Install wizard: paste the license JWT',
     '',
-    'You picked `license_source: "paste"`. Re-invoke `log10x_advise_install` with `license_jwt_paste: "<your JWT>"` to supply the license JWT. The JWT is what authorizes the engine and what the chart mounts via the license Secret: keep it out of shell history (the wizard\'s pre-install step uses `--from-literal` but you can switch to `--from-file=<path>` after the fact if needed).',
+    'You picked `license_source: "paste"`. Re-invoke `log10x_advise_install` with `license_jwt_paste: "<your JWT>"` to supply the license JWT. The JWT is what authorizes the engine and what the chart mounts via the license Secret: keep it out of terminal history (the wizard\'s pre-install step uses `--from-literal` but you can switch to `--from-file=<path>` after the fact if needed).',
   ].join('\n');
 }
 
@@ -2804,7 +2811,7 @@ async function renderInstallPlan(
   const lines: string[] = [];
 
   // Header: summarize the answered choices.
-  lines.push(`# Install plan: ${session.app === 'receiver' ? 'Receiver sidecar' : 'Standalone Reporter'}`);
+  lines.push(`# Install plan: ${session.app === 'receiver' ? 'Log10x Receiver' : 'Standalone Reporter'}`);
   lines.push('');
   lines.push(renderChoiceSummary(session));
   lines.push('');
@@ -2829,7 +2836,7 @@ async function renderInstallPlan(
   // still controls where events go; the overlay is additive with a
   // documented placeholder for them to wire their own destination).
   // A Cribl Worker Group's or Fleet's Receiver compacts for Splunk, through
-  // its own Splunk HEC Destination. An OTel Collector Receiver compacts for
+  // its own Splunk HEC Destination. A Collector Receiver compacts for
   // Splunk when the log destination is Splunk.
   const sessionForwarder = session.forwarder ?? snapshot.recommendations.existingForwarder;
   const splunkLogs = session.logDestination === 'splunk';
@@ -2838,7 +2845,10 @@ async function renderInstallPlan(
     (sessionForwarder === 'cribl-stream' || sessionForwarder === 'cribl-edge') &&
     (session.logDestination === undefined || splunkLogs);
   const collectorSplunk = app === 'receiver' && sessionForwarder === 'otel-collector' && splunkLogs;
-  const destination: OutputDestination = criblSplunk || collectorSplunk ? 'splunk' : 'mock';
+  // A Fluent Bit or Fluentd Receiver compacts for Splunk over HEC with the
+  // token written in its values, a placeholder here that the values step names.
+  const hecSplunk = app === 'receiver' && (sessionForwarder === 'fluentbit' || sessionForwarder === 'fluentd') && splunkLogs;
+  const destination: OutputDestination = criblSplunk || collectorSplunk || hecSplunk ? 'splunk' : 'mock';
 
   // Receiver values for a Datadog fleet default and a team label, each written
   // only on an engine that declares its options (an undeclared option fails
@@ -2893,6 +2903,7 @@ async function renderInstallPlan(
     airgapped: session.airgapped,
     ...(criblSplunk ? { optimize: true, cribl: session.cribl as CriblPlanOptions | undefined } : {}),
     ...(collectorSplunk ? { optimize: true, splunk: session.splunk as CollectorSplunkOptions | undefined } : {}),
+    ...(hecSplunk ? hecSplunkPlanOptions(session.splunk as SplunkHecOptions | undefined) : {}),
     skipInstall: action === 'verify' || action === 'teardown',
     skipVerify: action === 'install' || action === 'teardown',
     skipTeardown: action === 'install' || action === 'verify',
@@ -2937,10 +2948,10 @@ async function renderInstallPlan(
       );
     }
   }
-  if (splunkLogs && !criblSplunk && !collectorSplunk) {
+  if (splunkLogs && !criblSplunk && !collectorSplunk && !hecSplunk) {
     if (app === 'receiver') {
       plan.blockers.push(
-        `log_destination splunk plans the Receiver for the OpenTelemetry Collector, Cribl Stream and Cribl Edge, not ${sessionForwarder ?? 'this forwarder'}. For Fluent Bit and Fluentd, the Log10x App setup page gives the outputs: ${SPLUNK_APP_SETUP_URL}`,
+        `log_destination splunk plans the Receiver for Fluent Bit, Fluentd, the OpenTelemetry Collector, Cribl Stream and Cribl Edge, not ${sessionForwarder ?? 'this forwarder'}.`,
       );
       plan.install = [];
       plan.gitopsExplainer = undefined;
@@ -2992,3 +3003,27 @@ function licenseSummary(session: WizardSession): string {
   return 'your user-scoped licence, delivered to the engine through a Kubernetes Secret.';
 }
 
+/**
+ * Plan options for a Fluent Bit Receiver that compacts for Splunk: the HEC
+ * host from `hec_url`, the compact index, and a token placeholder the values
+ * step tells the reader to replace.
+ */
+function hecSplunkPlanOptions(splunk: SplunkHecOptions | undefined): {
+  optimize: true;
+  splunkHecToken: string;
+  outputHost?: string;
+  splunk?: SplunkHecOptions;
+} {
+  let host: string | undefined;
+  try {
+    host = splunk?.hecUrl ? new URL(splunk.hecUrl).hostname : undefined;
+  } catch {
+    host = undefined;
+  }
+  return {
+    optimize: true,
+    splunkHecToken: '<HEC token>',
+    ...(host ? { outputHost: host } : {}),
+    ...(splunk ? { splunk } : {}),
+  };
+}

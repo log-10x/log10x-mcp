@@ -5,7 +5,7 @@
  * event into an encoded form, and something on the DESTINATION side expands
  * it again at search or query time. That expander is a separate artifact
  * installed on the SIEM, not part of the helm release this advisor emits:
- * the 10x Splunk app, or the l1es Elasticsearch/OpenSearch plugin. Without it,
+ * the Log10x App, or the l1es Elasticsearch/OpenSearch plugin. Without it,
  * compaction is lossless on disk and lossy to the person running the search,
  * which is the one failure the product's headline claim cannot afford.
  *
@@ -57,7 +57,7 @@ export function compactionSupport(destination: OutputDestination): CompactionSup
   // destination lands there without one.
   return {
     kind: 'expander-required',
-    requires: model.compact_requires ?? 'the matching 10x expander installed on the destination',
+    requires: model.compact_requires ?? 'the matching Log10x expander installed on the destination',
     docsUrl: EXPANDER_DOCS[destination],
   };
 }
@@ -68,15 +68,15 @@ export function compactionSupport(destination: OutputDestination): CompactionSup
  * The install wizard does not ask where events go: the Receiver is a sidecar
  * that rides the customer's existing forwarder, and that forwarder still owns
  * the destination. So the plan it emits genuinely does not know which expander
- * applies, and saying "install the Splunk app" would be a guess. Name both and
+ * applies, and saying "install the Log10x App" would be a guess. Name both and
  * let the customer pick the row that matches their stack.
  */
 export const EXPANDER_PREREQUISITE_GENERAL =
-  'Compaction is only lossless end to end when the destination can expand the encoded events again at read time, ' +
+  'Compaction is only lossless end to end when the destination can expand the compact events again at read time, ' +
   'and that expander is a separate install on the destination, not part of this release: ' +
-  'the [10x Splunk app](https://doc.log10x.com/apps/receiver/compact/splunk/), ' +
+  'the [Log10x App](https://doc.log10x.com/apps/receiver/compact/splunk/), which expands them in Splunk, ' +
   'or the [l1es plugin](https://doc.log10x.com/apps/receiver/compact/elasticsearch/) for self-managed Elasticsearch 8.17.0 / OpenSearch 2.19.0. ' +
-  'Install it before you compact anything the destination is searched on, or those searches return compacted lines. ' +
+  'Install it before you compact anything the destination is searched on, or those searches return compact events. ' +
   'Managed and serverless platforms (Datadog, CloudWatch, Elastic Cloud Serverless) have nowhere to install one. ' +
   'Compaction is not offered on ClickHouse, where it measured about 7% of table bytes and the bill is compute. ' +
   'Use tier_down or offload on all of these instead of compaction.';

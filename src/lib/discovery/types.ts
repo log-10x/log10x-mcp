@@ -497,8 +497,8 @@ export interface WizardSession {
     fieldProfile?: string;
     cleanupMinutes?: number;
   };
-  /** OTel Collector compacting for Splunk: the HEC URL, compact index and field profile. */
-  splunk?: { hecUrl?: string; compactIndex?: string; fieldProfile?: string };
+  /** Compacting for Splunk over HEC: the HEC URL, compact index, sourcetype and field profile. */
+  splunk?: { hecUrl?: string; compactIndex?: string; sourcetype?: string; fieldProfile?: string };
   /** Last-updated timestamp for diagnostics. */
   updatedAt: string;
 }

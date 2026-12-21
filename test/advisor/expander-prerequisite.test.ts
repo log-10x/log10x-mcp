@@ -42,7 +42,7 @@ function baseSnapshot(): DiscoverySnapshot {
 
 const EXPANDER_ROW = 'destination-expander';
 
-test('Splunk + optimize names the Splunk app as a prerequisite', async () => {
+test('Splunk + optimize names the Log10x App as a prerequisite', async () => {
   const plan = await buildReporterPlan({
     snapshot: baseSnapshot(),
     app: 'receiver',
@@ -55,7 +55,7 @@ test('Splunk + optimize names the Splunk app as a prerequisite', async () => {
   assert.equal(plan.blockers.length, 0, `unexpected blockers: ${plan.blockers.join(' | ')}`);
   const row = plan.preflight.find((p) => p.name === EXPANDER_ROW);
   assert.ok(row, 'expected a destination-expander preflight row');
-  assert.match(row.detail, /Splunk app/, 'must name the Splunk app');
+  assert.match(row.detail, /Log10x App/, 'must name the Log10x App');
 });
 
 test('Elasticsearch + optimize names the l1es plugin AND its version pin', async () => {
@@ -111,7 +111,7 @@ test('the wizard-shaped plan states the dependency even without a destination', 
   });
   assert.equal(plan.blockers.length, 0, `unexpected blockers: ${plan.blockers.join(' | ')}`);
   const md = renderPlan(plan, 'all');
-  assert.match(md, /Splunk app/, 'rendered plan must name the Splunk app');
+  assert.match(md, /Log10x App/, 'rendered plan must name the Log10x App');
   assert.match(md, /l1es plugin/, 'rendered plan must name the l1es plugin');
   // The ClickHouse view is deliberately NOT offered. Compaction measured about
   // 7% of table bytes on ClickHouse, which is not the ClickHouse bill;

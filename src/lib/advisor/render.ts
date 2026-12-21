@@ -147,8 +147,8 @@ export function renderPlan(plan: AdvisePlan, action: 'install' | 'verify' | 'tea
   // install plan without verification.
   lines.push('');
   lines.push('**Next actions** (after running the plan above):');
-  lines.push('  - Verify the install is healthy: `log10x_doctor`, runs all freshness/auth/config checks across reporter, receiver, retriever.');
-  lines.push('  - Confirm the config snapshot picked up the change: `log10x_discover_env`, shows what the engine sees as the active config.');
+  lines.push('  - Verify the install is healthy: `log10x_doctor`, runs all freshness/auth/config checks across the Reporter, Receiver and Retriever.');
+  lines.push('  - Confirm the config snapshot picked up the change: `log10x_discover_env`, shows the active config as Log10x reads it.');
 
   return lines.join('\n');
 }
@@ -199,7 +199,7 @@ function renderGitopsExplainer(lines: string[], g: GitopsExplainer): void {
 
   lines.push('### Repo layout');
   lines.push('');
-  lines.push('Mirror this in your GitOps config repo (the engine pulls it on each poll):');
+  lines.push('Mirror this in your GitOps config repo (the Receiver pulls it on each poll):');
   lines.push('');
   lines.push('```');
   for (const r of g.repoLayout) {
@@ -211,7 +211,7 @@ function renderGitopsExplainer(lines: string[], g: GitopsExplainer): void {
 
   lines.push('### Pod env vars');
   lines.push('');
-  lines.push('Set these on the receiver pod (helm `--set env.<NAME>=<value>` or the chart\'s env block):');
+  lines.push('Set these on the Receiver pod (helm `--set env.<NAME>=<value>` or the chart\'s env block):');
   lines.push('');
   lines.push('| Env | Required | Default | Note |');
   lines.push('|---|---|---|---|');

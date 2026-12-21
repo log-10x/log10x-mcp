@@ -457,7 +457,7 @@ test('self-managed opensearch compacts only on a stated 2.19.0 and never tiers d
 
 test('prerequisites cover only the levers a plan actually uses', () => {
   const noRetr = solvePlan(estate(), { destination: 'splunk', retrieverInstalled: false, targetPct: 30 });
-  assert.ok(noRetr.prerequisites.some((x) => /Splunk app/i.test(x)));
+  assert.ok(noRetr.prerequisites.some((x) => /Log10x App/.test(x)));
   assert.ok(!noRetr.prerequisites.some((x) => /retriever/i.test(x)), 'no offload row, no retriever prerequisite');
   const deep = solvePlan(estate(), { destination: 'splunk', retrieverInstalled: true, targetPct: 95, allowLossy: true });
   if (deep.planned.some((r) => r.action === 'offload')) {
