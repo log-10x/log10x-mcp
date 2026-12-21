@@ -4,11 +4,17 @@
 
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
 
 import {
   newSnapshotId,
   putSnapshot,
   getSnapshot,
+  getWizardSession,
+  updateWizardSession,
+  isMintedSnapshotId,
   _clearSnapshotStore,
 } from '../../src/lib/discovery/snapshot-store.js';
 import { SNAPSHOT_SCHEMA_VERSION, type DiscoverySnapshot } from '../../src/lib/discovery/types.js';
@@ -56,4 +62,30 @@ test('put + get round-trip', () => {
 test('get returns undefined for unknown id', () => {
   _clearSnapshotStore();
   assert.equal(getSnapshot('disc-nope'), undefined);
+});
+
+test('only ids of the minted form name files on disk', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'snapshot-store-ids-'));
+  process.env.LOG10X_ADVISOR_STATE_DIR = dir;
+  try {
+    const id = newSnapshotId();
+    assert.ok(isMintedSnapshotId(id));
+    assert.ok(isMintedSnapshotId(id.replace(/^disc-/, 'disc-uf-')));
+    putSnapshot(fixture(id));
+    updateWizardSession(id, { app: 'reporter' });
+    _clearSnapshotStore();
+    const bad = [`disc-uf-x/../${id}`, `../${dir.split('/').pop()}/${id}`, join(dir, id), `${id}/`, `disc-uf-${id}`];
+    for (const b of bad) {
+      assert.equal(isMintedSnapshotId(b), false, b);
+      assert.equal(getSnapshot(b), undefined, b);
+      updateWizardSession(b, { app: 'receiver' });
+    }
+    const { executeAdviseInstall } = await import('../../src/tools/advise-install.js');
+    const out = await executeAdviseInstall({ snapshot_id: `disc-uf-x/../${id}` } as never, {} as never);
+    assert.equal((out.data as { mode: string }).mode, 'missing_snapshot');
+    assert.equal(JSON.parse(readFileSync(join(dir, `${id}.session.json`), 'utf8')).app, 'reporter');
+    assert.equal(getWizardSession(id)?.app, 'reporter');
+  } finally {
+    delete process.env.LOG10X_ADVISOR_STATE_DIR;
+  }
 });

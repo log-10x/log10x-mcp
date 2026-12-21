@@ -257,8 +257,8 @@ test('advise_install: the plan keeps answers across calls and fills the per-host
     assert.match(md, /\[monitor:\/\/\/var\/log\/tenx\/app\.log\]\nindex = k8s_compact\nsourcetype = tenx_encoded\n_meta = tenx_sourcetype::_json\n/);
     assert.match(md, /Path            \/var\/log\/pods\/app\.log\n/);
     assert.match(md, /groupJoinLines false @run\/fields\/kubernetes-json\.yaml/);
-    assert.equal(plan.install_step_count, 4);
-    assert.equal(plan.install_file_count, 4);
+    assert.equal(plan.install_step_count, 5);
+    assert.equal(plan.install_file_count, 5);
   });
 });
 

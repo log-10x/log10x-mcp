@@ -31,6 +31,7 @@ import { z } from 'zod';
 import {
   getSnapshot,
   getWizardSession,
+  isMintedSnapshotId,
   updateWizardSession,
 } from '../lib/discovery/snapshot-store.js';
 import {
@@ -295,6 +296,7 @@ const retrieverSessionStore = new Map<string, RetrieverWizardSession>();
 function getRetrieverSession(snapshotId: string): RetrieverWizardSession | undefined {
   const mem = retrieverSessionStore.get(snapshotId);
   if (mem) return mem;
+  if (!isMintedSnapshotId(snapshotId)) return undefined;
   try {
     const p = retrieverSessionPath(snapshotId);
     const mtime = statSync(p).mtimeMs;
@@ -327,6 +329,7 @@ function updateRetrieverSession(
     updatedAt: new Date().toISOString(),
   };
   retrieverSessionStore.set(snapshotId, merged);
+  if (!isMintedSnapshotId(snapshotId)) return merged;
   try {
     writeFileSync(retrieverSessionPath(snapshotId), JSON.stringify(merged));
   } catch {
