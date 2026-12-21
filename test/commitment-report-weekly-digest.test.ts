@@ -20,7 +20,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';
-import { writeFileSync, mkdirSync } from 'node:fs';
+import { writeFileSync, mkdirSync, mkdtempSync } from 'node:fs';
 import { join as pathJoin } from 'node:path';
 
 import {
@@ -34,6 +34,8 @@ import {
 } from '../src/tools/commitment-report.js';
 
 // ─── test helpers ─────────────────────────────────────────────────────────────
+
+const DIGEST_DIR = mkdtempSync(pathJoin(tmpdir(), 'log10x-test-digest-'));
 
 /**
  * Write a JSONL history file with the given tick entries and return its path.
@@ -49,7 +51,7 @@ function writeHistory(
     message: string;
   }>
 ): string {
-  const dir = pathJoin(tmpdir(), 'log10x-test-digest');
+  const dir = DIGEST_DIR;
   mkdirSync(dir, { recursive: true });
   const filePath = pathJoin(dir, `${name}-history.jsonl`);
   const lines = entries.map((e) => JSON.stringify(e)).join('\n') + '\n';
@@ -71,7 +73,7 @@ function writeActionIntent(
     until_epoch_sec: number;
   }>
 ): string {
-  const dir = pathJoin(tmpdir(), 'log10x-test-digest');
+  const dir = DIGEST_DIR;
   mkdirSync(dir, { recursive: true });
   const filePath = pathJoin(dir, `${name}-intent.json`);
   const content = JSON.stringify({
@@ -99,7 +101,7 @@ test('readHistorySince: non-existent file returns empty array', () => {
 });
 
 test('readHistorySince: empty file returns empty array', () => {
-  const dir = pathJoin(tmpdir(), 'log10x-test-digest');
+  const dir = DIGEST_DIR;
   mkdirSync(dir, { recursive: true });
   const p = pathJoin(dir, 'empty.jsonl');
   writeFileSync(p, '', 'utf8');
@@ -137,7 +139,7 @@ test('readHistorySince: lines outside window are excluded', () => {
 });
 
 test('readHistorySince: malformed lines are skipped', () => {
-  const dir = pathJoin(tmpdir(), 'log10x-test-digest');
+  const dir = DIGEST_DIR;
   mkdirSync(dir, { recursive: true });
   const p = pathJoin(dir, 'malformed.jsonl');
   writeFileSync(
@@ -236,7 +238,7 @@ test('readRecentHistory: returns at most limit items', () => {
 // ─── executeCommitmentReport weekly_digest tests ──────────────────────────────
 
 test('weekly_digest: empty history produces caveat and zero tick count', async () => {
-  const noopHistPath = pathJoin(tmpdir(), 'log10x-test-digest', 'noop-empty.jsonl');
+  const noopHistPath = pathJoin(DIGEST_DIR, 'noop-empty.jsonl');
   writeFileSync(noopHistPath, '', 'utf8');
 
   const args: CommitmentReportArgs = {

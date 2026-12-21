@@ -224,7 +224,7 @@ const { patterns, clusters, redundancyPairs } = _enrichForEnvelope(renderInput);
 const envelope = buildPocEnvelopeV2(renderInput, patterns, clusters, redundancyPairs, 50);
 
 const envPath = join(entry.dir, 'envelope.json');
-writeFileSync(envPath, JSON.stringify(envelope, null, 2));
+writeFileSync(envPath, JSON.stringify(envelope, null, 2), { mode: 0o600 });
 
 // ── Summary ──
 

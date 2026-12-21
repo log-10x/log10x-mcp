@@ -24,6 +24,7 @@
  * retain their prior values.
  */
 
+import { randomUUID } from 'node:crypto';
 import { z } from 'zod';
 import {
   emitPolicyYaml,
@@ -347,7 +348,7 @@ const SESSION_TTL_MS = 30 * 60 * 1000;
 const sessions = new Map<string, RecurringWizardSession>();
 
 function mintSession(): RecurringWizardSession {
-  const id = `recurring-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
+  const id = `recurring-${randomUUID()}`;
   const session: RecurringWizardSession = { session_id: id, created_at: Date.now() };
   sessions.set(id, session);
   return session;

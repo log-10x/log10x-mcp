@@ -34,7 +34,7 @@ import { extractPatterns } from '../lib/pattern-extraction.js';
 import { resolveMetricsEnv } from '../lib/resolve-env.js';
 import { iQueryInstant, iQueryRange, QUERY_BUDGET } from '../lib/interactive-query.js';
 import { withTimeout } from '../lib/concurrency.js';
-import { LABELS } from '../lib/promql.js';
+import { LABELS, escapeLabel } from '../lib/promql.js';
 import { parsePrometheusValue } from '../lib/cost.js';
 import { lineChart } from '../lib/line-chart.js';
 import { fmtBytes, fmtPct, normalizePattern } from '../lib/format.js';
@@ -191,7 +191,7 @@ async function resolvePatternName(
     // scans far less TSDB than the old [7d] increase.
     const q =
       `topk(1, sum by (${LABELS.pattern}) (rate(all_events_summaryBytes_total{` +
-      `${LABELS.hash}="${hash.replace(/"/g, '\\"')}",` +
+      `${LABELS.hash}="${escapeLabel(hash)}",` +
       `${LABELS.env}="${metricsEnv}"}[1h])))`;
     const res = await iQueryInstant(env, q, QUERY_BUDGET.cheap);
     if (res && res.status === 'success' && res.data.result.length > 0) {
@@ -215,7 +215,7 @@ async function fetchServiceBreakdown(
     const q =
       `sum by (${LABELS.service}, ${LABELS.severity}) ` +
       `(increase(all_events_summaryBytes_total{` +
-      `${LABELS.hash}="${hash.replace(/"/g, '\\"')}",` +
+      `${LABELS.hash}="${escapeLabel(hash)}",` +
       `${LABELS.env}="${metricsEnv}"}[30d]))`;
     const res = await iQueryInstant(env, q, QUERY_BUDGET.heavy);
     if (!res || res.status !== 'success' || res.data.result.length === 0) return [];
@@ -292,7 +292,7 @@ async function fetchTrend(
     const q =
       `sum by (${LABELS.hash}) ` +
       `(rate(all_events_summaryBytes_total{` +
-      `${LABELS.hash}="${hash.replace(/"/g, '\\"')}"}[5m]))`;
+      `${LABELS.hash}="${escapeLabel(hash)}"}[5m]))`;
     const res = await iQueryRange(env, q, start, now, step, QUERY_BUDGET.cheap);
     if (!res || res.status !== 'success' || res.data.result.length === 0) return [];
     return (res.data.result[0].values as [number, string][]).map(([ts, v]) => ({

@@ -35,13 +35,15 @@ import { spawn } from 'node:child_process';
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
+import { PRIVATE_FILE_MODE } from './private-dir.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
 /** Root for per-job state: overlays, the engine log, and the record file. */
-const JOBS_ROOT = join(tmpdir(), 'log10x-mcp-compile', 'jobs');
+export const COMPILE_TMP_ROOT = join(tmpdir(), 'log10x-mcp-compile');
+const JOBS_ROOT = join(COMPILE_TMP_ROOT, 'jobs');
 
 /** What the engine writes per pull source the run touched. */
 export type CompileJobKind = 'compile' | 'link';
@@ -109,7 +111,7 @@ function jobRecordPath(jobId: string): string {
 /** Persist the record atomically enough for a single-writer (log10x_compile). */
 export async function writeJobRecord(record: CompileJobRecord): Promise<void> {
   await mkdir(record.job_dir, { recursive: true });
-  await writeFile(jobRecordPath(record.job_id), JSON.stringify(record, null, 2), 'utf8');
+  await writeFile(jobRecordPath(record.job_id), JSON.stringify(record, null, 2), { encoding: 'utf8', mode: PRIVATE_FILE_MODE });
 }
 
 /** Read a record back, or null if the id is unknown / the record is gone. */
@@ -490,7 +492,7 @@ export async function spawnToLog(
   // The job dir may not exist yet (a local-source compile writes no overlay,
   // and the record is persisted only after the spawn), create it first.
   await mkdir(dirname(opts.logPath), { recursive: true });
-  const fd = openSync(opts.logPath, 'a');
+  const fd = openSync(opts.logPath, 'a', PRIVATE_FILE_MODE);
   try {
     const child = spawn(cmd, args, {
       env: opts.env || process.env,

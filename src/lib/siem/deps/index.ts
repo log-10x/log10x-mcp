@@ -94,7 +94,7 @@ export function renderDepCheckResult(result: DepCheckResult): string {
 }
 
 function escapePipe(s: string): string {
-  return s.replace(/\|/g, '\\|');
+  return s.replace(/\\/g, '\\\\').replace(/\|/g, '\\|');
 }
 
 /** Fetch a vendor's full object inventory ONCE — the batch/plan path. */

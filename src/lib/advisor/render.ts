@@ -59,7 +59,7 @@ export function renderPlan(plan: AdvisePlan, action: 'install' | 'verify' | 'tea
     lines.push('|---|---|---|');
     for (const p of plan.preflight) {
       const badge = p.status === 'ok' ? '`ok`' : p.status === 'warn' ? '**warn**' : p.status === 'fail' ? '**FAIL**' : '`?`';
-      lines.push(`| ${p.name} | ${badge} | ${p.detail.replace(/\|/g, '\\|')} |`);
+      lines.push(`| ${p.name} | ${badge} | ${p.detail.replace(/\\/g, '\\\\').replace(/\|/g, '\\|')} |`);
     }
     lines.push('');
   }

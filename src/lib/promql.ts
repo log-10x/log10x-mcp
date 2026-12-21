@@ -57,7 +57,7 @@ export const DEFAULT_LABELS: LabelNameMap = {
  */
 export const LABELS = DEFAULT_LABELS;
 
-function escapeLabel(value: string): string {
+export function escapeLabel(value: string): string {
   return value.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
 }
 

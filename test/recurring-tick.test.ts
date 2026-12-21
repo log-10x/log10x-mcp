@@ -678,8 +678,7 @@ test('isS3ConfigPlane: s3 URIs only', () => {
 test('s3 plane: applied tick uploads state with the aws CLI instead of git', async () => {
   // A fake `aws` on PATH records every invocation: downloads (s3:// source)
   // fail as "no prior state", uploads succeed and are logged.
-  const fakeBin = pathJoin(tmpdir(), `log10x-fake-aws-${Date.now()}`);
-  mkdirSync(fakeBin, { recursive: true });
+  const fakeBin = mkdtempSync(pathJoin(tmpdir(), 'log10x-fake-aws-'));
   const callLog = pathJoin(fakeBin, 'calls.log');
   writeFileSync(
     pathJoin(fakeBin, 'aws'),

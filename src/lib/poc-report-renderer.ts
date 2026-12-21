@@ -2187,7 +2187,7 @@ function datadogExclusion(drops: EnrichedPattern[]): string {
   // the inverted index, so it's not regex-priced at ingest.
   const body = drops
     .map((p, i) => {
-      const phrase = p.literalPhrase.replace(/"/g, '\\"');
+      const phrase = p.literalPhrase.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
       return [
         `# Exclusion filter #${i + 1}`,
         JSON.stringify(
@@ -2229,7 +2229,7 @@ function splunkExclusion(drops: EnrichedPattern[]): string {
 
 function elasticsearchExclusion(drops: EnrichedPattern[]): string {
   const processors = drops.map((p) => {
-    const phrase = p.literalPhrase.replace(/'/g, "\\'");
+    const phrase = p.literalPhrase.replace(/\\/g, '\\\\').replace(/'/g, "\\'");
     return {
       drop: {
         if: `ctx.message != null && ctx.message.contains('${phrase}')`,
@@ -2271,7 +2271,7 @@ function cloudwatchExclusion(drops: EnrichedPattern[]): string {
 function azureExclusion(drops: EnrichedPattern[]): string {
   const conds = drops
     .map((p) => {
-      const phrase = p.literalPhrase.replace(/"/g, '\\"');
+      const phrase = p.literalPhrase.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
       return `text contains "${phrase}"`;
     })
     .join(' or ');
@@ -2288,7 +2288,7 @@ function azureExclusion(drops: EnrichedPattern[]): string {
 function gcpExclusion(drops: EnrichedPattern[]): string {
   const body = drops
     .map((p, i) => {
-      const phrase = p.literalPhrase.replace(/"/g, '\\"');
+      const phrase = p.literalPhrase.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
       return `# Log exclusion filter #${i + 1} (gcloud logging sinks)\ntextPayload:"${phrase}"`;
     })
     .join('\n\n');
@@ -2298,7 +2298,7 @@ function gcpExclusion(drops: EnrichedPattern[]): string {
 function sumoExclusion(drops: EnrichedPattern[]): string {
   const body = drops
     .map((p, i) => {
-      const phrase = p.literalPhrase.replace(/"/g, '\\"');
+      const phrase = p.literalPhrase.replace(/\\/g, '\\\\').replace(/"/g, '\\"');
       return `# Drop rule #${i + 1}: Field Extraction Rules → Drop\nmatches "*${phrase}*"`;
     })
     .join('\n\n');

@@ -54,8 +54,8 @@ const CLOSE = '-->';
 export function agentOnly(content: string): string {
   // Normalize whitespace to keep it on one line (a multi-line HTML
   // comment is valid but agents-parsing-by-regex can stumble).
-  // Escape any embedded `-->` so the comment is not truncated.
-  const safe = content.replace(/\s+/g, ' ').replace(/-->/g, '--&gt;').trim();
+  // Escape any embedded comment end (`-->` or `--!>`) so the comment is not truncated.
+  const safe = content.replace(/\s+/g, ' ').replace(/--(!?)>/g, '--$1&gt;').trim();
   return `${OPEN} ${safe} ${CLOSE}`;
 }
 

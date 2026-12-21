@@ -38,6 +38,7 @@ import { z } from 'zod';
 import { readFileSync, writeFileSync, readdirSync, mkdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PRIVATE_FILE_MODE, ensurePrivateDir } from '../lib/private-dir.js';
 import {
   type StructuredOutput,
 } from '../lib/output-types.js';
@@ -169,15 +170,12 @@ export interface CommitmentRecord {
     | { kind: 'configmap'; namespace: string; name: string };
 }
 
+/** Throws when the directory cannot be used; every caller treats that as no record. */
 function commitmentsDir(): string {
-  const dir = process.env.LOG10X_ADVISOR_STATE_DIR
-    ? join(process.env.LOG10X_ADVISOR_STATE_DIR, 'commitments')
-    : join(tmpdir(), 'log10x-advisor-snapshots', 'commitments');
-  try {
-    mkdirSync(dir, { recursive: true });
-  } catch {
-  // ignore; commitments dir creation failure → load returns undefined
-  }
+  const root =
+    process.env.LOG10X_ADVISOR_STATE_DIR || ensurePrivateDir(join(tmpdir(), 'log10x-advisor-snapshots'));
+  const dir = join(root, 'commitments');
+  mkdirSync(dir, { recursive: true });
   return dir;
 }
 
@@ -185,7 +183,7 @@ function commitmentsDir(): string {
 export function putCommitment(rec: CommitmentRecord): void {
   try {
     const dir = commitmentsDir();
-    writeFileSync(join(dir, `${rec.id}.json`), JSON.stringify(rec));
+    writeFileSync(join(dir, `${rec.id}.json`), JSON.stringify(rec), { mode: PRIVATE_FILE_MODE });
   } catch {
   // disk write failure is non-fatal in dev; callers may re-create on next merge
   }

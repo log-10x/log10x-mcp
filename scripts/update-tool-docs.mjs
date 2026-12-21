@@ -222,7 +222,7 @@ ${indent(JSON.stringify(inputJson, null, 2), '    ')}
 
     Headline (the 1-line agent-facing answer):
 
-    > _${headline.replace(/_/g, '\\_')}_
+    > _${headline.replace(/\\/g, '\\\\').replace(/_/g, '\\_')}_
 
     \`\`\`json
 ${indent(JSON.stringify(trimmedOut, null, 2), '    ')}

@@ -267,22 +267,16 @@ export interface RetrieverWizardSession {
 
 // ── Persisted retriever session helpers ─────────────────────────────────────
 
-import { readFileSync, writeFileSync, statSync, unlinkSync } from 'node:fs';
+import { writeFileSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { mkdirSync } from 'node:fs';
+import { PRIVATE_FILE_MODE, readWithMtime, resolveStateDir } from '../lib/private-dir.js';
 
 const TTL_MS = 30 * 60 * 1000;
 
+/** Throws when the directory cannot be used; callers treat that as no disk tier. */
 function diskDir(): string {
-  const dir =
-    process.env.LOG10X_ADVISOR_STATE_DIR ?? join(tmpdir(), 'log10x-advisor-snapshots');
-  try {
-    mkdirSync(dir, { recursive: true });
-  } catch {
-  // ignore
-  }
-  return dir;
+  return resolveStateDir(process.env.LOG10X_ADVISOR_STATE_DIR, join(tmpdir(), 'log10x-advisor-snapshots'));
 }
 
 function retrieverSessionPath(snapshotId: string): string {
@@ -297,12 +291,11 @@ function getRetrieverSession(snapshotId: string): RetrieverWizardSession | undef
   if (mem) return mem;
   try {
     const p = retrieverSessionPath(snapshotId);
-    const mtime = statSync(p).mtimeMs;
+    const { mtime, raw } = readWithMtime(p);
     if (Date.now() - mtime > TTL_MS) {
       try { unlinkSync(p); } catch { /* ignore */ }
       return undefined;
     }
-    const raw = readFileSync(p, 'utf8');
     const s = JSON.parse(raw) as RetrieverWizardSession;
     retrieverSessionStore.set(snapshotId, s);
     return s;
@@ -328,7 +321,7 @@ function updateRetrieverSession(
   };
   retrieverSessionStore.set(snapshotId, merged);
   try {
-    writeFileSync(retrieverSessionPath(snapshotId), JSON.stringify(merged));
+    writeFileSync(retrieverSessionPath(snapshotId), JSON.stringify(merged), { mode: PRIVATE_FILE_MODE });
   } catch {
   // disk write failure is non-fatal
   }

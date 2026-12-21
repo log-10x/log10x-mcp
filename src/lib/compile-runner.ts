@@ -89,6 +89,7 @@ import {
 } from './dev-cli.js';
 import { compilerInstallHintForPlatform, FLAVOR_SUMMARY } from './install-hints.js';
 import { spawnToLog } from './compile-jobs.js';
+import { PRIVATE_FILE_MODE } from './private-dir.js';
 import { assertNotRuntimeImage } from './runtime-image.js';
 
 // ── Config descriptor (the extension seam) ─────────────────────────────────
@@ -653,7 +654,7 @@ async function writeDockerPullOverlays(
   const github = cfg.inputs.find((i): i is CompileGithubInput => i.kind === 'github');
   if (github) {
     const hostPath = join(overlayDir, 'github-config.yaml');
-    await writeFile(hostPath, renderGithubPullOverlay(github), 'utf8');
+    await writeFile(hostPath, renderGithubPullOverlay(github), { encoding: 'utf8', mode: PRIVATE_FILE_MODE });
     mounts.push({ hostPath, containerPath: CONTAINER_GITHUB_PULL_CONFIG });
   }
   const dockerImage = cfg.inputs.find(
@@ -664,14 +665,14 @@ async function writeDockerPullOverlays(
     await writeFile(
       hostPath,
       renderDockerPullOverlay(dockerImage, { command: IN_IMAGE_DOCKER_COMMAND }),
-      'utf8',
+      { encoding: 'utf8', mode: PRIVATE_FILE_MODE },
     );
     mounts.push({ hostPath, containerPath: CONTAINER_DOCKER_PULL_CONFIG });
   }
   const helm = cfg.inputs.find((i): i is CompileHelmInput => i.kind === 'helm');
   if (helm) {
     const hostPath = join(overlayDir, 'helm-config.yaml');
-    await writeFile(hostPath, renderHelmPullOverlay(helm), 'utf8');
+    await writeFile(hostPath, renderHelmPullOverlay(helm), { encoding: 'utf8', mode: PRIVATE_FILE_MODE });
     mounts.push({ hostPath, containerPath: CONTAINER_HELM_PULL_CONFIG });
   }
   const artifactory = cfg.inputs.find(
@@ -679,7 +680,7 @@ async function writeDockerPullOverlays(
   );
   if (artifactory) {
     const hostPath = join(overlayDir, 'artifactory-config.yaml');
-    await writeFile(hostPath, renderArtifactoryPullOverlay(artifactory), 'utf8');
+    await writeFile(hostPath, renderArtifactoryPullOverlay(artifactory), { encoding: 'utf8', mode: PRIVATE_FILE_MODE });
     mounts.push({ hostPath, containerPath: CONTAINER_ARTIFACTORY_PULL_CONFIG });
   }
   return mounts;
@@ -702,7 +703,7 @@ async function writeLocalOverlays(cfg: CompileConfig, overlayDir: string): Promi
     await writeFile(
       join(overlayDir, 'compile', 'scanners', 'config.yaml'),
       renderScannersOverlay(sourcePaths),
-      'utf8',
+      { encoding: 'utf8', mode: PRIVATE_FILE_MODE },
     );
   }
 
@@ -712,7 +713,7 @@ async function writeLocalOverlays(cfg: CompileConfig, overlayDir: string): Promi
     await writeFile(
       join(overlayDir, ...GITHUB_PULL_CONFIG_REL),
       renderGithubPullOverlay(github),
-      'utf8',
+      { encoding: 'utf8', mode: PRIVATE_FILE_MODE },
     );
   }
 
@@ -726,14 +727,14 @@ async function writeLocalOverlays(cfg: CompileConfig, overlayDir: string): Promi
     await writeFile(
       join(overlayDir, ...DOCKER_PULL_CONFIG_REL),
       renderDockerPullOverlay(dockerImage, {}),
-      'utf8',
+      { encoding: 'utf8', mode: PRIVATE_FILE_MODE },
     );
   }
 
   const helm = cfg.inputs.find((i): i is CompileHelmInput => i.kind === 'helm');
   if (helm) {
     await mkdir(join(overlayDir, ...HELM_PULL_CONFIG_REL.slice(0, -1)), { recursive: true });
-    await writeFile(join(overlayDir, ...HELM_PULL_CONFIG_REL), renderHelmPullOverlay(helm), 'utf8');
+    await writeFile(join(overlayDir, ...HELM_PULL_CONFIG_REL), renderHelmPullOverlay(helm), { encoding: 'utf8', mode: PRIVATE_FILE_MODE });
   // Local mode uses the host's own helm config, `helm_repos` are NOT
   // auto-added here, so a bare `repo/chart` only resolves if the user has
   // already `helm repo add`-ed it (OCI / URL chart refs always resolve).
@@ -747,7 +748,7 @@ async function writeLocalOverlays(cfg: CompileConfig, overlayDir: string): Promi
     await writeFile(
       join(overlayDir, ...ARTIFACTORY_PULL_CONFIG_REL),
       renderArtifactoryPullOverlay(artifactory),
-      'utf8',
+      { encoding: 'utf8', mode: PRIVATE_FILE_MODE },
     );
   }
 }

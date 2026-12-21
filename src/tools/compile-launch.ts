@@ -32,7 +32,9 @@ import {
   type CompilerIdentity,
 } from '../lib/compile-runner.js';
 import { DevCliNotInstalledError, DockerNotAvailableError } from '../lib/dev-cli.js';
+import { ensurePrivateDir } from '../lib/private-dir.js';
 import {
+  COMPILE_TMP_ROOT,
   jobDir,
   writeJobRecord,
   reapJob,
@@ -127,6 +129,7 @@ export async function launchCompileJob(p: LaunchParams): Promise<string | Struct
 
 /** Spawn the engine detached and persist its record, or return a precondition envelope. */
 async function spawnJob(p: LaunchParams): Promise<CompileJobRecord | StructuredOutput> {
+  ensurePrivateDir(COMPILE_TMP_ROOT);
   const jobId = randomUUID();
   const workspaceDir = jobDir(jobId);
   const logPath = join(workspaceDir, p.kind === 'link' ? 'link.log' : 'compile.log');

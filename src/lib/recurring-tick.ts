@@ -36,6 +36,7 @@ import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realp
 import { join as pathJoin } from 'node:path';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
+import { PRIVATE_FILE_MODE } from './private-dir.js';
 
 import { lossySeverities, type HotTierBudget, type Policy } from './policy-loader.js';
 import type { CustomerMetricsBackend } from './customer-metrics.js';
@@ -467,14 +468,15 @@ export function writeOutputFiles(
   // space, and a sub-1 "cap" is a per-container regulator opt-out).
   const rateDir = pathJoin(repoPath, 'pipelines', 'run', 'receive', 'rate');
   mkdirSync(rateDir, { recursive: true });
-  writeFileSync(pathJoin(rateDir, 'mutes.csv'), emitMuteRows(muteRows));
+  writeFileSync(pathJoin(rateDir, 'mutes.csv'), emitMuteRows(muteRows), { mode: PRIVATE_FILE_MODE });
 
   // Write action intent JSON
   const dataDir = pathJoin(repoPath, 'data');
   mkdirSync(dataDir, { recursive: true });
   writeFileSync(
     pathJoin(dataDir, 'action-intent.json'),
-    writeActionIntent(intentEntries, { updated_at_iso: now })
+    writeActionIntent(intentEntries, { updated_at_iso: now }),
+    { mode: PRIVATE_FILE_MODE },
   );
 
   if (verbose) {
@@ -544,8 +546,8 @@ export function writeRunReport(
   const reportsDir = pathJoin(repoPath, 'reports');
   mkdirSync(reportsDir, { recursive: true });
   const stamp = now.slice(0, 19).replace(/[:T]/g, '-');
-  writeFileSync(pathJoin(reportsDir, `tick-${stamp}.md`), lines.join('\n'));
-  writeFileSync(pathJoin(reportsDir, 'latest.md'), lines.join('\n'));
+  writeFileSync(pathJoin(reportsDir, `tick-${stamp}.md`), lines.join('\n'), { mode: PRIVATE_FILE_MODE });
+  writeFileSync(pathJoin(reportsDir, 'latest.md'), lines.join('\n'), { mode: PRIVATE_FILE_MODE });
 }
 
 // ─── git commit ────────────────────────────────────────────────────────────
@@ -657,7 +659,7 @@ function appendHistory(result: TickResult): void {
     message: result.message,
   };
   try {
-    appendFileSync(HISTORY_FILE, JSON.stringify(entry) + '\n', 'utf8');
+    appendFileSync(HISTORY_FILE, JSON.stringify(entry) + '\n', { encoding: 'utf8', mode: PRIVATE_FILE_MODE });
   } catch {
     // history append failure is non-fatal
   }

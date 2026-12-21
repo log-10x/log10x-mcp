@@ -41,7 +41,7 @@ import {
 import { computeBucketInterpretation } from '../lib/bucket-interpretation.js';
 import { normalizeTimeRange } from '../lib/time-range.js';
 import { queryInstant } from '../lib/api.js';
-import { LABELS } from '../lib/promql.js';
+import { LABELS, escapeLabel } from '../lib/promql.js';
 import { resolveMetricsEnv } from '../lib/resolve-env.js';
 import { sanitizeUserProse } from '../lib/anti-jargon-prose.js';
 import { tenxAvailabilityShortHint } from '../lib/install-hints.js';
@@ -61,7 +61,7 @@ async function resolvePatternNameFromHash(env: EnvConfig, hash: string): Promise
     const metricsEnv = await resolveMetricsEnv(env);
     const q =
       `topk(1, sum by (${LABELS.pattern}) (increase(all_events_summaryBytes_total{` +
-      `${LABELS.hash}="${hash.replace(/"/g, '\\"')}",` +
+      `${LABELS.hash}="${escapeLabel(hash)}",` +
       `${LABELS.env}="${metricsEnv}"}[7d])))`;
     const res = await queryInstant(env, q);
     if (res.status === 'success' && res.data.result.length > 0) {
@@ -1133,7 +1133,7 @@ function buildVendorQuery(
   service?: string,
   severity?: string,
 ): string {
-  const phrases = tokens.map((t) => `"${t.replace(/"/g, '\\"')}"`);
+  const phrases = tokens.map((t) => `"${t.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
   switch (vendor) {
     case 'splunk': {
       // SPL: phrases AND'd by default. Service/severity filters are
@@ -1169,9 +1169,9 @@ function buildVendorQuery(
       // term '@'". See eval/gaps/MCP_cloudwatch_filterpattern_syntax_mismatch.md
       // for the full diagnosis. Filter-pattern reference:
       // https://docs.aws.amazon.com/AmazonCloudWatch/latest/logs/FilterAndPatternSyntax.html
-      const quotedPhrases = tokens.map((t) => `"${t.replace(/"/g, '\\"')}"`);
+      const quotedPhrases = tokens.map((t) => `"${t.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
       const parts: string[] = quotedPhrases;
-      if (severity) parts.push(`"${severity.replace(/"/g, '\\"')}"`);
+      if (severity) parts.push(`"${severity.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`);
       return parts.join(' ');
     }
     default:

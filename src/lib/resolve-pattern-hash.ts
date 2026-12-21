@@ -15,7 +15,7 @@
 
 import type { EnvConfig } from './environments.js';
 import { iQueryInstant, QUERY_BUDGET } from './interactive-query.js';
-import { LABELS } from './promql.js';
+import { LABELS, escapeLabel } from './promql.js';
 import { parsePrometheusValue } from './cost.js';
 import { resolveMetricsEnv } from './resolve-env.js';
 import { looksLikePatternHash } from './anchor-promql.js';
@@ -40,7 +40,7 @@ export async function resolvePatternHashFromMetrics(
 
     // 1) Exact match. The metric label is the snake_case Symbol-Message
     //    identity — when it's the full string, this hits in one PromQL.
-    const p = canonicalPattern.replace(/"/g, '\\"');
+    const p = escapeLabel(canonicalPattern);
     const exactQ =
       `count by (${LABELS.hash}) (increase(all_events_summaryBytes_total{` +
       `${LABELS.pattern}="${p}",${LABELS.env}="${metricsEnv}"}[24h]))`;
@@ -126,7 +126,7 @@ export async function resolvePatternRefInMetrics(
   if (looksLikePatternHash(trimmed)) {
     try {
       const metricsEnv = await resolveMetricsEnv(env);
-      const escaped = trimmed.replace(/"/g, '\\"');
+      const escaped = escapeLabel(trimmed);
       const q =
         `count by (${LABELS.pattern}) (increase(all_events_summaryBytes_total{` +
         `${LABELS.hash}="${escaped}",${LABELS.env}="${metricsEnv}"}[24h]))`;

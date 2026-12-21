@@ -12,9 +12,10 @@
  */
 
 import { randomUUID } from 'node:crypto';
-import { mkdirSync, readFileSync, writeFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { readFileSync, writeFileSync, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { PRIVATE_FILE_MODE, readWithMtime, resolveStateDir } from '../private-dir.js';
 import type { DiscoverySnapshot, WizardSession } from './types.js';
 
 interface Entry {
@@ -28,14 +29,9 @@ const TTL_MS = 30 * 60 * 1000;
 const MAX_ENTRIES = 32;
 const store = new Map<string, Entry>();
 
+/** Throws when the directory cannot be used; every caller treats that as no disk tier. */
 function diskDir(): string {
-  const dir = process.env.LOG10X_ADVISOR_STATE_DIR ?? join(tmpdir(), 'log10x-advisor-snapshots');
-  try {
-    mkdirSync(dir, { recursive: true });
-  } catch {
-    // ignore — if we can't create the dir, disk tier just becomes a no-op
-  }
-  return dir;
+  return resolveStateDir(process.env.LOG10X_ADVISOR_STATE_DIR, join(tmpdir(), 'log10x-advisor-snapshots'));
 }
 
 function evictExpired(now: number): void {
@@ -81,7 +77,7 @@ export function putSnapshot(snapshot: DiscoverySnapshot): string {
   });
   try {
     const dir = diskDir();
-    writeFileSync(join(dir, `${snapshot.snapshotId}.json`), JSON.stringify(snapshot));
+    writeFileSync(join(dir, `${snapshot.snapshotId}.json`), JSON.stringify(snapshot), { mode: PRIVATE_FILE_MODE });
   } catch {
     // disk write failure is non-fatal
   }
@@ -102,12 +98,11 @@ export function getSnapshot(id: string): DiscoverySnapshot | undefined {
   // Disk fallback.
   try {
     const p = join(diskDir(), `${id}.json`);
-    const mtime = statSync(p).mtimeMs;
+    const { mtime, raw } = readWithMtime(p);
     if (now - mtime > TTL_MS) {
       unlinkSync(p);
       return undefined;
     }
-    const raw = readFileSync(p, 'utf8');
     const snap = JSON.parse(raw) as DiscoverySnapshot;
     // Also try to load any wizard session that was persisted alongside.
     let session: WizardSession | undefined;
@@ -174,7 +169,7 @@ export function updateWizardSession(
   // in-memory flow.
   try {
     const dir = diskDir();
-    writeFileSync(join(dir, `${snapshotId}.session.json`), JSON.stringify(merged));
+    writeFileSync(join(dir, `${snapshotId}.session.json`), JSON.stringify(merged), { mode: PRIVATE_FILE_MODE });
   } catch {
     // disk write failure is non-fatal
   }

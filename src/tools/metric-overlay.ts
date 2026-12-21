@@ -36,7 +36,7 @@ import { withTimeout } from '../lib/concurrency.js';
 import { resolveBackend, customerMetricsNotConfiguredMessage, formatDetectionTrace } from '../lib/customer-metrics.js';
 import { buildNotConfiguredEnvelope } from '../lib/not-configured.js';
 import { resolveMetricsEnv } from '../lib/resolve-env.js';
-import { LABELS } from '../lib/promql.js';
+import { LABELS, escapeLabel } from '../lib/promql.js';
 import { parseTimeframe } from '../lib/format.js';
 import { type StructuredOutput } from '../lib/output-types.js';
 import { computeAnchorDispersion, ANCHOR_DISPERSION_FLOOR } from '../lib/anchor-dispersion.js';
@@ -259,7 +259,7 @@ export async function executeMetricOverlay(
       // Reuse the env resolved once above; only re-resolve if that resolution
       // failed (preserves the original throw-into-catch error behavior).
       const metricsEnv = metricsEnvForLog10x ?? (await resolveMetricsEnv(env, QUERY_BUDGET.cheap));
-      const escaped = args.anchor.replace(/"/g, '\\"');
+      const escaped = escapeLabel(args.anchor);
       anchorExpression = `sum(rate(all_events_summaryBytes_total{${LABELS.pattern}="${escaped}",${LABELS.env}="${metricsEnv}"}[${Math.max(stepSeconds * 3, 180)}s]))`;
       // Bounded anchor fetch (cheap: a rate-curve, not an exact-bytes leg).
       // null = the anchor backend timed out — route to the backend_timeout
@@ -545,8 +545,8 @@ async function sourceTopServiceCandidateForPatternAnchor(
     // the auto-source + log10x_pattern-anchor path.
     const metricsEnv = metricsEnvArg ?? (await resolveMetricsEnv(env, QUERY_BUDGET.cheap));
     const selectorLabel = looksLikePatternHash(anchor) ? LABELS.hash : LABELS.pattern;
-    const escapedAnchor = anchor.replace(/"/g, '\\"');
-    const escapedEnv = metricsEnv.replace(/"/g, '\\"');
+    const escapedAnchor = escapeLabel(anchor);
+    const escapedEnv = escapeLabel(metricsEnv);
     // Instant top-1 ranking by 1h bytes attributed to this pattern across
     // services. Only the topk LABEL (service name) is read; the numeric value
     // is discarded → cheap budget. null on timeout falls through to null.
@@ -557,7 +557,7 @@ async function sourceTopServiceCandidateForPatternAnchor(
     if (!res || res.status !== 'success' || !res.data?.result?.length) return null;
     const topService = res.data.result[0]?.metric?.[LABELS.service];
     if (!topService) return null;
-    const escapedService = topService.replace(/"/g, '\\"');
+    const escapedService = escapeLabel(topService);
     const candidatePromql =
       `sum(rate(all_events_summaryBytes_total{` +
       `${LABELS.service}="${escapedService}",${LABELS.env}="${escapedEnv}"}[${rateRangeSec}s]))`;
