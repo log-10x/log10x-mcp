@@ -33,6 +33,8 @@ export interface ServiceLimit {
   movedStatements: number;
   /** What those statements cost today at list, $/month; absent when no line is priced. */
   movedUsdMonthly?: number;
+  /** True when the plan routes no statement of the service: it sets no cap or action and removes any earlier one. */
+  routesNothing?: boolean;
 }
 
 /** A fleet-wide default for services with no row of their own. */
@@ -147,6 +149,9 @@ export function fmtAboutUsd(usd: number): string {
  * today, in statements and dollars a month.
  */
 export function serviceLimitSentence(l: ServiceLimit, siem: string | null): string {
+  if (l.routesNothing) {
+    return `${l.service}: the plan routes no statement of this service, so it sets no limit or action for it and removes any earlier one.`;
+  }
   if (l.action === 'pass') return `${l.service}: every statement stays in ${keptNoun(siem)}.`;
   const verb = routeVerb(siem, l.action);
   const head =

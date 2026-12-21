@@ -51,10 +51,19 @@
   *              rules render (lib/poc-report-renderer.ts). See the note on
   *              cap semantics in renderCsvDiff for why the per-pattern
   *              action never reaches the engine.
-  *   - debug / synthetic → `drop` by default, a lossy proposal: it applies
-  *              when the operator merges the rendered PR (delivery `gitops`)
-  *              or runs the separate `auto_apply=true` call that writes the
-  *              ConfigMap (delivery `kubectl_configmap`); `action_defaults` keeps them lossless.
+  *   - standard → `compact` by default. auto_recommend picks each
+  *              service's action from its compaction: compact where the
+  *              destination offers it and it saves enough, else offload, or,
+  *              where compact is not available or does not save, the
+  *              destination's first listed lever that keeps every line. With
+  *              auto_recommend=false `compact` stays as set unless compaction
+  *              is a no-op on the destination.
+  *   - debug / synthetic → `compact` by default. The engine applies one
+  *              action to each service, so a row whose action keeps every
+  *              line takes its service's action (_tierDefaultsForService).
+  *   No tier defaults to `sample` or `drop`. Lines are sampled or dropped
+  *   only where the caller sets `sample` or `drop` as a service's action
+  *   (`action_defaults.standard` or `service_policy`).
  *
  * Cross-validation: exactly one of target_percent / budget_usd is required;
  * else the tool returns a structured not-configured envelope.
@@ -225,7 +234,7 @@ export type Tier = 'audit' | 'error' | 'standard' | 'debug' | 'synthetic';
  */
 export type ConfigurableTier = Exclude<Tier, 'audit'>;
 
-/** Actions that discard events. Never a default for any tier but debug/synthetic. */
+/** Actions that discard events. No tier defaults to one; only the caller sets them. */
 export const LOSSY_ACTIONS: readonly Action[] = ['sample', 'drop'];
 
 // Severity-weighted ranking for the greedy solver.
@@ -366,16 +375,16 @@ export const configureEngineSchema = {
         .describe('Default action for standard-tier patterns (the bulk of volume).'),
       debug: z
         .enum(['pass', 'sample', 'compact', 'tier_down', 'offload', 'drop'])
-        .default('drop')
-        .describe('Default action for debug-tier patterns. `drop` (the default) is a lossy proposal: it applies when the operator merges the rendered PR (delivery `gitops`) or runs the separate `auto_apply=true` call that writes the ConfigMap (delivery `kubectl_configmap`); set a lever that keeps every line (`compact`/`tier_down`/`offload`) to keep these lines.'),
+        .default('compact')
+        .describe('Default action for debug/trace-tier patterns. Defaults to `compact`, which keeps every line. The engine applies one action to each service, so a debug row whose action keeps every line (`compact`, `tier_down`, `offload`) takes its service\'s action. `pass`, `sample` and `drop` set here stay on the debug rows and in action-intent.json as set, and the engine applies the service action to those lines: lines are sampled or dropped only when the service action is `sample` or `drop`, set through `action_defaults.standard` or `service_policy`.'),
       synthetic: z
         .enum(['pass', 'sample', 'compact', 'tier_down', 'offload', 'drop'])
-        .default('drop')
-        .describe('Default action for synthetic / load-gen patterns. `drop` (the default) is a lossy proposal: it applies when the operator merges the rendered PR (delivery `gitops`) or runs the separate `auto_apply=true` call that writes the ConfigMap (delivery `kubectl_configmap`); set a lever that keeps every line (`compact`/`tier_down`/`offload`) to keep these lines.'),
+        .default('compact')
+        .describe('Default action for synthetic / load-gen patterns. Defaults to `compact`, which keeps every line. The engine applies one action to each service, so a synthetic row whose action keeps every line (`compact`, `tier_down`, `offload`) takes its service\'s action. `pass`, `sample` and `drop` set here stay on the synthetic rows and in action-intent.json as set, and the engine applies the service action to those lines: lines are sampled or dropped only when the service action is `sample` or `drop`, set through `action_defaults.standard` or `service_policy`.'),
     })
     .prefault({})
     .describe(
-      'Tier-to-action defaults. Audit-tier is always `pass` and is not configurable. Error-tier defaults to `pass` (kept verbatim); standard defaults to `compact`; debug and synthetic default to `drop`, proposed for the operator to approve: it applies when the rendered PR is merged (delivery `gitops`, the default) or when the operator runs the separate `auto_apply=true` call that writes the ConfigMap (delivery `kubectl_configmap`). When a pinned `sample` is projected, N=10 (keep 1 in 10).'
+      'Tier-to-action defaults. Audit-tier is always `pass` and is not configurable. Error-tier defaults to `pass` (kept verbatim); standard, debug and synthetic default to `compact`. auto_recommend picks the standard-tier lever per service: compact where the destination offers it and it saves enough, else offload, or, where compact is not available or does not save, the destination\'s first listed lever that keeps every line (`tier_down` on Datadog, CloudWatch, Coralogix, Azure Monitor and Elasticsearch; `offload` elsewhere). The engine applies one action to each service, so debug and synthetic rows whose action keeps every line take their service\'s action. The default plan keeps every line: no tier defaults to `sample` or `drop`, and lines are sampled or dropped only where the caller sets `sample` or `drop` as a service\'s action (`action_defaults.standard` or `service_policy`). When a pinned `sample` is projected, N=10 (keep 1 in 10).'
     ),
   respect_default_action: z
     .boolean()
@@ -760,7 +769,11 @@ interface ConfigureEngineData {
       synthetic: Action;
     };
     /**
-     * Per-tier default that ended up on at least one row. `null` when the
+     * Per-tier default that ended up on at least one row. A debug or
+     * synthetic row whose default keeps every line takes its service's
+     * action, so where a tier's rows span services with different actions
+     * this is the action most of them took (on a tie, the one the earliest
+     * of those rows took). `null` when the
      * caller's requested default never made it onto a row — either the tier
      * had zero patterns (`unused_defaults`) or the tier had patterns but the
      * solver bypassed the default (floor pin / hardcoded tier action /
@@ -1233,8 +1246,14 @@ export async function executeConfigureEngine(
   // the caller opts out. This is the contract the POC report renders.
   const errorAction = args.action_defaults?.error ?? 'pass';
   const standardAction = args.action_defaults?.standard ?? 'compact';
-  const debugAction = args.action_defaults?.debug ?? 'drop';
-  const syntheticAction = args.action_defaults?.synthetic ?? 'drop';
+  const debugAction = args.action_defaults?.debug ?? 'compact';
+  const syntheticAction = args.action_defaults?.synthetic ?? 'compact';
+  // Debug and synthetic rows keep every line by default: `compact` becomes the
+  // destination's first lever that keeps every line where compact is not
+  // available or does not save there. Each row then takes its service's
+  // action (_tierDefaultsForService).
+  const effectiveDebugAction = _resolveKeepEverythingDefault(debugAction, destination, model);
+  const effectiveSyntheticAction = _resolveKeepEverythingDefault(syntheticAction, destination, model);
 
   const warnings: string[] = [];
   const blocking: string[] = [];
@@ -1282,6 +1301,58 @@ export async function executeConfigureEngine(
       })
     );
   }
+  const isTierDownService = (container: string): boolean =>
+    serviceActionByContainer.get(container)?.action === 'tier_down';
+
+  // The engine routes a tier_down service's statements by rate: every
+  // statement above the service limit moves, and every one under it stays.
+  // The walk therefore visits a tier_down service's rows busiest first, in
+  // the greedy-order slots of that service, so the rows it routes
+  // are always the busiest ones of the service.
+  const tierDownSlots = new Map<string, number[]>();
+  candidates.forEach((c, i) => {
+    if (!isTierDownService(c.container)) return;
+    tierDownSlots.set(c.container, [...(tierDownSlots.get(c.container) ?? []), i]);
+  });
+  for (const slots of tierDownSlots.values()) {
+    const byRate = slots.map((i) => candidates[i]).sort((a, b) => b.bytes - a.bytes);
+    slots.forEach((slot, k) => {
+      candidates[slot] = byRate[k];
+    });
+  }
+
+  // The action a row's tier gives it in its service, before the target or
+  // the service limit is considered.
+  const resolveTier = (c: (typeof candidates)[number]) => {
+    const serviceAction = serviceActionByContainer.get(c.container)?.action;
+    const tierDefaults = _tierDefaultsForService(
+      {
+        error: errorAction,
+        standard: effectiveStandardAction,
+        debug: effectiveDebugAction,
+        synthetic: effectiveSyntheticAction,
+      },
+      serviceAction
+    );
+    const resolved = _resolveTierAction(c.tier, tierDefaults, serviceAction);
+    return {
+      ...resolved,
+      serviceAction,
+      configuredDefault: resolved.defaultTier !== null ? tierDefaults[resolved.defaultTier] : null,
+    };
+  };
+  // A row's rate per window, in the integer unit of cap_bytes_per_window.
+  const capOf = (c: (typeof candidates)[number]): number =>
+    Math.round(computeCapBytesPerWindow('pass', c.bytes * scaleToMonth));
+  // The busiest rate each tier_down service keeps whatever the target: its
+  // floor, audit and error rows and any other row whose action is `pass`. A
+  // row at or under it cannot be routed without routing a kept row.
+  const tierDownProtected = new Map<string, number>();
+  for (const c of candidates) {
+    if (!isTierDownService(c.container)) continue;
+    if (!floorSet.has(c.pattern_hash) && resolveTier(c).action !== 'pass') continue;
+    tierDownProtected.set(c.container, Math.max(tierDownProtected.get(c.container) ?? 0, capOf(c)));
+  }
 
   // Run the greedy solver.
   const rows: PerPatternRow[] = [];
@@ -1299,15 +1370,39 @@ export async function executeConfigureEngine(
   // Track per-tier "default actually applied" count: rows whose final action
   // came from the caller-configurable default (standard/debug/synthetic) and
   // survived all subsequent overrides (floor pin pre-empts; target-met
-  // downgrade demotes to pass). Used by action_default_resolution to
-  // distinguish "default fired" from "tier had patterns but default never
-  // reached output" (the misleading effective field).
+  // downgrade and the tier_down limit check demote to pass). Used by
+  // action_default_resolution to distinguish "default fired" from "tier had
+  // patterns but default never reached output". Counted after the loop, from
+  // the final rows.
   const appliedDefaultByTier: Record<ConfigurableTier, number> = {
     error: 0,
     standard: 0,
     debug: 0,
     synthetic: 0,
   };
+  // Per-row facts the post-loop tallies read, index-aligned with `rows`.
+  const rowFacts: Array<{
+    tier: Tier;
+    defaultTier: ConfigurableTier | null;
+    configuredDefault: Action | null;
+    notes: string[];
+  }> = [];
+  const project = (action: Action, monthlyBytes: number, avgEventBytes: number | undefined, container: string) =>
+    projectActionRange({
+      action,
+      bytes_in: monthlyBytes,
+      avg_event_size_bytes: avgEventBytes,
+      sample_n: 10,
+      destination,
+      retention_months: 1,
+      esPruned: args.es_pruned,
+      customer_rate: customerRate,
+      // A compact row carries its service's measured compaction ratio (cost.ts
+      // honors it for compact only on envelope destinations, where the on-wire
+      // size is the billed size).
+      compact_ratio_override:
+        action === 'compact' ? serviceActionByContainer.get(container)?.compact_ratio_override : undefined,
+    });
   const targetShedBytes = Math.max(0, currentMonthlyBytes - targetMonthlyBytes);
   let remainingBytesToShed = targetShedBytes;
   // Datadog Flex is billed per event: a tier_down row keeps every byte in
@@ -1318,8 +1413,12 @@ export async function executeConfigureEngine(
   let coveredBytes = 0;
   // Standard-tier rows whose final action is the destination-compat
   // fallback (effectiveStandardAction) AND survived the target-met
-  // downgrade. Drives the bypassHint phrasing below.
+  // downgrade. Drives the bypassHint phrasing below. Counted after the loop.
   let standardFallbackSurvivors = 0;
+  // tier_down services with a kept row so far in the walk, and the rate of
+  // each one's last routed row.
+  const tierDownKept = new Set<string>();
+  const tierDownLastRouted = new Map<string, number>();
 
   for (const c of candidates) {
     const monthlyBytes = c.bytes * scaleToMonth;
@@ -1335,6 +1434,7 @@ export async function executeConfigureEngine(
     // `action` still equals this default: if yes, the default actually
     // drove output for this row.
     let defaultTier: ConfigurableTier | null = null;
+    let configuredDefault: Action | null = null;
 
     const floorHit = floorSet.get(c.pattern_hash);
     if (floorHit !== undefined) {
@@ -1344,19 +1444,33 @@ export async function executeConfigureEngine(
       floorReason = `signal_floor: ${floorHit}`;
       floorCount++;
     } else {
-      const resolved = _resolveTierAction(
-        c.tier,
-        {
-          error: errorAction,
-          standard: effectiveStandardAction,
-          debug: debugAction,
-          synthetic: syntheticAction,
-        },
-        serviceActionByContainer.get(c.container)?.action
-      );
+      const resolved = resolveTier(c);
+      const serviceAction = resolved.serviceAction;
       action = resolved.action;
       reason = resolved.reason;
       defaultTier = resolved.defaultTier;
+      configuredDefault = resolved.configuredDefault;
+      const requested =
+        defaultTier === 'debug' ? debugAction : defaultTier === 'synthetic' ? syntheticAction : undefined;
+      if (requested !== undefined && action !== requested) {
+        reason +=
+          action === serviceAction
+            ? ` (${requested} resolved to ${action}, the action of service ${c.container})`
+            : ` (${requested} resolved to ${action}, the first lever on ${destination} that keeps every line)`;
+      }
+    }
+
+    // On a tier_down service, a row at or under the busiest protected row, or
+    // walked after a row the service keeps, stays under the limit, so it
+    // stays in the index.
+    const tierDownRow = action === 'tier_down' && isTierDownService(c.container);
+    if (
+      tierDownRow &&
+      (tierDownKept.has(c.container) || capOf(c) <= (tierDownProtected.get(c.container) ?? 0))
+    ) {
+      action = 'pass';
+      reason = `${reason} (at or under the service limit)`;
+      defaultTier = null;
     }
 
     // If target already met, downgrade further reducing rows to pass.
@@ -1367,83 +1481,39 @@ export async function executeConfigureEngine(
     // unconditionally `pass` anyway. Every other tier — including error,
     // and including a caller-pinned `sample` — is downgrade-eligible once
     // the target is met.
+    //
+    // Rows of one tier_down service at the same rate route together: the
+    // limit cannot sit between them, so a row at the rate of the service's
+    // last routed row is routed even once the target is met.
+    const sameRateAsRouted =
+      action === 'tier_down' && tierDownRow && tierDownLastRouted.get(c.container) === capOf(c);
     if (
       action !== 'pass' &&
       floorHit === undefined &&
       c.tier !== 'audit' &&
       remainingBytesToShed <= 0 &&
-      !args.respect_default_action
+      !args.respect_default_action &&
+      !sameRateAsRouted
     ) {
       action = 'pass';
       reason = `${reason} (target met)`;
       // Downgrade clobbers the default — no longer counts as applied.
       defaultTier = null;
     }
+    if (action === 'pass' && isTierDownService(c.container)) tierDownKept.add(c.container);
+    if (action === 'tier_down' && tierDownRow) tierDownLastRouted.set(c.container, capOf(c));
 
-    // Tally per-tier "default actually applied" only when the final action
-    // still matches the configured default for the row's tier.
-    if (defaultTier !== null) {
-      const configuredDefault =
-        defaultTier === 'error'
-          ? errorAction
-          : defaultTier === 'standard'
-            ? effectiveStandardAction
-            : defaultTier === 'debug'
-              ? debugAction
-              : syntheticAction;
-      if (action === configuredDefault) {
-        appliedDefaultByTier[defaultTier] += 1;
-      }
-    }
-
-    // Track standard-tier survivors whose final action is the
-    // destination-compat fallback (`effectiveStandardAction`). When the
-    // requested standard action is a no-op on this destination (e.g.
-    // compact on cloudwatch → tier_down), the fallback mapping fires
-    // before the target-met downgrade. If ALL of those rows then get
-    // downgraded to pass (zero survivors), the bypassHint must NOT
-    // claim "rows took tier_down" — it has to say "rows were initially
-    // mapped to tier_down then downgraded to pass". The hint logic
-    // below uses this counter to pick the right phrasing.
-    if (
-      c.tier === 'standard' &&
-      action === effectiveStandardAction &&
-      effectiveStandardAction !== standardAction
-    ) {
-      standardFallbackSurvivors += 1;
-    }
-
-    // Project savings range using the cost lib. For a compact row, thread the
-    // service's measured compaction ratio (cost.ts honors it for compact only
-    // on envelope destinations, where the on-wire size IS the billed size).
-    const range = projectActionRange({
-      action,
-      bytes_in: monthlyBytes,
-      avg_event_size_bytes: c.events > 0 ? c.bytes / c.events : undefined,
-      sample_n: 10,
-      destination,
-      retention_months: 1,
-      esPruned: args.es_pruned,
-      customer_rate: customerRate,
-      compact_ratio_override:
-        action === 'compact'
-          ? serviceActionByContainer.get(c.container)?.compact_ratio_override
-          : undefined,
-    });
+    // Project savings range using the cost lib.
+    const avgEventBytes = c.events > 0 ? c.bytes / c.events : undefined;
+    const range = project(action, monthlyBytes, avgEventBytes, c.container);
 
     // Track shed bytes. On Datadog a Flex row sheds nothing off the wire but
     // moves its whole volume out of the Standard index.
     const flexMove = range.expected.per_event_move;
     const shed = flexMove ? monthlyBytes : monthlyBytes - range.expected.bytes_out;
-    if (
-      action !== 'pass' &&
-      floorHit === undefined &&
-      c.tier !== 'audit'
-    ) {
-      remainingBytesToShed -= shed;
-    }
-
-    actionsUsed[action] = (actionsUsed[action] ?? 0) + 1;
+    const countedShed =
+      action !== 'pass' && floorHit === undefined && c.tier !== 'audit' ? shed : 0;
+    remainingBytesToShed -= countedShed;
 
     const capBytesPerWindow = computeCapBytesPerWindow(action, monthlyBytes);
 
@@ -1454,16 +1524,7 @@ export async function executeConfigureEngine(
     const baselineExpectedUsd =
       action === 'pass'
         ? (range.expected.total_dollars ?? 0)
-        : (projectActionRange({
-            action: 'pass',
-            bytes_in: monthlyBytes,
-            avg_event_size_bytes: c.events > 0 ? c.bytes / c.events : undefined,
-            sample_n: 10,
-            destination,
-            retention_months: 1,
-            esPruned: args.es_pruned,
-            customer_rate: customerRate,
-          }).expected.total_dollars ?? 0);
+        : (project('pass', monthlyBytes, avgEventBytes, c.container).expected.total_dollars ?? 0);
 
     rows.push({
       pattern_hash: c.pattern_hash,
@@ -1491,15 +1552,54 @@ export async function executeConfigureEngine(
       floor_reason: floorReason,
       reason,
     });
-
-    if (range.expected.notes) {
-      for (const n of range.expected.notes) {
-        // One Flex statement for the whole plan follows the loop, not one per row.
-        if (flexMove && n === flexMove.text) continue;
-        if (!warnings.includes(n)) warnings.push(n);
-      }
-    }
+    rowFacts.push({
+      tier: c.tier,
+      defaultTier,
+      configuredDefault,
+      // One Flex statement for the whole plan follows the loop, not one per row.
+      notes: (range.expected.notes ?? []).filter((n) => !(flexMove && n === flexMove.text)),
+    });
   }
+
+  // Tallies over the final rows. A row counts toward its tier's default only
+  // when its final action is that tier's configured default. Standard-tier
+  // survivors of the destination-compat fallback drive the bypassHint
+  // phrasing below: when every row mapped to the fallback ends as `pass`, the
+  // hint says the rows were mapped and then downgraded.
+  const appliedActionsByTier: Record<ConfigurableTier, Partial<Record<Action, number>>> = {
+    error: {},
+    standard: {},
+    debug: {},
+    synthetic: {},
+  };
+  rows.forEach((r, i) => {
+    const facts = rowFacts[i];
+    actionsUsed[r.action] = (actionsUsed[r.action] ?? 0) + 1;
+    if (facts.defaultTier !== null && r.action === facts.configuredDefault) {
+      appliedDefaultByTier[facts.defaultTier] += 1;
+      const byAction = appliedActionsByTier[facts.defaultTier];
+      byAction[r.action] = (byAction[r.action] ?? 0) + 1;
+    }
+    if (
+      facts.tier === 'standard' &&
+      r.action === effectiveStandardAction &&
+      effectiveStandardAction !== standardAction
+    ) {
+      standardFallbackSurvivors += 1;
+    }
+    for (const n of facts.notes) {
+      if (!warnings.includes(n)) warnings.push(n);
+    }
+  });
+  // The action most rows of a tier took as that tier's default; on a tie, the
+  // action of the earliest such row in the final rows; null when none did.
+  const appliedAction = (tier: ConfigurableTier): Action | null => {
+    let best: Action | null = null;
+    for (const [a, n] of Object.entries(appliedActionsByTier[tier]) as Array<[Action, number]>) {
+      if (best === null || n > (appliedActionsByTier[tier][best] ?? 0)) best = a;
+    }
+    return best;
+  };
   const flexPlanMove = perEvent
     ? sumPerEventTierMoves(
         perEvent,
@@ -1610,22 +1710,22 @@ export async function executeConfigureEngine(
         effectiveStandardAction !== standardAction
           ? standardFallbackSurvivors > 0
             ? `standard-tier rows took \`${effectiveStandardAction}\` (destination-compat fallback) instead of your requested \`${standardAction}\` (${standardFallbackSurvivors} survived target-met downgrade)`
-            : `standard-tier rows were initially mapped to \`${effectiveStandardAction}\` (destination-compat fallback for \`${standardAction}\` on \`${destination}\`), then ALL downgraded to \`pass\` because the target was already met by rows earlier in the greedy walk`
-          : 'every standard-tier row was floor-pinned or downgraded to `pass` because the target was already met by rows earlier in the greedy walk',
+            : `standard-tier rows were initially mapped to \`${effectiveStandardAction}\` (destination-compat fallback for \`${standardAction}\` on \`${destination}\`), then ALL downgraded to \`pass\`, because the target was already met by rows earlier in the greedy walk or because they are at or under the service's tier_down limit`
+          : 'every standard-tier row was floor-pinned, downgraded to `pass` because the target was already met by rows earlier in the greedy walk, or kept because it is at or under its service\'s tier_down limit',
     },
     {
       tier: 'debug',
       requested: debugAction,
-      effective: debugAction,
+      effective: effectiveDebugAction,
       bypassHint:
-        'every debug-tier row was floor-pinned or downgraded to `pass` because the target was already met by rows earlier in the greedy walk',
+        'every debug-tier row was floor-pinned, downgraded to `pass` because the target was already met by rows earlier in the greedy walk, or kept because it is at or under its service\'s tier_down limit',
     },
     {
       tier: 'synthetic',
       requested: syntheticAction,
-      effective: syntheticAction,
+      effective: effectiveSyntheticAction,
       bypassHint:
-        'every synthetic-tier row was floor-pinned or downgraded to `pass` because the target was already met by rows earlier in the greedy walk',
+        'every synthetic-tier row was floor-pinned, downgraded to `pass` because the target was already met by rows earlier in the greedy walk, or kept because it is at or under its service\'s tier_down limit',
     },
   ];
   for (const { tier, requested, bypassHint } of configurableTiers) {
@@ -1640,6 +1740,9 @@ export async function executeConfigureEngine(
     // no-op. Only warn about the error tier when the caller opted into
     // reducing it and that opt-in was then bypassed.
     if (tier === 'error' && errorAction === 'pass') continue;
+    // The keep-everything default on a tier with no patterns changes nothing
+    // and needs no action from the caller.
+    if ((tier === 'debug' || tier === 'synthetic') && requested === 'compact' && patternsByTier[tier] === 0) continue;
     if (patternsByTier[tier] === 0) {
       const reason =
         `0 of ${totalPatternsClassified} patterns classified as ${tier}-tier; ` +
@@ -1674,14 +1777,17 @@ export async function executeConfigureEngine(
       synthetic: syntheticAction,
     },
     effective: {
-      // Null when zero rows took the default (either tier was empty or every
+      // The action the tier's rows took as their default; where those rows
+      // span services with different actions, the one most rows took, and on
+      // a tie the one the earliest of those rows took. Null
+      // when zero rows took the default (either tier was empty or every
       // candidate row was overridden by a floor / target-met downgrade / the
       // destination-compat fallback). Reading the requested action here when
       // nothing actually applied it is a false positive.
-      error: appliedDefaultByTier.error > 0 ? errorAction : null,
-      standard: appliedDefaultByTier.standard > 0 ? effectiveStandardAction : null,
-      debug: appliedDefaultByTier.debug > 0 ? debugAction : null,
-      synthetic: appliedDefaultByTier.synthetic > 0 ? syntheticAction : null,
+      error: appliedAction('error'),
+      standard: appliedAction('standard'),
+      debug: appliedAction('debug'),
+      synthetic: appliedAction('synthetic'),
     },
     classified_count_by_tier: patternsByTier,
     applied_default_count_by_tier: appliedDefaultByTier,
@@ -1728,10 +1834,13 @@ export async function executeConfigureEngine(
     nodesByContainer: args.nodes_by_container,
     discovered: discoveredNodes,
   });
-  if (anyUnknown(instances)) {
+  const unknownNodes = args.containers.filter(
+    (c) => instances.byContainer[c]?.basis === 'unknown' && rows.some((r) => r.container === c && r.action !== 'pass')
+  );
+  if (anyUnknown(instances) && unknownNodes.length > 0) {
     warnings.push(
       'Node counts unknown for ' +
-        args.containers.filter((c) => instances.byContainer[c]?.basis === 'unknown').join(', ') +
+        unknownNodes.join(', ') +
         ': those caps are written for one Receiver. With a DaemonSet Receiver each node enforces its own cap, so pass `nodes_by_container` or a `snapshot_id` from log10x_discover_env.'
     );
   }
@@ -1740,6 +1849,23 @@ export async function executeConfigureEngine(
   const actionByContainer = new Map([...serviceActionByContainer].map(([k, v]) => [k, v.action] as const));
   const limits = serviceLimitsFromRows(args.containers, rows, actionByContainer, effectiveStandardAction, destination);
   const limitByContainer = new Map(limits.map((l) => [l.service, l] as const));
+  // Only the containers the plan routes from get a row in caps.csv,
+  // actions.csv and action-intent.json. A container in the plan's scope that
+  // routes nothing loses any row an earlier run wrote, so the engine stops
+  // routing it; containers outside the scope keep their rows.
+  const changedContainers = args.containers.filter((c) => !limitByContainer.get(c)?.routesNothing);
+  const withdrawnContainers = args.containers.filter((c) => limitByContainer.get(c)?.routesNothing);
+  const changedRows = rows.filter((r) => r.container !== undefined && changedContainers.includes(r.container));
+  // Offload and drop act on the whole service, so a `pass` row there names
+  // what the engine does with its lines.
+  for (const r of changedRows) {
+    const a = r.container !== undefined ? actionByContainer.get(r.container) : undefined;
+    if (r.action !== 'pass' || (a !== 'offload' && a !== 'drop')) continue;
+    r.reason +=
+      a === 'offload'
+        ? ` (every line of service ${r.container} goes to the offload bucket, this statement included)`
+        : ` (every line of service ${r.container} is dropped, this statement included)`;
+  }
   const sentenceByContainer = new Map(limits.map((l) => [l.service, serviceLimitSentence(l, destination)] as const));
   const reasonByContainer = new Map([...sentenceByContainer].map(([c, t]) => [c, csvReason(t)] as const));
   const fleetDefault = args.fleet_default
@@ -1747,7 +1873,7 @@ export async function executeConfigureEngine(
     : undefined;
   const fleetLine = fleetDefault ? fleetDefault.sentence : fleetSentence(destination);
   const csvDiff = renderCsvDiff(
-    args.containers,
+    changedContainers,
     args.current_csv,
     rows,
     effectiveStandardAction,
@@ -1755,7 +1881,8 @@ export async function executeConfigureEngine(
     args.reduction ?? 'hard',
     { targetPercent, baselineMonthlyBytes: currentMonthlyBytes },
     instances,
-    reasonByContainer
+    reasonByContainer,
+    withdrawnContainers
   );
 
   // Engine delivery is TWO container-keyed files: caps.csv (byte caps,
@@ -1774,14 +1901,15 @@ export async function executeConfigureEngine(
   const existingActionsCsv =
     (args.delivery ?? 'gitops') === 'gitops' ? await fetchActionsCsvForEnv(env) : undefined;
   const actionsCsv = renderActionsCsv(
-    args.containers,
+    changedContainers,
     actionByContainer,
     effectiveStandardAction,
     existingActionsCsv,
     args.reduction ?? 'hard',
-    reasonByContainer
+    reasonByContainer,
+    withdrawnContainers
   );
-  const intentJson = mergeIntentJson(undefined, buildIntentEntriesFromRows(rows));
+  const intentJson = mergeIntentJson(undefined, buildIntentEntriesFromRows(changedRows));
 
   const prCommand =
     !feasible || targetMetByCurrent
@@ -1813,7 +1941,11 @@ export async function executeConfigureEngine(
     // context picks the cluster. Operator supplies namespace when not
     // 'default' (otel-demo uses 'demo' for its receiver DS).
     const ns = args.kubectl_namespace ?? 'default';
-    const result = await applyViaKubectlConfigMap(newCsv, cmName, ns, { actionsCsv, intentJson });
+    const result = await applyViaKubectlConfigMap(newCsv, cmName, ns, {
+      actionsCsv,
+      intentJson,
+      removeContainers: withdrawnContainers,
+    });
     applied = { ...result, delivery: 'kubectl_configmap' };
     if (result.ok) {
       commitmentId = persistCommitmentOnApply({
@@ -2998,6 +3130,79 @@ interface ServiceActionDecision {
 }
 
 /**
+ * Whether an action is legal on the destination and actually saves: compact
+ * only where the destination lists it and compaction is not a no-op there,
+ * offload only where the destination lists it, tier_down only where the cost model
+ * has a cheaper target tier (CloudWatch IA, Datadog Flex, Azure
+ * Basic/Auxiliary, Coralogix Monitoring, the Elastic tiers). Datadog Flex is
+ * priced per event at list (cost.ts projectPerEventTierMove), so it is legal
+ * and it is Datadog's first lever.
+ */
+function isLegalOnDestination(
+  a: Action,
+  destination: SiemId,
+  model: ReturnType<typeof getDestinationCostModel>
+): boolean {
+  if (a === 'pass' || a === 'sample' || a === 'drop') return true;
+  const allowed = getAllowedActionsForDestination(destination);
+  if (a === 'compact') return model.compact_mode !== 'no-op' && allowed.includes('compact');
+  if (a === 'tier_down') return !!model.tier_down_target_tier;
+  if (a === 'offload') return allowed.includes('offload');
+  return false;
+}
+
+/**
+ * The destination's first legal lever that saves and keeps every line, in the
+ * allow-list's own order: cloudwatch -> tier_down (IA); datadog -> tier_down
+ * (Flex Logs, which keeps the events searchable in Datadog); offload-only
+ * destinations -> offload. offload is legal on every destination, so this
+ * never returns an action the engine would route to the SIEM at full price.
+ */
+function firstLegalLever(
+  destination: SiemId,
+  model: ReturnType<typeof getDestinationCostModel>
+): Action {
+  return (
+    getAllowedActionsForDestination(destination).find((a) =>
+      isLegalOnDestination(a, destination, model)
+    ) ?? 'offload'
+  );
+}
+
+/**
+ * The action a debug or synthetic row takes on the destination. `compact`,
+ * the default, becomes the destination's first lever that keeps every line
+ * where compact is not available or does not save there; any other action is
+ * the caller's and passes through.
+ */
+export function _resolveKeepEverythingDefault(
+  action: Action,
+  destination: SiemId,
+  model: ReturnType<typeof getDestinationCostModel>
+): Action {
+  if (action !== 'compact' || isLegalOnDestination('compact', destination, model)) return action;
+  return firstLegalLever(destination, model);
+}
+
+/**
+ * The tier defaults for the rows of one service. The engine applies one
+ * action to each service (actions.csv), so a debug or synthetic default that
+ * keeps every line (`compact`, `tier_down`, `offload`) takes the service's
+ * action, and the row states what the engine does with those lines. When the
+ * service action is `sample` or `drop`, set through `action_defaults.standard`
+ * or `service_policy`, the service's debug and synthetic rows take it too.
+ * `pass`, `sample` and `drop` set on debug or synthetic stay as set.
+ */
+export function _tierDefaultsForService(
+  defaults: TierActionDefaults,
+  serviceAction: Action | undefined
+): TierActionDefaults {
+  const follow = (a: Action): Action =>
+    serviceAction !== undefined && a !== 'pass' && !LOSSY_ACTIONS.includes(a) ? serviceAction : a;
+  return { ...defaults, debug: follow(defaults.debug), synthetic: follow(defaults.synthetic) };
+}
+
+/**
  * Resolve the standard-tier action for one service (k8s_container) under the
  * env's single destination. Precedence: explicit pin (validated legal) ->
  * the global non-compact action_defaults.standard or auto-off legacy fallback
@@ -3020,7 +3225,6 @@ export function _resolveServiceAction(params: {
     container, destination, model, compressibility, policy,
     autoRecommend, globalStandardAction, compactWorthItRatio, warnings,
   } = params;
-  const allowed = getAllowedActionsForDestination(destination);
   const keepQueryable = policy?.keep_queryable ?? false;
   const measuredRatio = compressibility?.ratio ?? null;
   const measuredPct = measuredRatio !== null ? roundOne((1 - measuredRatio) * 100) : null;
@@ -3031,19 +3235,7 @@ export function _resolveServiceAction(params: {
         ? 'measured_sample'
         : 'measured_live';
 
-  // An action is "legal" if the destination + forwarder can honor it AND it
-  // actually saves: compact only where compaction is not a no-op, tier_down
-  // only where the cost model has a cheaper target tier (CloudWatch IA,
-  // Datadog Flex, Azure Basic/Auxiliary, Coralogix Monitoring, the Elastic
-  // tiers). Datadog Flex is priced per event at list (cost.ts
-  // projectPerEventTierMove), so it is legal and it is Datadog's first lever.
-  const isLegal = (a: Action): boolean => {
-    if (a === 'pass' || a === 'sample' || a === 'drop') return true;
-    if (a === 'compact') return model.compact_mode !== 'no-op' && allowed.includes('compact');
-    if (a === 'tier_down') return !!model.tier_down_target_tier;
-    if (a === 'offload') return allowed.includes('offload');
-    return false;
-  };
+  const isLegal = (a: Action): boolean => isLegalOnDestination(a, destination, model);
   // Thread the measured ratio into the dollar projection only on the auto path.
   // Under auto_recommend=false the legacy run must stay dollar-identical to the
   // pre-Phase-2 static band, so no override there even if a measured series
@@ -3061,14 +3253,6 @@ export function _resolveServiceAction(params: {
     keep_queryable: keepQueryable,
     compact_ratio_override: overrideFor(action),
   });
-
-  // The destination's first legal+saving lever, in the allow-list's own order:
-  // cloudwatch -> tier_down (IA); datadog -> tier_down (Flex Logs, which keeps
-  // the events searchable in Datadog); offload-only destinations -> offload.
-  // offload is the universal safety net (legal on every destination). This
-  // never returns a zero-saving action the engine would route to the SIEM at
-  // full price.
-  const firstLegalLever = (): Action => allowed.find(isLegal) ?? 'offload';
 
   // 1. Explicit pin wins when legal; otherwise warn and fall through to auto.
   if (policy?.standard_action) {
@@ -3102,7 +3286,7 @@ export function _resolveServiceAction(params: {
     // keeps its Phase-1 zero-saving projection note instead of being silently
     // rewritten. This preserves byte-identical auto_recommend=false behavior.
     let a = globalStandardAction;
-    if (a === 'compact' && model.compact_mode === 'no-op') a = firstLegalLever();
+    if (a === 'compact' && model.compact_mode === 'no-op') a = firstLegalLever(destination, model);
     return mk(a, 'global_default', `global action_defaults.standard=${globalStandardAction}`);
   }
 
@@ -3131,7 +3315,7 @@ export function _resolveServiceAction(params: {
   // (cloudwatch -> tier_down to IA; datadog -> tier_down to Flex; offload-only
   // destinations -> offload). Never emits a zero-saving action the engine
   // would route to the SIEM at full price.
-  const lever = firstLegalLever();
+  const lever = firstLegalLever(destination, model);
   const why = model.compact_mode === 'no-op'
     ? `compact is a no-op on ${destination}; ${lever} is its first saving lever`
     : `${lever} for ${destination}`;
@@ -3272,8 +3456,10 @@ function renderCsv(rows: Map<string, string>, preamble?: string[]): string {
 /**
  * Service limits from the per-pattern rows: a tier_down container's limit is
  * its largest pass row in lines a day; compact and sample caps are stated at
- * the container's average line size; offload and drop move every statement.
- * The moved statements are priced at a month.
+ * the container's average line size; offload and drop act on every statement
+ * of the service, the rows marked `pass` included, because their cap is one
+ * byte. The moved statements are priced at a month. A container whose rows
+ * are all `pass` routes nothing: the plan sets no cap and no action for it.
  */
 export function serviceLimitsFromRows(
   containers: string[],
@@ -3290,7 +3476,12 @@ export function serviceLimitsFromRows(
   for (const c of containers) {
     const action = actionByContainer.get(c) ?? defaultAction;
     const inContainer = rows.filter((r) => r.container === c);
-    const moved = inContainer.filter((r) => r.action !== 'pass');
+    if (!inContainer.some((r) => r.action !== 'pass')) {
+      out.push({ service: c, action, movedStatements: 0, routesNothing: true });
+      continue;
+    }
+    const moved =
+      action === 'offload' || action === 'drop' ? inContainer : inContainer.filter((r) => r.action !== 'pass');
     const movedBytes = moved.reduce((s, r) => s + r.current_bytes_30d, 0);
     let limit: number | null | undefined;
     if (action === 'pass') {
@@ -3346,10 +3537,13 @@ export function renderCsvDiff(
   reduction: 'soft' | 'hard',
   commitment?: { targetPercent: number; baselineMonthlyBytes: number },
   instances?: EnforcingInstances,
-  reasonByContainer?: ReadonlyMap<string, string>
+  reasonByContainer?: ReadonlyMap<string, string>,
+  removeContainers: readonly string[] = []
 ): string {
   const baseline = parseCsv(currentCsv);
   const merged = new Map(baseline.rows);
+  // Containers the plan withdraws lose their baseline row.
+  for (const c of removeContainers) merged.delete(c);
   // ENGINE GRAMMAR (rate-object-cap.js / rate-object-lookup-cap.js):
   //   <container>,<bytes>[:<untilEpochSec>][:<reason>]
   // The second field is an EXPIRY EPOCH, not an action. The per-service
@@ -3413,6 +3607,7 @@ export function renderCsvDiff(
     const value = `${cap}::${reasonByContainer?.get(c) ?? reason.replace(/[,:]/g, ';')}`;
     merged.set(c, value);
   }
+  keepOneRow(merged, '1::no service has a limit');
   // Preserve any existing preamble from the baseline (so refresh PRs
   // round-trip the original `target_percent` without re-writing it). When
   // `commitment` is provided (configure mode, fresh policy), the new
@@ -3463,14 +3658,17 @@ export function renderActionsCsv(
   defaultAction: Action,
   existingActionsCsv: string | undefined,
   reduction: 'soft' | 'hard',
-  reasonByContainer?: ReadonlyMap<string, string>
+  reasonByContainer?: ReadonlyMap<string, string>,
+  removeContainers: readonly string[] = []
 ): string {
   const merged = new Map(parseCsv(existingActionsCsv).rows);
+  for (const c of removeContainers) merged.delete(c);
   const reason = `MCP configure_engine (${reduction})`.replace(/[,:]/g, ';');
   for (const c of containers) {
     const action = actionByContainer.get(c) ?? defaultAction;
     merged.set(c, `${action}::${reasonByContainer?.get(c) ?? reason}`);
   }
+  keepOneRow(merged, 'pass::no service has an action');
   const out: string[] = ['container,action'];
   for (const [k, v] of [...merged.entries()].sort()) out.push(`${k},${v}`);
   return out.join('\n') + '\n';
@@ -4121,7 +4319,7 @@ async function applyViaKubectlConfigMap(
   capCsv: string,
   configMapName: string,
   namespace: string,
-  siblings?: { actionsCsv?: string; intentJson?: string }
+  siblings?: { actionsCsv?: string; intentJson?: string; removeContainers?: readonly string[] }
 ): Promise<{
   ok: boolean;
   configmap_location?: { namespace: string; name: string; keys: string[] };
@@ -4141,9 +4339,10 @@ async function applyViaKubectlConfigMap(
     };
   }
   const data: Record<string, string> = { ...existingData };
-  data['caps.csv'] = mergeCapsRows(existingData['caps.csv'], capCsv);
+  const remove = siblings?.removeContainers ?? [];
+  data['caps.csv'] = mergeCapsRows(existingData['caps.csv'], capCsv, remove);
   if (siblings?.actionsCsv) {
-    data['actions.csv'] = mergeActionRows(existingData['actions.csv'], siblings.actionsCsv);
+    data['actions.csv'] = mergeActionRows(existingData['actions.csv'], siblings.actionsCsv, remove);
   }
   if (siblings?.intentJson) {
     data['action-intent.json'] = siblings.intentJson;
@@ -4283,10 +4482,20 @@ function dropSeedRow(merged: Map<string, string>): void {
   if (merged.size > 1) merged.delete(SEED_ROW_KEY);
 }
 
-function mergeCapsRows(existingCsv: string | undefined, newCsv: string): string {
+/**
+ * The engine refuses a policy file with no rows, so a file the plan leaves
+ * empty carries the no-op seed row.
+ */
+function keepOneRow(merged: Map<string, string>, seedValue: string): void {
+  if (merged.size === 0) merged.set(SEED_ROW_KEY, seedValue);
+}
+
+function mergeCapsRows(existingCsv: string | undefined, newCsv: string, remove: readonly string[] = []): string {
   const merged = new Map(parseCsv(existingCsv).rows);
+  for (const k of remove) merged.delete(k);
   for (const [k, v] of parseCsv(newCsv).rows) merged.set(k, v);
   dropSeedRow(merged);
+  keepOneRow(merged, '1::no service has a limit');
   return renderCsv(merged, renderPreambleFromParsed(parsePreamble(newCsv)));
 }
 
@@ -4295,10 +4504,16 @@ function mergeCapsRows(existingCsv: string | undefined, newCsv: string): string 
  * rows for other services survive, configured containers' rows win. Same
  * survival rule as mergeCapsRows; `container,action` header.
  */
-export function mergeActionRows(existingCsv: string | undefined, newCsv: string): string {
+export function mergeActionRows(
+  existingCsv: string | undefined,
+  newCsv: string,
+  remove: readonly string[] = []
+): string {
   const merged = new Map(parseCsv(existingCsv).rows);
+  for (const k of remove) merged.delete(k);
   for (const [k, v] of parseCsv(newCsv).rows) merged.set(k, v);
   dropSeedRow(merged);
+  keepOneRow(merged, 'pass::no service has an action');
   const out: string[] = ['container,action'];
   for (const [k, v] of [...merged.entries()].sort()) out.push(`${k},${v}`);
   return out.join('\n') + '\n';

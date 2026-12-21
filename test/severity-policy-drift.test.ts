@@ -18,6 +18,7 @@ import assert from 'node:assert/strict';
 import {
   inferTier,
   _resolveTierAction,
+  _resolveKeepEverythingDefault,
   LOSSY_ACTIONS,
   configureEngineSchema,
   type Tier,
@@ -29,7 +30,8 @@ import {
   PROTECTED_SEVERITY_LABELS,
   REDUCIBLE_SEVERITY_LABELS,
 } from '../src/lib/severity-policy.js';
-import { getAllowedActionsForDestination } from '../src/lib/cost.js';
+import { getAllowedActionsForDestination, getDestinationCostModel, type Action } from '../src/lib/cost.js';
+import type { SiemId } from '../src/lib/siem/pricing.js';
 import { renderPocReport, _enrichForEnvelope } from '../src/lib/poc-report-renderer.js';
 import type { RenderInput } from '../src/lib/poc-report-renderer.js';
 import type { ExtractedPatterns } from '../src/lib/pattern-extraction.js';
@@ -378,13 +380,44 @@ test('the standard-tier per-service override still beats the env-wide default', 
   assert.equal(withoutOverride.action, defaults.standard);
 });
 
-test('debug and synthetic keep their lossy defaults, and the schema says so', () => {
-  // Not a bug: these two are the documented lossy defaults. Pinned here so
-  // that changing them is a deliberate act with a failing test attached,
-  // and so the module header stays honest about which tiers are lossy.
+test('no tier defaults to a lossy action', () => {
   const defaults = solverDefaults();
-  assert.equal(defaults.debug, 'drop');
-  assert.equal(defaults.synthetic, 'drop');
-  assert.ok(LOSSY_ACTIONS.includes(defaults.debug));
-  assert.ok(LOSSY_ACTIONS.includes(defaults.synthetic));
+  for (const tier of ['error', 'standard', 'debug', 'synthetic'] as const) {
+    assert.ok(!LOSSY_ACTIONS.includes(defaults[tier]), `${tier} defaults to ${defaults[tier]}`);
+  }
+  assert.equal(defaults.debug, defaults.standard);
+  assert.equal(defaults.synthetic, defaults.standard);
+});
+
+test('debug and synthetic resolve to a lever that keeps every line on every destination', () => {
+  const defaults = solverDefaults();
+  const expected: Record<SiemId, Action> = {
+    splunk: 'compact',
+    datadog: 'tier_down',
+    cloudwatch: 'tier_down',
+    coralogix: 'tier_down',
+    'azure-monitor': 'tier_down',
+    elasticsearch: 'tier_down',
+    opensearch: 'offload',
+    'elastic-serverless': 'offload',
+    clickhouse: 'offload',
+    sumo: 'offload',
+    'gcp-logging': 'offload',
+  };
+  for (const [destination, lever] of Object.entries(expected) as Array<[SiemId, Action]>) {
+    const model = getDestinationCostModel(destination);
+    for (const tier of ['debug', 'synthetic'] as const) {
+      const action = _resolveKeepEverythingDefault(defaults[tier], destination, model);
+      assert.equal(action, lever, `${tier} on ${destination}`);
+    }
+  }
+});
+
+test('sample and drop on debug and synthetic still apply when the caller sets them', () => {
+  const model = getDestinationCostModel('datadog');
+  for (const lossy of LOSSY_ACTIONS) {
+    assert.equal(_resolveKeepEverythingDefault(lossy, 'datadog', model), lossy);
+    const resolved = _resolveTierAction('debug', { ...solverDefaults(), debug: lossy });
+    assert.equal(resolved.action, lossy);
+  }
 });
