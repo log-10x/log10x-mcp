@@ -144,6 +144,10 @@ Cost investigation:
   with \`destination: "elasticsearch"\` (the frozen-tier recipe), log10x_advise_install with
   \`log_destination: "elasticsearch"\` (the Receiver the run holds), then
   log10x_setup_recurring with \`hot_tier_gb\`
+- Splunk: "compact our Kubernetes logs" with the OpenTelemetry
+  Collector                                                      → log10x_advise_install
+  with \`forwarder: "otel-collector"\` and \`log_destination: "splunk"\` (Cribl Stream and
+  Cribl Edge Receivers compact for Splunk by default)
 
 Offloaded cohort: RAW EVENTS the Receiver held back from the SIEM (the overflow bucket):
 - "show me what's being offloaded for <pattern>", "sample the held-back events",

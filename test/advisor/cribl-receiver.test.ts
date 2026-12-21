@@ -255,6 +255,28 @@ test('advise_install: a detected Cribl Worker Group gets the Splunk compact plan
   assert.match(md, /index: 'win_compact',/);
 });
 
+test('advise_install: a Cribl Worker Group with log_destination splunk gets the same plan', async () => {
+  const { putSnapshot } = await import('../../src/lib/discovery/snapshot-store.js');
+  const { executeAdviseInstall } = await import('../../src/tools/advise-install.js');
+  putSnapshot(snapshot('snap-cribl-splunk', { existingRelease: true }));
+  const out = await executeAdviseInstall(
+    {
+      snapshot_id: 'snap-cribl-splunk',
+      app: 'receiver',
+      backends: ['prometheus'],
+      backend_credentials: { prometheus: { secretName: 'prom-creds' } },
+      airgapped: false,
+      license_source: 'builtin',
+      log_destination: 'splunk',
+      cribl: { compact_index: 'win_compact', splunk_destination: 'splunk_hec' },
+    } as never,
+    {} as never,
+  );
+  const md = String((out.data as Record<string, unknown>).markdown);
+  assert.match(md, /helm upgrade wg cribl\/logstream-workergroup/);
+  assert.match(md, /output: splunk_hec/);
+});
+
 test('advise_install: a Cribl Worker Group with another log destination is refused', async () => {
   const { putSnapshot } = await import('../../src/lib/discovery/snapshot-store.js');
   const { executeAdviseInstall } = await import('../../src/tools/advise-install.js');

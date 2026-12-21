@@ -47,11 +47,12 @@ import {
   type ForwarderSpec,
 } from './reporter-forwarders.js';
 import type { CriblPlanOptions } from './cribl.js';
+import type { CollectorSplunkOptions } from './collector-splunk.js';
 
 export type AdvisorApp = 'reporter' | 'receiver';
 
 /** Receiver forwarders whose overlay renders the Splunk compact-mode outputs. */
-export const SPLUNK_COMPACT_FORWARDERS: ForwarderKind[] = ['fluentbit', 'fluentd', 'cribl-stream', 'cribl-edge'];
+export const SPLUNK_COMPACT_FORWARDERS: ForwarderKind[] = ['fluentbit', 'fluentd', 'otel-collector', 'cribl-stream', 'cribl-edge'];
 
 /**
  * Deployment shape — orthogonal to forwarder kind.
@@ -173,6 +174,8 @@ export interface ReporterAdviseArgs {
   airgapped?: boolean;
   /** Cribl Stream and Cribl Edge: the compact index, source filter, Splunk HEC Destination and field profile. */
   cribl?: CriblPlanOptions;
+  /** OTel Collector compacting for Splunk: the HEC URL, compact index and field profile. */
+  splunk?: CollectorSplunkOptions;
   /** Skip install — for users who just want verify or teardown guidance. */
   skipInstall?: boolean;
   /** Skip teardown. */
@@ -302,8 +305,10 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
       `The ${label} Receiver sends compact events to Splunk through the ${group}'s Splunk HEC Destination, which the Log10x App expands. Use destination=splunk with optimize=true.`
     );
   }
-  // Cribl's Splunk HEC Destination holds the token, not these values.
-  if (destination === 'splunk' && !cribl && !args.splunkHecToken && !args.skipInstall) {
+  // Cribl's Splunk HEC Destination holds the token, and a compacting Collector
+  // reads it from a Secret, not from these values.
+  const collectorSplunk = forwarder === 'otel-collector' && destination === 'splunk' && effectiveOptimize;
+  if (destination === 'splunk' && !cribl && !collectorSplunk && !args.splunkHecToken && !args.skipInstall) {
     blockers.push('destination=splunk requires `splunk_hec_token`.');
   }
 
@@ -767,6 +772,7 @@ function buildInstallSteps(opts: {
   /** Receiver only: pull the policy files from git (GH_ENABLED) instead of the ConfigMap. */
   policyGit?: PolicyGitDelivery;
   cribl?: CriblPlanOptions;
+  splunk?: CollectorSplunkOptions;
 }): PlanStep[] {
   const {
     spec,
@@ -865,6 +871,10 @@ function buildInstallSteps(opts: {
     });
   }
 
+  if (spec.preInstallSteps) {
+    steps.push(...spec.preInstallSteps({ namespace, destination, optimize, splunk: opts.splunk }));
+  }
+
   const valuesFile = `${releaseName}-values.yaml`;
   const valuesPlanFile = {
     path: valuesFile,
@@ -885,6 +895,7 @@ function buildInstallSteps(opts: {
       airgapped,
       installMode,
       cribl: opts.cribl,
+      splunk: opts.splunk,
       ...(app === 'receiver' ? { engineOptions: opts.engineOptions, engineEnv: opts.engineEnv, policyGit: opts.policyGit } : {}),
     }),
     language: 'yaml' as const,

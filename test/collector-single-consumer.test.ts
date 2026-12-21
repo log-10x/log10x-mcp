@@ -18,7 +18,7 @@ test('every generated exporter to the engine sends with one consumer', () => {
     lines.forEach((line, i) => {
       const name = line.trim();
       if (name !== 'otlp/tenx:' && name !== 'otlp/engine:') return;
-      if (!/endpoint: (127\.0\.0\.1:4317|\$\{engine\})/.test(lines[i + 1] ?? '')) return;
+      if (!/endpoint: (127\.0\.0\.1:(4317|\$\{OTEL_SIDECAR_ENGINE_PORT\})|\$\{engine\})/.test(lines[i + 1] ?? '')) return;
       const indent = line.length - line.trimStart().length;
       const block: string[] = [];
       for (let j = i + 1; j < lines.length; j++) {
@@ -93,7 +93,7 @@ function bytes(size: string): number {
 // deadline, and a queue that blocks on overflow with one consumer.
 test('the sidecar overlay and the ClickStack recipe carry the custody run\'s exporter settings', async () => {
   const values = await sidecarValues();
-  const sidecar = values.slice(values.indexOf('    otlp/tenx:\n      endpoint: 127.0.0.1:4317'));
+  const sidecar = values.slice(values.indexOf('    otlp/tenx:\n      endpoint: 127.0.0.1:4319'));
   assert.ok(sidecar.length > 0, 'the overlay has no otlp/tenx exporter');
   assert.match(
     sidecar,

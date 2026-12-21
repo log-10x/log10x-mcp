@@ -797,7 +797,7 @@ test('receiver/fluentbit to Splunk without compact keeps one output and no app o
 });
 
 test('optimize=true with destination=splunk is blocked on forwarders without the Splunk compact outputs', async () => {
-  for (const forwarder of ['logstash', 'otel-collector'] as ForwarderKind[]) {
+  for (const forwarder of ['logstash', 'vector'] as ForwarderKind[]) {
     const plan = await buildReporterPlan({
       snapshot: baseSnapshot(),
       app: 'receiver',

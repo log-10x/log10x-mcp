@@ -50,6 +50,15 @@ import type {
 } from '../discovery/types.js';
 import { EDGE_MANIFEST_IMAGE } from '../runtime-image.js';
 import { criblPlanSteps, fieldProfileModule, type CriblPlanOptions, type CriblProduct } from './cribl.js';
+import {
+  COLLECTOR_SPLUNK_FORWARDER_OPTIONS,
+  collectorSplunkExporter,
+  collectorSplunkPlanSteps,
+  collectorSplunkProcessor,
+  collectorSplunkTokenEnv,
+  collectorSplunkTrailingModules,
+  type CollectorSplunkOptions,
+} from './collector-splunk.js';
 
 export type OutputDestination = 'mock' | 'elasticsearch' | 'splunk' | 'datadog' | 'cloudwatch';
 
@@ -214,6 +223,8 @@ export interface ForwarderSpec {
     policyGit?: PolicyGitDelivery;
     /** Cribl Stream and Cribl Edge only: the Splunk values the plan carries. */
     cribl?: CriblPlanOptions;
+    /** OTel Collector compacting for Splunk: the HEC URL, compact index and field profile. */
+    splunk?: CollectorSplunkOptions;
   }) => string;
   /**
    * Optional: extra files to emit alongside the values.yaml. Used by
@@ -267,6 +278,13 @@ export interface ForwarderSpec {
    * the cluster (the Cribl objects on the Leader, the Splunk indexes).
    */
   postInstallSteps?: (opts: { cribl?: CriblPlanOptions }) => import('./types.js').PlanStep[];
+  /** Optional: steps before the values are written, such as Splunk and the HEC token Secret. */
+  preInstallSteps?: (opts: {
+    namespace: string;
+    destination: OutputDestination;
+    optimize?: boolean;
+    splunk?: CollectorSplunkOptions;
+  }) => import('./types.js').PlanStep[];
   /** Verify probes — commands that, collectively, prove data is flowing. */
   verifyProbes: (opts: {
     releaseName: string;
@@ -873,6 +891,9 @@ ${envLines.join('\n')}${mountBlock}
 }
 
 // ── The spec map ──
+
+/** The Collector sidecar's engine port, clear of the chart's otlp receiver on 4317. */
+const OTEL_SIDECAR_ENGINE_PORT = '4319';
 
 const CRIBL_CHARTS: Record<CriblProduct, {
   label: string;
@@ -1998,7 +2019,7 @@ ${indent(destSink, 4)}
   'otel-collector': {
     label: 'OTel Collector',
     integrationMode:
-      'Sidecar (`log10x/edge-10x`) injected into the user\'s existing OTel Collector pod via the upstream `open-telemetry/opentelemetry-collector` chart\'s `extraContainers` + `extraVolumes` hooks. The chart\'s `config:` is deep-merged: we add an `otlp/tenx` exporter (handoff to sidecar at 127.0.0.1:4317), an `otlp/tenx` receiver (return path on 0.0.0.0:24225), the `filelog` operators (the container parser, then `recombine` to join multi-line events), rewire the `logs` pipeline through `otlp/tenx`, and add a `logs/from-tenx` pipeline that ships the returning events to the user\'s real destinations. Both directions are OTLP/gRPC over loopback.',
+      'Sidecar (`log10x/edge-10x`) injected into the user\'s existing OTel Collector pod via the upstream `open-telemetry/opentelemetry-collector` chart\'s `extraContainers` + `extraVolumes` hooks. The chart\'s `config:` is deep-merged: we add an `otlp/tenx` exporter (handoff to sidecar at 127.0.0.1:4319, since the chart\'s own `otlp` receiver holds 4317 on the pod IP), an `otlp/tenx` receiver (return path on 0.0.0.0:24225), the `filelog` operators (the container parser, then `recombine` to join multi-line events), rewire the `logs` pipeline through `otlp/tenx`, and add a `logs/from-tenx` pipeline that ships the returning events to the user\'s real destinations. Both directions are OTLP/gRPC over loopback. Compacting for Splunk, a `transform/splunk` processor on that pipeline and the `splunk_hec` exporter send template records to `tenx_dml` and compact events to the compact index, where the Log10x App expands them.',
     helmRepo: 'https://open-telemetry.github.io/opentelemetry-helm-charts',
     helmRepoAlias: 'open-telemetry',
     chartRef: 'open-telemetry/opentelemetry-collector',
@@ -2008,7 +2029,8 @@ ${indent(destSink, 4)}
     hasTenxSidecar: true,
     selectorStyle: 'k8s-recommended',
     selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit }) => {
+    renderValues: ({ destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, splunk }) => {
+      const splunkCompact = destination === 'splunk' && optimize === true;
       const sidecar = renderLog10xSidecar({
         engineOptions,
         engineEnv,
@@ -2018,6 +2040,12 @@ ${indent(destSink, 4)}
         backendCredentials,
         forwarderKind: 'otel-collector',
         optimize,
+        splunkAppOptions: splunkCompact,
+        forwarderOptions: [
+          ['otelCollectorInputPort', OTEL_SIDECAR_ENGINE_PORT],
+          ...(splunkCompact ? COLLECTOR_SPLUNK_FORWARDER_OPTIONS : []),
+        ],
+        ...(splunkCompact ? { trailingModules: collectorSplunkTrailingModules(splunk) } : {}),
         airgapped,
         licenseSecretName: licenseSecretName ?? 'log10x-license',
         licenseSecretKey: licenseSecretKey ?? 'license-jwt',
@@ -2027,14 +2055,44 @@ ${indent(destSink, 4)}
       // from-tenx pipeline references. `mock` uses the chart's built-in
       // `debug` exporter (no extra config needed); real destinations get
       // a typed exporter block.
-      const { exporterName, exporterBlock } = renderOtelDestinationExporter(destination, outputHost);
+      const { exporterName, exporterBlock } = splunkCompact
+        ? { exporterName: 'splunk_hec', exporterBlock: collectorSplunkExporter(splunk) }
+        : renderOtelDestinationExporter(destination, outputHost);
+      const tokenEnv = splunkCompact
+        ? `
+
+# The HEC token, from the Secret the plan creates. Helm replaces lists whole,
+# so add any extraEnvs your values already set.
+${collectorSplunkTokenEnv()}`
+        : '';
+      const processors = splunkCompact
+        ? `
+  # Prepares the returning events for the Log10x App: template records to the
+  # tenx_dml index as tenx_dml_raw_json, and tenx_time=sender on compact events.
+  processors:
+${indent(collectorSplunkProcessor(), 4)}
+`
+        : '';
+      const fromTenx = splunkCompact
+        ? `      # New egress pipeline. No enrichment here: transform/splunk only sets
+      # what the Log10x App reads.
+      logs/from-tenx:
+        receivers: [otlp/tenx]
+        processors: [transform/splunk]
+        exporters: [${exporterName}]`
+        : `      # New egress pipeline. Processor-free so enrichment runs exactly once.
+      logs/from-tenx:
+        receivers: [otlp/tenx]
+        exporters: [${exporterName}]`;
       return `# Receiver overlay for OTel Collector (upstream open-telemetry/opentelemetry-collector chart).
 # Layer on top of your existing values:
 #   helm upgrade --install <release> open-telemetry/opentelemetry-collector \\
 #     -f your-existing-otel-values.yaml \\
-#     -f my-receiver.yaml --namespace <namespace>
+#     -f my-receiver.yaml --namespace <namespace>${splunkCompact ? `
+# The Collector image must carry the transform processor and the splunk_hec
+# exporter, as otelcol-contrib does.` : ''}
 
-${sidecar}
+${sidecar}${tokenEnv}
 
 # config: is deep-merged with chart defaults and your existing values.
 # We add: an otlp/tenx exporter (handoff to the sidecar), an otlp/tenx
@@ -2069,8 +2127,10 @@ config:
           max_log_size: 512KiB
 
   exporters:
+    # Log10x listens on ${OTEL_SIDECAR_ENGINE_PORT}: the chart's own otlp receiver holds 4317 on
+    # the pod IP, which the two containers share.
     otlp/tenx:
-      endpoint: 127.0.0.1:4317
+      endpoint: 127.0.0.1:${OTEL_SIDECAR_ENGINE_PORT}
       tls:
         insecure: true
       # Log10x answers an export once its lines are written back and
@@ -2097,7 +2157,7 @@ config:
           sizer: bytes
           min_size: 1048576
           max_size: 2097152
-${exporterBlock ? `${indent(exporterBlock, 4)}\n` : ''}
+${exporterBlock ? `${indent(exporterBlock, 4)}\n` : ''}${processors}
   service:
     pipelines:
       # Replace your existing logs pipeline (Helm merges these lists
@@ -2109,12 +2169,11 @@ ${exporterBlock ? `${indent(exporterBlock, 4)}\n` : ''}
           - batch
         exporters: [otlp/tenx]
 
-      # New egress pipeline. Processor-free so enrichment runs exactly once.
-      logs/from-tenx:
-        receivers: [otlp/tenx]
-        exporters: [${exporterName}]
+${fromTenx}
 `;
     },
+    preInstallSteps: ({ namespace, destination, optimize, splunk }) =>
+      destination === 'splunk' && optimize === true ? collectorSplunkPlanSteps(namespace, splunk) : [],
     verifyProbes: ({ releaseName, namespace, destination, optimize }) => {
       const sel = k8sRecommendedSelector(releaseName);
       const probes: Array<{
@@ -2156,7 +2215,16 @@ ${exporterBlock ? `${indent(exporterBlock, 4)}\n` : ''}
           timeoutSec: 120,
         });
       }
-      if (optimize) {
+      if (optimize && destination === 'splunk') {
+        probes.push({
+          name: 'splunk-hec-errors',
+          question: 'Does the splunk_hec exporter send without errors? (no output expected)',
+          commands: [
+            `kubectl -n ${namespace} logs -l ${sel} -c opentelemetry-collector --tail=500 | grep -E 'splunk_hec' | grep -iE 'error|drop' | head -10`,
+          ],
+          timeoutSec: 120,
+        });
+      } else if (optimize) {
         probes.push({
           name: 'tenx-encoded-events',
           question: 'Are events emitted in compact encoded form?',
