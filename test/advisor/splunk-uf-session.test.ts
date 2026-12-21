@@ -10,6 +10,7 @@ import assert from 'node:assert/strict';
 
 import { putSnapshot, getWizardSession } from '../../src/lib/discovery/snapshot-store.js';
 import { SNAPSHOT_SCHEMA_VERSION, type DiscoverySnapshot } from '../../src/lib/discovery/types.js';
+import { splunkUfRecipe } from '../../src/lib/advisor/splunk-uf.js';
 
 async function advise(args: Record<string, unknown>): Promise<Record<string, any>> {
   const { executeAdviseInstall } = await import('../../src/tools/advise-install.js');
@@ -352,6 +353,11 @@ test('per-host plan: the blacklist takes the log, its rotated copies and the pla
     '/srv/shop/logs/shop.log.2.gz',
     '/srv/shop/logs/shop.log-20261221',
     '/srv/shop/logs/shop.log-20261221.gz',
+    '/srv/shop/logs/shop.log-2026-12-21',
+    '/srv/shop/logs/shop.log-2026-12-21.gz',
+    '/srv/shop/logs/shop.log.1.bz2',
+    '/srv/shop/logs/shop.log-2026-12-21.xz',
+    '/srv/shop/logs/shop.2.log.bz2',
     '/srv/shop/logs/shop.1.log',
     '/srv/shop/logs/shop.3.log.gz',
     '/srv/shop/logs/shop.log.db',
@@ -370,10 +376,15 @@ test('per-host plan: the blacklist takes the log, its rotated copies and the pla
     '/srv/shop/logs/flb-storage-notes.txt',
     '/srv/shop/logs/other.log',
     '/srv/shop/logs/shop.x.log',
+    '/srv/shop/logs/shop.log-2026-12-21.txt',
+    '/srv/shop/logs/shop.log.zip',
+    '/srv/shop/logs/shop.log.bz2.tmp',
+    '/srv/shop/logs/shop.log-old',
+    '/srv/shop/logs/shop.log--1',
   ]) {
     assert.doesNotMatch(f, re, f);
   }
-  assert.match(md, /`shop\.log\.1`, `shop\.log-20261221` and `shop\.1\.log`/);
+  assert.match(md, /`shop\.log\.1`, `shop\.log-20261221`, `shop\.log-2026-12-21` and `shop\.1\.log`, with or without `\.gz`, `\.bz2` or `\.xz`/);
 });
 
 test('per-host plan: the one network probe needs all three containers in one network, run with sudo', async () => {
@@ -404,9 +415,28 @@ test('per-host plan: the indexes step shows the cluster stanzas with repFactor a
   assert.match(md, /repFactor = auto/);
 });
 
+test('both plans: the index step restarts a standalone instance and pushes the bundle on a cluster manager', () => {
+  for (const placement of ['per-host', 'heavy-forwarder'] as const) {
+    const step = splunkUfRecipe({ placement, compactIndex: 'shop_compact', sourcetype: 'shop:app' }).install[0];
+    assert.deepEqual(
+      step.commandGroups?.slice(0, 2).map((g) => [g.label, g.commands]),
+      [
+        ['Standalone instance', ['/opt/splunk/bin/splunk restart']],
+        ['Indexer cluster, on the cluster manager', ['/opt/splunk/bin/splunk apply cluster-bundle --answer-yes']],
+      ],
+      placement,
+    );
+    assert.match(step.rationale, /push the configuration bundle/, placement);
+  }
+});
+
 test('per-host plan: the teardown says what to check and who can remove re-read lines', async () => {
   const md = String((await perHostPlan()).markdown);
-  assert.match(md, /`delete` capability/);
+  assert.match(md, /`delete_by_keyword` capability/);
+  assert.match(md, /`can_delete` role/);
+  assert.match(md, /remove such lines from search/);
+  assert.match(md, /no disk space/);
+  assert.doesNotMatch(md, /raw index/);
   assert.match(md, /timestamp Splunk cannot parse/);
 });
 
@@ -421,6 +451,6 @@ test('per-host plan: the summary and the markdown read as one document', async (
   const plan = await perHostPlan();
   assert.doesNotMatch(String(plan.human_summary), /all plan|\b1 teardown steps/);
   const md = String(plan.markdown);
-  assert.equal(md.split('\n').filter((l) => l.startsWith('# ')).length, 1);
+  assert.equal(md.replace(/^\s*```[\s\S]*?^\s*```/gm, '').split('\n').filter((l) => l.startsWith('# ')).length, 1);
   assert.doesNotMatch(md, /Plan built from snapshot/);
 });

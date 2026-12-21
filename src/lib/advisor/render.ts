@@ -164,6 +164,10 @@ function renderSteps(lines: string[], steps: AdvisePlan['install']): void {
     // the heading; surface a chmod hint for executable files.
     const stepFiles: NonNullable<typeof s.files> = s.files ?? (s.file ? [s.file] : []);
     for (const f of stepFiles) {
+      if (f.label) {
+        lines.push(`${f.label}:`);
+        lines.push('');
+      }
       lines.push(`Write \`${f.path}\`${f.executable ? ' (then `chmod +x` it):' : ':'}`);
       lines.push('');
       lines.push('```' + f.language);
@@ -174,6 +178,14 @@ function renderSteps(lines: string[], steps: AdvisePlan['install']): void {
     if (s.commands.length > 0) {
       lines.push('```bash');
       for (const c of s.commands) lines.push(c);
+      lines.push('```');
+      lines.push('');
+    }
+    for (const g of s.commandGroups ?? []) {
+      lines.push(`${g.label}:`);
+      lines.push('');
+      lines.push('```bash');
+      for (const c of g.commands) lines.push(c);
       lines.push('```');
       lines.push('');
     }
