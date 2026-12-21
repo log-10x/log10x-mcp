@@ -40,7 +40,7 @@ export type CriblProduct = 'stream' | 'edge';
 
 const GROUP_NAME: Record<CriblProduct, string> = { stream: 'Worker Group', edge: 'Fleet' };
 
-const SPLUNK_APP_SETUP_URL = 'https://doc.log10x.com/apps/receiver/compact/splunk/';
+export const SPLUNK_APP_SETUP_URL = 'https://doc.log10x.com/apps/receiver/compact/splunk/';
 
 const PLACEHOLDER_INDEX = '<compact index>';
 const PLACEHOLDER_DESTINATION = '<Splunk HEC Destination>';

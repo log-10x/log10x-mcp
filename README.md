@@ -102,7 +102,7 @@ The table drops the `log10x_` prefix from each tool name. A pattern in a tool na
 
 | Estate | Plan |
 |---|---|
-| Kubernetes with Fluent Bit, Fluentd, Filebeat, Logstash, OpenTelemetry Collector or Vector | Helm values that add the engine as a sidecar of the existing forwarder, or as its own DaemonSet for reporting only. |
+| Kubernetes with Fluent Bit, Fluentd, Filebeat, Logstash, OpenTelemetry Collector or Vector | Helm values that add the engine as a sidecar of the existing forwarder, or as its own DaemonSet for reporting only. For the OpenTelemetry Collector and Splunk, the values also carry the return pipeline that sends compact events and template records to Splunk for the Log10x App. |
 | Cribl Stream, Cribl Edge | The engine as a sidecar on Worker Group pods or the Edge DaemonSet, with the Cribl Source, Destination, Pipelines and Routes that pass events through it to an existing Splunk HEC Destination. |
 | AWS Lambda | The engine as a Lambda extension beside the function's OpenTelemetry collector, with a CDK construct. |
 | Azure Functions | Event Hub streaming to a central engine. |

@@ -469,9 +469,10 @@ export interface WizardSession {
    * Where the forwarder ships the log events (not the metrics). `datadog`
    * adds the fleet-default step after the POC to a Receiver plan;
    * `clickhouse` and `elasticsearch` install the Receiver the rows run and
-   * the hot-tier run hold.
+   * the hot-tier run hold. `splunk` compacts an OTel Collector Receiver's
+   * events for the Log10x App.
    */
-  logDestination?: 'datadog' | 'clickhouse' | 'elasticsearch';
+  logDestination?: 'datadog' | 'clickhouse' | 'elasticsearch' | 'splunk';
   /** The fleet default's route and error share, when the caller set them. */
   fleetDefault?: { action?: 'tier_down' | 'offload'; errorFloor?: number; capBytesPerWindowPerNode?: number; capEventsPerWindowPerNode?: number };
   /** Pod label key naming the owning team, written as `k8sTeamLabel` on an engine that reads it. */
@@ -496,6 +497,8 @@ export interface WizardSession {
     fieldProfile?: string;
     cleanupMinutes?: number;
   };
+  /** OTel Collector compacting for Splunk: the HEC URL, compact index and field profile. */
+  splunk?: { hecUrl?: string; compactIndex?: string; fieldProfile?: string };
   /** Last-updated timestamp for diagnostics. */
   updatedAt: string;
 }
