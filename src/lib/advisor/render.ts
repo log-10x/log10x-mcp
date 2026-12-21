@@ -29,8 +29,12 @@ export function renderPlan(plan: AdvisePlan, action: 'install' | 'verify' | 'tea
   lines.push('## Target');
   lines.push(`- **app**: ${plan.app}`);
   if (plan.forwarder) lines.push(`- **forwarder**: ${plan.forwarder}`);
-  lines.push(`- **release**: \`${plan.releaseName}\``);
-  lines.push(`- **namespace**: \`${plan.namespace}\``);
+  if (plan.hosts) {
+    lines.push(`- **hosts**: ${plan.hosts}`);
+  } else {
+    lines.push(`- **release**: \`${plan.releaseName}\``);
+    lines.push(`- **namespace**: \`${plan.namespace}\``);
+  }
   if (plan.context) lines.push(`- **context**: \`${plan.context}\``);
   lines.push(`- **snapshot**: \`${plan.snapshotId}\``);
   lines.push('');
@@ -134,6 +138,7 @@ export function renderPlan(plan: AdvisePlan, action: 'install' | 'verify' | 'tea
   // ── Footer ──
   lines.push('---');
   lines.push(`_Plan built from snapshot \`${plan.snapshotId}\`._`);
+  if (plan.hosts) return lines.join('\n');
 
   // Discoverability: after the user (or agent) runs the install plan,
   // the natural chain is verify-install (doctor catches setup issues

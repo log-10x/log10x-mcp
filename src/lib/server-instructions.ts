@@ -135,6 +135,9 @@ Cost investigation:
   "price our log spikes" / "spike audit"                         → log10x_datadog_spike_audit
   (reads Datadog's estimated usage metrics with the org's own keys, hourly over
    \`lookback\` (default 90d); writes nothing.)
+- Splunk Universal Forwarder hosts: "set up 10x for Splunk on my
+  forwarder" / "heavy forwarder"                                 → log10x_advise_install with \`forwarder: "splunk-uf"\`
+  (no snapshot_id; the wizard asks the placement)
 - After a Datadog POC: "set the default for the other services" → log10x_advise_install
   with \`log_destination: "datadog"\` (the fleet-default step on a Receiver plan)
 - Elasticsearch: "hold the hot tier under N GB"                  → log10x_advise_retriever

@@ -51,6 +51,8 @@ import { z } from 'zod';
 import {
   getSnapshot,
   getWizardSession,
+  newSnapshotId,
+  putSnapshot,
   updateWizardSession,
 } from '../lib/discovery/snapshot-store.js';
 import { buildReporterPlan } from '../lib/advisor/reporter.js';
@@ -68,12 +70,23 @@ import type {
   DetectedMetricsBackend,
   BackendCredentialConfig,
 } from '../lib/discovery/types.js';
+import { SNAPSHOT_SCHEMA_VERSION } from '../lib/discovery/types.js';
 import {
   type OutputDestination,
   BACKEND_ENV_SPECS,
   defaultSecretNameFor,
 } from '../lib/advisor/reporter-forwarders.js';
-import { SPLUNK_FIELD_PROFILES, type CriblPlanOptions } from '../lib/advisor/cribl.js';
+import { SPLUNK_FIELD_PROFILES, type CriblPlanOptions, type SplunkFieldProfile } from '../lib/advisor/cribl.js';
+import {
+  SPLUNK_UF_HOST_OS,
+  SPLUNK_UF_PLACEMENTS,
+  SPLUNK_UF_DOC_URL,
+  splunkUfPlacementUrl,
+  splunkUfPlanParts,
+  SPLUNK_UF_PLACEMENTS_WITH_PLAN,
+  type SplunkUfHostOs,
+  type SplunkUfPlacement,
+} from '../lib/advisor/splunk-uf.js';
 import { lambdaOtelExtensionRecipe, azureStreamsRecipe } from '../lib/offload-recipes.js';
 import { buildFleetDefaultStep } from '../lib/advisor/fleet-default-step.js';
 import { CEILING_MIN_ENGINE, engineReadsCeiling, receiverFleetValues } from '../lib/fleet-default-install.js';
@@ -143,10 +156,11 @@ export const adviseInstallSchema = {
       'Which Log10x app to install. **reporter** = a dedicated DaemonSet forwarder (zero-touch, runs alongside your existing forwarder); **receiver** = a sidecar plugged into your existing forwarder (filters/samples/compacts events in-flight). When omitted, the wizard asks the user.'
     ),
   forwarder: z
-    .enum(SUPPORTED_FORWARDERS)
+    .enum([...SUPPORTED_FORWARDERS, 'splunk-uf'])
     .optional()
     .describe(
-      'Receiver-only: which detected forwarder kind to sidecar into. Auto-uses the snapshot\'s detected forwarder when there\'s exactly one; the wizard asks when there are multiple.'
+      'Receiver-only: which detected forwarder kind to sidecar into. Auto-uses the snapshot\'s detected forwarder when there\'s exactly one; the wizard asks when there are multiple. ' +
+        '**splunk-uf** is for Linux hosts that run the Splunk Universal Forwarder, outside Kubernetes: it needs no `snapshot_id`, and the wizard asks the placement (see `splunk_uf`).'
     ),
   backends: z
     .array(z.enum(SUPPORTED_BACKENDS as unknown as [string, ...string[]]))
@@ -287,6 +301,47 @@ export const adviseInstallSchema = {
     })
     .optional()
     .describe('Receiver with `forwarder: "cribl-stream"` or `"cribl-edge"`: the Splunk values the plan fills into the Cribl objects and the engine arguments. Each one left out stays a placeholder in the plan.'),
+  splunk_uf: z
+    .object({
+      placement: z
+        .enum(SPLUNK_UF_PLACEMENTS)
+        .optional()
+        .describe(
+          'Where Fluent Bit and the Receiver run. **per-host**: on each host, reading the application\'s log file and writing a second folder the Universal Forwarder monitors. ' +
+            '**heavy-forwarder**: on the host of the heavy forwarder the Universal Forwarders send to, which writes the chosen sourcetype to files and reads the compact events back, so its index-time rules apply first.'
+        ),
+      host_os: z
+        .enum(SPLUNK_UF_HOST_OS)
+        .optional()
+        .describe('The OS of the hosts that run Fluent Bit and the Receiver: the application hosts for per-host, the heavy forwarder\'s host for heavy-forwarder. The wizard writes plans for Linux.'),
+      compact_index: z
+        .string()
+        .regex(/^[a-z0-9_][a-z0-9_-]*$/, 'a Splunk index name')
+        .optional()
+        .describe('per-host: the Splunk index for the compact events. heavy-forwarder: the index the Universal Forwarders give the chosen sourcetype, which keeps the compact events.'),
+      sourcetype: z
+        .string()
+        .regex(/^[A-Za-z0-9_][A-Za-z0-9_:.-]*$/, 'a Splunk sourcetype')
+        .optional()
+        .describe('per-host: the sourcetype the events have when sent raw, such as `aws:cloudtrail`. heavy-forwarder: the sourcetype routed to the Receiver, such as `XmlWinEventLog`.'),
+      log_path: z
+        .string()
+        .regex(/^\/[A-Za-z0-9_.\/-]*[A-Za-z0-9_.-]$/, 'an absolute file path')
+        .optional()
+        .describe('per-host: the application\'s log file, such as `/var/log/app/app.log`.'),
+      field_profile: z
+        .enum(SPLUNK_FIELD_PROFILES)
+        .optional()
+        .describe('The field profile of the source: the fields its Splunk add-on reads, kept as indexed fields.'),
+      cleanup_minutes: z
+        .number()
+        .int()
+        .min(10)
+        .optional()
+        .describe('heavy-forwarder: minutes a read file stays before the clean-up jobs delete it. Default 1440.'),
+    })
+    .optional()
+    .describe('With `forwarder: "splunk-uf"`: the placement, the host OS and the Splunk values the plan fills in. Each value left out stays a placeholder in the plan.'),
   k8s_team_label: z
     .string()
     .optional()
@@ -369,7 +424,13 @@ type WizardData =
   // A "plan" return is always a successful wizard run — even when the plan
   // itself has blockers, the wizard's job (turning answers into a typed
   // plan) succeeded. Agents read summary.blockers for plan-level issues.
-  | ({ mode: 'plan'; markdown: string } & AdvisePlanSummary);
+  | ({ mode: 'plan'; markdown: string } & AdvisePlanSummary)
+  | ({
+      mode: 'splunk_uf_plan';
+      placement: SplunkUfPlacement;
+      host_os?: SplunkUfHostOs;
+      markdown: string;
+    } & AdvisePlanSummary);
 
 type WizardMode = WizardData['mode'];
 
@@ -420,7 +481,22 @@ const QUESTION_META: Record<QuestionId, { headline: string; answer_field: string
     headline: 'Wizard Q6: paste the license JWT you already have.',
     answer_field: 'license_jwt_paste',
   },
+  'splunk-uf-placement': {
+    headline: 'Splunk Universal Forwarder, Q1: run the Receiver on each host (`per-host`) or beside the heavy forwarder (`heavy-forwarder`)?',
+    answer_field: 'splunk_uf.placement',
+  },
+  'splunk-uf-host-os': {
+    headline: 'Splunk Universal Forwarder, Q2: do the hosts that run Fluent Bit and the Receiver run Linux or Windows?',
+    answer_field: 'splunk_uf.host_os',
+  },
 };
+
+/** Tool args that set one answer field, nesting a dotted name such as `splunk_uf.placement`. */
+function answerArgs(snapshotId: string, field: string, value: unknown): Record<string, unknown> {
+  const dot = field.indexOf('.');
+  if (dot < 0) return { snapshot_id: snapshotId, [field]: value };
+  return { snapshot_id: snapshotId, [field.slice(0, dot)]: { [field.slice(dot + 1)]: value } };
+}
 
 /**
  * Canonical arg names the wizard accepts. Derived from the schema
@@ -559,6 +635,11 @@ function buildWizardHumanSummary(data: WizardData, headline: string): string {
       }
       return `Install wizard produced a ${data.app} ${data.action} plan${fwd} for release "${data.release_name}" in namespace "${data.namespace}". ${data.install_step_count} install step${data.install_step_count !== 1 ? 's' : ''} across ${data.install_file_count} file${data.install_file_count !== 1 ? 's' : ''}, ${data.verify_probe_count} verify probe${data.verify_probe_count !== 1 ? 's' : ''}. Preflight: ${data.preflight_summary.ok} ok, ${data.preflight_summary.warn} warn, ${data.preflight_summary.fail} fail.`;
     }
+    case 'splunk_uf_plan':
+      if (data.blockers.length > 0) {
+        return `Install wizard wrote no files for Splunk Universal Forwarder hosts (${[data.placement, data.host_os].filter(Boolean).join(', ')}): ${data.blockers[0]}`;
+      }
+      return `Install wizard produced a Receiver ${data.action} plan for ${data.hosts ?? 'Splunk Universal Forwarder hosts'} (${data.placement}). ${data.install_step_count} install steps across ${data.install_file_count} files, ${data.verify_probe_count} verify probes, ${data.teardown_step_count} teardown steps.`;
     case 'next_question':
       return `Install wizard needs an answer to question "${data.question_id}" before it can emit a plan. Re-invoke log10x_advise_install with the answer in tool args and the same snapshot_id. Answers already given are remembered.`;
     case 'missing_snapshot_id':
@@ -786,6 +867,164 @@ function azureServerlessPlanReturn(snapshot: DiscoverySnapshot): StructuredOutpu
   });
 }
 
+/** An empty snapshot that carries the wizard session of a host estate no probe reads. */
+function hostEstateSnapshot(): DiscoverySnapshot {
+  const now = new Date().toISOString();
+  return {
+    schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+    snapshotId: newSnapshotId(),
+    startedAt: now,
+    finishedAt: now,
+    kubectl: {
+      available: false,
+      error: 'not probed: Splunk Universal Forwarder hosts',
+      namespaces: [],
+      probedNamespaces: [],
+      forwarders: [],
+      helmReleases: [],
+      log10xApps: [],
+      storageClasses: [],
+      ingressClasses: [],
+      serviceAccountIrsa: [],
+      backendAgents: [],
+    },
+    aws: { available: false, error: 'not probed', s3Buckets: [], sqsQueues: [], cwLogGroups: [] },
+    recommendations: { suggestedNamespace: 'default', alreadyInstalled: {}, estateShape: 'unknown' },
+    probeLog: [],
+  };
+}
+
+/**
+ * The Splunk Universal Forwarder path: the placement, then the host OS for a
+ * placement in SPLUNK_UF_PLACEMENTS_WITH_PLAN, then the host-side plan of the
+ * docs recipe or the docs link for that placement.
+ */
+function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): StructuredOutput {
+  const prior = getWizardSession(snapshotId)?.splunkUf ?? {};
+  const a = args.splunk_uf ?? {};
+  const given = {
+    placement: a.placement,
+    hostOs: a.host_os,
+    compactIndex: a.compact_index,
+    sourcetype: a.sourcetype,
+    logPath: a.log_path,
+    fieldProfile: a.field_profile,
+    cleanupMinutes: a.cleanup_minutes,
+  };
+  const uf: NonNullable<WizardSession['splunkUf']> = { ...prior };
+  for (const [k, v] of Object.entries(given)) if (v !== undefined) (uf as Record<string, unknown>)[k] = v;
+  updateWizardSession(snapshotId, { app: 'receiver', splunkUf: uf });
+
+  if (!uf.placement) {
+    return wizardReturn({
+      mode: 'next_question',
+      ok: false,
+      snapshot_id: snapshotId,
+      question_id: 'splunk-uf-placement',
+      markdown: [
+        '# Install wizard: Splunk Universal Forwarder hosts',
+        '',
+        'Fluent Bit and the Receiver run in one of two places:',
+        '',
+        '- **per-host**: on each host, beside its Universal Forwarder. Fluent Bit reads the application\'s log file, ' +
+          'the Receiver compacts each event, and the forwarder monitors the folder they write.',
+        '- **heavy-forwarder**: on the host of the heavy forwarder the Universal Forwarders send to. ' +
+          'The heavy forwarder writes the chosen sourcetype to files and reads the compact events back, so its masks, filters and index routes apply first.',
+        '',
+        `Docs: ${SPLUNK_UF_DOC_URL}`,
+        '',
+        `Re-invoke \`log10x_advise_install\` with \`snapshot_id: "${snapshotId}"\` and \`splunk_uf: { placement: "per-host" }\` or \`splunk_uf: { placement: "heavy-forwarder" }\`.`,
+      ].join('\n'),
+      shape: {
+        type: 'single-choice',
+        answer_field: 'splunk_uf.placement',
+        choices: [
+          {
+            value: 'per-host',
+            label: 'On each host, beside the Universal Forwarder',
+            details: 'Each host runs Docker with Fluent Bit and the Receiver. The heavy forwarder\'s index-time rules do not apply to compact events.',
+          },
+          {
+            value: 'heavy-forwarder',
+            label: 'Beside the heavy forwarder',
+            details: 'The heavy forwarder\'s host runs Docker with Fluent Bit and the Receiver. The Universal Forwarders stay as they are.',
+          },
+        ],
+      },
+    });
+  }
+  if (!uf.hostOs && SPLUNK_UF_PLACEMENTS_WITH_PLAN.has(uf.placement)) {
+    const where = uf.placement === 'per-host' ? 'the application hosts' : 'the heavy forwarder\'s host';
+    return wizardReturn({
+      mode: 'next_question',
+      ok: false,
+      snapshot_id: snapshotId,
+      question_id: 'splunk-uf-host-os',
+      markdown: [
+        '# Install wizard: the host OS',
+        '',
+        `Fluent Bit and the Receiver run on ${where}. Which OS do they run?`,
+        '',
+        `Re-invoke \`log10x_advise_install\` with \`snapshot_id: "${snapshotId}"\` and \`splunk_uf: { host_os: "linux" }\` or \`splunk_uf: { host_os: "windows" }\`.`,
+      ].join('\n'),
+      shape: {
+        type: 'single-choice',
+        answer_field: 'splunk_uf.host_os',
+        choices: [
+          { value: 'linux', label: 'Linux', recommended: true, details: 'The wizard writes the files and commands for Linux hosts with Docker.' },
+          { value: 'windows', label: 'Windows', details: 'The wizard links the docs page for Windows hosts and writes no files.' },
+        ],
+      },
+    });
+  }
+
+  const placement = uf.placement;
+  const url = splunkUfPlacementUrl(placement);
+  const parts =
+    uf.hostOs === 'linux'
+      ? splunkUfPlanParts({
+          placement,
+          compactIndex: uf.compactIndex,
+          sourcetype: uf.sourcetype,
+          logPath: uf.logPath,
+          fieldProfile: uf.fieldProfile as SplunkFieldProfile | undefined,
+          cleanupMinutes: uf.cleanupMinutes,
+        })
+      : undefined;
+  const blockers: string[] = [];
+  if (uf.hostOs === 'windows') {
+    blockers.push(`The wizard writes the plan for Linux hosts. For Windows hosts, follow the docs page: ${url}`);
+  } else if (!parts) {
+    blockers.push(`The wizard links the docs page for the ${placement} placement and writes no files: ${url}`);
+  }
+  const plan: AdvisePlan = {
+    app: 'receiver',
+    snapshotId,
+    forwarder: 'splunk-uf',
+    releaseName: '',
+    namespace: '',
+    hosts: parts?.hosts ?? (placement === 'per-host' ? 'hosts that run the Splunk Universal Forwarder' : 'the host of a heavy forwarder'),
+    licenseKind: 'builtin',
+    preflight: [],
+    install: parts?.install ?? [],
+    verify: parts?.verify ?? [],
+    teardown: parts?.teardown ?? [],
+    notes: parts?.notes ?? [],
+    blockers,
+  };
+  const action: AdviseAction = args.action ?? 'all';
+  const title = placement === 'per-host' ? 'Receiver on each Universal Forwarder host' : 'Receiver beside a heavy forwarder';
+  const body = parts ? renderPlan(plan, action) : blockers.join('\n');
+  const markdown = [`# Install plan: ${title}`, '', body].join('\n');
+  return wizardReturn({
+    ...buildPlanSummary(plan, action),
+    mode: 'splunk_uf_plan',
+    placement,
+    host_os: uf.hostOs,
+    markdown,
+  });
+}
+
 function wizardEnvelopeMeta(data: WizardData): {
   headline: string;
   actions: Array<{ tool: string; args: Record<string, unknown>; reason: string; role: ActionRole }>;
@@ -845,7 +1084,7 @@ function wizardEnvelopeMeta(data: WizardData): {
           {
             tool: 'log10x_advise_install',
             args: meta
-              ? { snapshot_id: data.snapshot_id, [meta.answer_field]: '<user answer>' }
+              ? answerArgs(data.snapshot_id, meta.answer_field, '<user answer>')
               : { snapshot_id: data.snapshot_id },
             reason: meta
               ? `answer "${data.question_id}" by setting \`${meta.answer_field}\` and re-invoke; the session keeps every prior answer`
@@ -856,6 +1095,18 @@ function wizardEnvelopeMeta(data: WizardData): {
         warnings: [],
       };
     }
+    case 'splunk_uf_plan':
+      return {
+        headline:
+          data.blockers.length > 0
+            ? `Splunk Universal Forwarder hosts (${[data.placement, data.host_os].filter(Boolean).join(', ')}): no files written, the plan links the docs.`
+            : `Receiver ${data.action} plan for Splunk Universal Forwarder hosts (${data.placement}): ${data.install_step_count} install / ${data.verify_probe_count} verify / ${data.teardown_step_count} teardown.`,
+        actions: [],
+        warnings:
+          data.blockers.length > 0
+            ? [`plan has ${data.blockers.length} blocker${data.blockers.length !== 1 ? 's' : ''}: see data.blockers`]
+            : ['no licence in the plan: each Receiver runs the engine\'s built-in Free tier, up to 10 nodes, no expiry, airgapped'],
+      };
     case 'azure_serverless_plan':
       return {
         headline: `Azure serverless estate (${data.function_app_count} Function Apps): emitted the certified stream-topology plan, Event Hub in, one central engine, routeState routing out.`,
@@ -1071,6 +1322,14 @@ export async function executeAdviseInstall(
     });
   }
 
+  // Splunk Universal Forwarder hosts sit outside any cluster discover_env can
+  // read, so their path starts without a snapshot: the wizard mints an empty
+  // one to carry the session, and every later call passes its id.
+  const splunkUfAsked = args.forwarder === 'splunk-uf' || args.splunk_uf !== undefined;
+  if (splunkUfAsked && (typeof args.snapshot_id !== 'string' || args.snapshot_id.trim() === '')) {
+    return splunkUfWizard(args, putSnapshot(hostEstateSnapshot()));
+  }
+
   // `snapshot_id` is the one arg the wizard cannot infer, and the tool list
   // tells an agent to call this tool first. Left required in the schema, a
   // first call with `{}` died in the Zod parse and the agent saw a validation
@@ -1093,6 +1352,9 @@ export async function executeAdviseInstall(
       '',
       'The wizard asks for app, forwarder and backends one question at a time from there, so the ' +
         'first call carries the snapshot_id alone.',
+      '',
+      'For Linux hosts that run the Splunk Universal Forwarder, outside Kubernetes, call `log10x_advise_install` ' +
+        'with `{ "forwarder": "splunk-uf" }` and no snapshot_id.',
     ].join('\n');
     return wizardReturn({
       mode: 'missing_snapshot_id',
@@ -1117,6 +1379,10 @@ export async function executeAdviseInstall(
       snapshot_id: snapshotId,
       markdown: md,
     });
+  }
+
+  if (splunkUfAsked || (args.forwarder === undefined && getWizardSession(snapshotId)?.splunkUf)) {
+    return splunkUfWizard(args, snapshotId);
   }
 
   // Serverless estate: no cluster anywhere, Lambda functions present. The
@@ -1664,7 +1930,17 @@ async function elicitMissingAnswers(
 
 // ── Question routing ──
 
-type QuestionId = 'app' | 'forwarder' | 'no-forwarder' | 'backends' | 'airgapped-log10x-conflict' | 'backend-credentials' | 'airgapped' | 'license-paste';
+type QuestionId =
+  | 'app'
+  | 'forwarder'
+  | 'no-forwarder'
+  | 'backends'
+  | 'airgapped-log10x-conflict'
+  | 'backend-credentials'
+  | 'airgapped'
+  | 'license-paste'
+  | 'splunk-uf-placement'
+  | 'splunk-uf-host-os';
 
 /**
  * Structured rendering of the wizard's next question. The agent uses
@@ -1985,6 +2261,7 @@ function noForwarderForReceiver(): string {
     'Options:',
     '- Switch to the dedicated DaemonSet: re-invoke with `app: "reporter"`.',
     `- Install a forwarder first (${SUPPORTED_FORWARDERS.join(' / ')}), then re-run \`log10x_discover_env\` and \`log10x_advise_install\`.`,
+    '- For Linux hosts that run the Splunk Universal Forwarder, re-invoke with `forwarder: "splunk-uf"`.',
   ].join('\n');
 }
 

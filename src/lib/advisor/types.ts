@@ -124,7 +124,12 @@ export interface AdvisePlan {
   /** Snapshot the plan was built against. */
   snapshotId: string;
   /** Target forwarder (for reporter/receiver). Unused by retriever. */
-  forwarder?: ForwarderKind;
+  forwarder?: ForwarderKind | 'splunk-uf';
+  /**
+   * Hosts the plan runs on, for a plan outside Kubernetes (the Splunk
+   * Universal Forwarder path). When set, the release and namespace are unused.
+   */
+  hosts?: string;
   /** Target helm release name. */
   releaseName: string;
   /** Target namespace. */
