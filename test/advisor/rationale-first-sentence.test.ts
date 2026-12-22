@@ -170,8 +170,9 @@ test('no plan text names a step by its number', async () => {
   }
 });
 
-test('the per-host teardown keeps the comment the homepage shows as a change to make by hand', () => {
+test('the per-host removal step opens with the comment the homepage shows as a change to make by hand', () => {
   const parts = splunkUfPlanParts({ placement: 'per-host', logPath: '/var/log/app/app.log' })!;
-  const comments = parts.teardown.flatMap((s) => s.commands).filter((c) => c.startsWith("# In the forwarder's own monitor of ") && c.includes('undo the change'));
-  assert.equal(comments.length, 1);
+  const removal = parts.teardown.find((s) => s.title === 'Return the log file to the Universal Forwarder')!;
+  // The homepage's own pattern, tested on the first command.
+  assert.match(removal.commands[0], /^# In the forwarder's own monitor of .* undo the change/);
 });

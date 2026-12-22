@@ -228,6 +228,9 @@ export const RETRIEVER_CLUSTER_NAME = 'all-in-one';
  */
 export const AZURE_PROVISION_SCRIPT = `${RETRIEVER_CHART_NAME}/scripts/azure/provision-retriever.sh`;
 
+/** The step that runs the script, which a note of the plan names. */
+const AZURE_PROVISION_STEP_TITLE = 'Pull the chart and provision the Azure resources';
+
 /**
  * Where a query's results land, and the shape of the path. `<index-path>` is
  * the script's `--index-path` (default `tenx`); the literal `tenx` segment
@@ -575,7 +578,7 @@ export async function buildRetrieverPlan(args: RetrieverAdviseArgs): Promise<Adv
   }
   notes.push(
     isAzure
-      ? `Retriever infra on Azure (storage account, blob containers, Storage Queues, managed identity and its blob/queue data roles, the Event Grid BlobCreated subscription, and the federated credential) is provisioned by the chart's own script, NOT by this advisor. The script ships inside the chart tarball at \`${AZURE_PROVISION_SCRIPT}\`, reached with \`helm pull ${RETRIEVER_CHART_REF} --version ${RETRIEVER_CHART_VERSION} --untar\`. The provisioning step of the plan does both.`
+      ? `Retriever infra on Azure (storage account, blob containers, Storage Queues, managed identity and its blob/queue data roles, the Event Grid BlobCreated subscription, and the federated credential) is provisioned by the chart's own script, NOT by this advisor. The script ships inside the chart tarball at \`${AZURE_PROVISION_SCRIPT}\`, reached with \`helm pull ${RETRIEVER_CHART_REF} --version ${RETRIEVER_CHART_VERSION} --untar\`. The step "${AZURE_PROVISION_STEP_TITLE}" does both.`
       : 'Retriever infra (S3 buckets, SQS queues, IAM role + IRSA binding, CloudWatch log groups) is provisioned via the Terraform module, NOT by this advisor. The plan below assumes infra already exists.'
   );
   if (isAzure) {
@@ -1241,7 +1244,7 @@ function buildAzureInstallSteps(opts: {
   const resultsPrefix = `${indexPath}/tenx/app/qr/`;
 
   steps.push({
-    title: 'Pull the chart and provision the Azure resources',
+    title: AZURE_PROVISION_STEP_TITLE,
     rationale:
       `The script lives inside the chart tarball, at \`${AZURE_PROVISION_SCRIPT}\`, so the pull comes first. ` +
       `One run creates the storage account (flat namespace), the two blob containers ` +
