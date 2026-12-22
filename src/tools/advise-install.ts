@@ -78,7 +78,7 @@ import {
   defaultSecretNameFor,
 } from '../lib/advisor/reporter-forwarders.js';
 import { SPLUNK_APP_SETUP_URL, SPLUNK_FIELD_PROFILES, type CriblPlanOptions, type SplunkFieldProfile } from '../lib/advisor/cribl.js';
-import type { CollectorSplunkOptions } from '../lib/advisor/collector-splunk.js';
+import { COLLECTOR_SPLUNK_REFUSED_PROFILES, type CollectorSplunkOptions } from '../lib/advisor/collector-splunk.js';
 import {
   SPLUNK_UF_HOST_OS,
   SPLUNK_UF_PLACEMENTS,
@@ -244,16 +244,23 @@ export const adviseInstallSchema = {
         .describe('The HTTP Event Collector endpoint, such as `https://splunk.example.com:8088/services/collector`.'),
       compact_index: z
         .string()
-        .regex(/^[a-z0-9_][a-z0-9_-]*$/, 'a Splunk index name')
+        .regex(/^[a-z0-9][a-z0-9_-]*$/, 'a Splunk index name')
+        .refine((name) => !name.includes('kvstore'), 'Splunk refuses index names that contain kvstore')
+        .refine((name) => name !== 'tenx_dml', 'tenx_dml holds the template records')
         .optional()
-        .describe('The Splunk index for the compact events.'),
+        .describe('The Splunk index for the compact events, other than `tenx_dml`.'),
+      sourcetype: z
+        .string()
+        .min(1)
+        .optional()
+        .describe('The sourcetype these events carry in Splunk today, which the Log10x App applies after expanding them. An event with a `com.splunk.sourcetype` attribute keeps that one.'),
       field_profile: z
         .enum(SPLUNK_FIELD_PROFILES)
         .optional()
-        .describe('The field profile for the sources: the fields their Splunk add-on reads, kept as indexed fields.'),
+        .describe('The field profile for the sources: the fields their Splunk add-on reads, kept as indexed fields. `kubernetes-json` reads metadata the Collector keeps out of the line, so it is refused here.'),
     })
     .optional()
-    .describe('Receiver with `forwarder: "otel-collector"` and `log_destination: "splunk"`: the values the plan fills into the Collector\'s Splunk HEC exporter and the engine arguments. Each one left out stays a placeholder in the plan.'),
+    .describe('Receiver with `forwarder: "otel-collector"` and `log_destination: "splunk"`: the values the plan fills into the Collector\'s Splunk HEC exporter, its processor and the engine arguments. Each one left out stays a placeholder in the plan.'),
   fleet_default: z
     .object({
       action: z
@@ -1674,6 +1681,7 @@ export async function executeAdviseInstall(
           ...(prior?.splunk ?? {}),
           ...(args.splunk.hec_url !== undefined ? { hecUrl: args.splunk.hec_url } : {}),
           ...(args.splunk.compact_index !== undefined ? { compactIndex: args.splunk.compact_index } : {}),
+          ...(args.splunk.sourcetype !== undefined ? { sourcetype: args.splunk.sourcetype } : {}),
           ...(args.splunk.field_profile !== undefined ? { fieldProfile: args.splunk.field_profile } : {}),
         }
       : undefined,
@@ -2935,6 +2943,26 @@ async function renderInstallPlan(
       plan.notes.push(
         'The fleet default routes lines above a limit to Flex or S3, which the Receiver does; the Reporter only reports. Re-run with `app: "receiver"` for that step.'
       );
+    }
+  }
+  // A refused profile or sourcetype leaves the session, so the next call plans without it.
+  const refusedProfile = Boolean(COLLECTOR_SPLUNK_REFUSED_PROFILES[session.splunk?.fieldProfile as SplunkFieldProfile]);
+  const refusedSourcetype = Boolean(session.splunk?.sourcetype && splunkSourcetypeProblem(session.splunk.sourcetype));
+  if (collectorSplunk && (refusedProfile || refusedSourcetype)) {
+    const kept = { ...session.splunk! };
+    if (refusedProfile) delete kept.fieldProfile;
+    if (refusedSourcetype) delete kept.sourcetype;
+    if (Object.keys(kept).length > 0) updateWizardSession(session.snapshotId, { splunk: kept });
+    else updateWizardSession(session.snapshotId, {}, ['splunk']);
+  }
+  if (session.splunk && !collectorSplunk) {
+    const msg = 'The `splunk` values apply with `log_destination: "splunk"` to an OpenTelemetry Collector Receiver, which this plan is not.';
+    if (app === 'receiver' && sessionForwarder === 'otel-collector' && session.logDestination === undefined) {
+      plan.blockers.push(`${msg} Re-run with \`log_destination: "splunk"\`, or leave \`splunk\` out.`);
+      plan.install = [];
+      plan.gitopsExplainer = undefined;
+    } else {
+      plan.notes.push(msg);
     }
   }
   if (splunkLogs && !criblSplunk && !collectorSplunk) {

@@ -328,7 +328,7 @@ test('Receiver: verify probes target the log10x container or in-container engine
       );
     } else {
       assert.ok(
-        probeCmds.includes('-c log10x'),
+        probeCmds.includes('-c log10x') || probeCmds.includes('[?(@.name=="log10x")]'),
         `${fw}: at least one verify probe should target the log10x sidecar container, got: ${probeCmds.slice(0, 400)}`
       );
     }

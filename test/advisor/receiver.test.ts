@@ -517,7 +517,7 @@ for (const fw of wizardSupportedReceivers) {
       licenseJwt: 'test',
       destination: 'mock',
     });
-    const seed = plan.install.find((s) => s.title === 'Seed the engine-policy ConfigMap');
+    const seed = plan.install.find((s) => s.title === 'Create the Log10x Receiver policy ConfigMap');
     assert.ok(seed, 'seed step present on receiver installs');
     const cmd = (seed!.commands ?? []).join('\n');
     // One no-op row per file — header-only and zero-byte files fail the
@@ -544,7 +544,7 @@ test('reporter (standalone) plan has no policy seed step and no pull env', async
     licenseJwt: 'test',
   });
   assert.ok(
-    !plan.install.find((s) => s.title === 'Seed the engine-policy ConfigMap'),
+    !plan.install.find((s) => s.title === 'Create the Log10x Receiver policy ConfigMap'),
     'reporter (report-mode, no regulator) needs no policy ConfigMap'
   );
 });
