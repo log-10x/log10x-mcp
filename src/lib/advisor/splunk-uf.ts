@@ -27,9 +27,6 @@ const APP_TIERS_URL = 'https://github.com/log-10x/splunk-app/blob/main/tenx-for-
 const ORIGINAL_SOURCETYPE_URL =
   'https://github.com/log-10x/splunk-app/blob/main/tenx-for-splunk/README.md#compact-events-under-the-original-sourcetype';
 
-/** The placements the wizard writes files for; any other placement returns its docs link. */
-export const SPLUNK_UF_PLACEMENTS_WITH_PLAN: ReadonlySet<SplunkUfPlacement> = new Set<SplunkUfPlacement>(['per-host']);
-
 export const FLUENT_BIT_IMAGE = 'fluent/fluent-bit:5.1.5';
 
 /** The five options the Log10x App needs on every Receiver, before the field profile. */
@@ -49,6 +46,8 @@ export interface SplunkUfPlanOptions {
   sourcetype?: string;
   /** Per-host: the application's log file (in folder A). */
   logPath?: string;
+  /** Per-host: test with the public sample log, downloaded to its own folder, in place of `logPath`. */
+  sampleLog?: boolean;
   /** Field profile of the source, loaded as the Receiver's last argument. */
   fieldProfile?: SplunkFieldProfile;
   /** Heavy forwarder: minutes a read file is kept before the clean-up jobs delete it. */
@@ -79,17 +78,62 @@ function indexesConf(indexes: string[], cluster: boolean): string {
     .join('\n');
 }
 
+/** Restarts Splunk on a host as the user that owns its files, from a root terminal or through sudo. */
+const restartAsOwner = (home: string): string => `sudo -H -u "$(stat -c %U ${home}/var)" ${home}/bin/splunk restart`;
+const RESTART_HF = restartAsOwner('/opt/splunk');
+const RESTART_UF = restartAsOwner('/opt/splunkforwarder');
+
+const STANDALONE = 'Standalone instance';
+const CLUSTER_MANAGER = 'Indexer cluster, on the cluster manager';
+
 /** The indexes as a standalone instance's file and as the cluster manager's, whose `repFactor = auto` makes the peers replicate them. */
 function indexFiles(indexes: string[]): PlanFile[] {
   return [
-    { path: '/opt/splunk/etc/apps/tenx_indexes/local/indexes.conf', language: 'ini', contents: indexesConf(indexes, false) },
-    { path: '/opt/splunk/etc/manager-apps/tenx_indexes/local/indexes.conf', language: 'ini', contents: indexesConf(indexes, true) },
+    { path: '/opt/splunk/etc/apps/tenx_indexes/local/indexes.conf', language: 'ini', contents: indexesConf(indexes, false), label: STANDALONE },
+    { path: '/opt/splunk/etc/manager-apps/tenx_indexes/local/indexes.conf', language: 'ini', contents: indexesConf(indexes, true), label: CLUSTER_MANAGER },
   ];
 }
 
+const INDEX_FILES_COMMANDS = [
+  { label: STANDALONE, commands: ['/opt/splunk/bin/splunk restart'] },
+  { label: CLUSTER_MANAGER, commands: ['/opt/splunk/bin/splunk apply cluster-bundle --answer-yes'] },
+];
+
+/** What the Receiver is, before any step or check names it. */
+function receiverIntro(where: string): string[] {
+  return [
+    `# The Log10x Receiver, a container this plan runs ${where}, turns each event into a compact event: a short template id and the event's own values.`,
+    '# A template is the text that all events of one kind share. The Receiver sends it as a template record, which this plan keeps in the index tenx_dml.',
+    `# Run the Splunk commands below as the user Splunk runs as, and the commands on the host of the ${where.replace(/^beside the /, '')} as root.`,
+    '# Where systemd runs Splunk, restart its unit, Splunkd or SplunkForwarder, in place of each splunk restart of the plan.',
+  ];
+}
+
+const SEARCH_HEAD = 'Search head, or the standalone instance';
+
+/** The Log10x App and its `tenx-events` macro on the search head. */
+function searchHeadGroup(index: string, before: string[], after: string[]): { label: string; commands: string[] } {
+  return {
+    label: SEARCH_HEAD,
+    commands: [
+      ...before,
+      '# Download the Log10x App package from Splunkbase and save it as /tmp/tenx-for-splunk.tgz, then run the command below, which asks for the Splunk admin login.',
+      "# After the restart, in Splunk Web, Settings > Advanced search > Search macros, set the Log10x App's tenx-events macro to:",
+      `#    index=${index} (sourcetype::tenx_encoded OR tenx_sourcetype::*)`,
+      "#    The app's tx macro, dashboards and Field Replay read only the compact events this macro selects. Where it already names another index, keep that one and add this one with OR.",
+      ...after,
+      `# The rest of the app's setup: ${SPLUNK_APP_SETUP_URL}`,
+      '/opt/splunk/bin/splunk install app /tmp/tenx-for-splunk.tgz -update 1 && /opt/splunk/bin/splunk restart',
+    ],
+  };
+}
+
+const EXPANSION_QUESTION = "Does the Log10x App's `tx` search macro, which rebuilds the original events from compact events, expand them?";
+
 const INDEX_FILES_WHERE =
   'Write the first file on a standalone instance and restart it. ' +
-  'On an indexer cluster, write the second file on the cluster manager instead (`master-apps` before Splunk 9.0), where `repFactor = auto` makes the peers replicate the indexes, and push the configuration bundle. ' +
+  'On an indexer cluster, write the second file on the cluster manager instead (`master-apps` before Splunk 9.0), where `repFactor = auto` makes the peers replicate the indexes, ' +
+  'and push the configuration bundle from the cluster manager; the manager restarts the peers when the bundle needs it. ' +
   'On Splunk Cloud, create the indexes in Splunk Web or with the Admin Config Service.';
 
 // ── Per-host file relay ──
@@ -98,6 +142,17 @@ const PH_DEFAULT_LOG = '/var/log/app/app.log';
 const PH_DEFAULT_INDEX = 'your_logs_index';
 const PH_DEFAULT_SOURCETYPE = 'your:original:sourcetype';
 const PH_FOLDER_B = '/var/log/tenx';
+
+/** The public sample log: Kubernetes container logs of the OpenTelemetry demo, one JSON record a line. */
+const SAMPLE_URL = 'https://github.com/log-10x/config/releases/download/otel-sample-v1/otel-sample-200mb.log';
+const SAMPLE_LINES = '197,430';
+const SAMPLE_DATES =
+  'Search the sample over All time: about two thirds of its lines carry dates of October 2025, and nearly all others have no timestamp and get the time they are indexed.';
+const SAMPLE_FOLDER = '/opt/tenx-lab';
+const SAMPLE_LOG = `${SAMPLE_FOLDER}/otel-sample.log`;
+const SAMPLE_SOURCETYPE = '_json';
+const SAMPLE_FIELD_PROFILE: SplunkFieldProfile = 'kubernetes-json';
+
 /** Output of a `splunk search` count whose last line is a number above 0, or exactly 0. */
 const COUNT_ABOVE_ZERO = '(^|\\n)\\s*[1-9][0-9]*\\s*$';
 const COUNT_ZERO = '(^|\\n)\\s*0\\s*$';
@@ -155,9 +210,10 @@ const escapeRegex = (s: string): string => s.replace(/[.^$|?*+()[\]{}\\]/g, '\\$
  */
 function blacklistRegex(log: string): string {
   const { dir, file } = splitPath(log);
-  const rotated = '(\\.[0-9]+|-[0-9]+)?(\\.gz)?$';
+  const compressed = '(\\.(gz|bz2|xz))?$';
+  const rotated = `(\\.[0-9]+|-[0-9]+(-[0-9]+)*)?${compressed}`;
   const dot = file.lastIndexOf('.');
-  const numbered = dot > 0 ? [`^${escapeRegex(`${dir}/${file.slice(0, dot)}`)}\\.[0-9]+${escapeRegex(file.slice(dot))}(\\.gz)?$`] : [];
+  const numbered = dot > 0 ? [`^${escapeRegex(`${dir}/${file.slice(0, dot)}`)}\\.[0-9]+${escapeRegex(file.slice(dot))}${compressed}`] : [];
   return [
     `^${escapeRegex(log)}${rotated}`,
     ...numbered,
@@ -170,9 +226,25 @@ function blacklistRegex(log: string): string {
 /** The rotated names of a log the blacklist covers, as examples. */
 function rotatedNames(file: string): string {
   const dot = file.lastIndexOf('.');
-  const names = [`\`${file}.1\``, `\`${file}-20261221\``];
+  const names = [`\`${file}.1\``, `\`${file}-20261221\``, `\`${file}-2026-12-21\``];
   if (dot > 0) names.push(`\`${file.slice(0, dot)}.1${file.slice(dot)}\``);
   return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
+}
+
+/**
+ * The values of a per-host plan, with the defaults for those not given. The sample log has its own
+ * second folder, outside `/var/log`, where a monitor of the forwarder may already read.
+ */
+function perHostValues(opts: Omit<SplunkUfPlanOptions, 'placement'>) {
+  const sample = opts.sampleLog === true;
+  return {
+    sample,
+    log: sample ? SAMPLE_LOG : opts.logPath ?? PH_DEFAULT_LOG,
+    index: opts.compactIndex ?? PH_DEFAULT_INDEX,
+    sourcetype: opts.sourcetype ?? (sample ? SAMPLE_SOURCETYPE : PH_DEFAULT_SOURCETYPE),
+    fieldProfile: opts.fieldProfile ?? (sample ? SAMPLE_FIELD_PROFILE : undefined),
+    folderB: sample ? `${SAMPLE_FOLDER}/compact` : PH_FOLDER_B,
+  };
 }
 
 export function perHostFiles(opts: Omit<SplunkUfPlanOptions, 'placement'> = {}): {
@@ -180,10 +252,8 @@ export function perHostFiles(opts: Omit<SplunkUfPlanOptions, 'placement'> = {}):
   back: PlanFile;
   inputs: PlanFile;
 } {
-  const log = opts.logPath ?? PH_DEFAULT_LOG;
+  const { log, index, sourcetype, folderB } = perHostValues(opts);
   const { dir, file } = splitPath(log);
-  const index = opts.compactIndex ?? PH_DEFAULT_INDEX;
-  const sourcetype = opts.sourcetype ?? PH_DEFAULT_SOURCETYPE;
   const front = `[SERVICE]
     HTTP_Server     On
     HTTP_Port       2020
@@ -219,7 +289,7 @@ export function perHostFiles(opts: Omit<SplunkUfPlanOptions, 'placement'> = {}):
 [OUTPUT]
     Name            file
     Match           tenx.app.logs
-    Path            ${PH_FOLDER_B}
+    Path            ${folderB}
     File            ${file}
     Format          template
     Template        {log}
@@ -227,16 +297,16 @@ export function perHostFiles(opts: Omit<SplunkUfPlanOptions, 'placement'> = {}):
 [OUTPUT]
     Name            file
     Match           tenx.tenx-template
-    Path            ${PH_FOLDER_B}
+    Path            ${folderB}
     File            templates.log
     Format          plain
 `;
-  const inputs = `[monitor://${PH_FOLDER_B}/${file}]
+  const inputs = `[monitor://${folderB}/${file}]
 index = ${index}
 sourcetype = tenx_encoded
 _meta = tenx_sourcetype::${sourcetype}
 
-[monitor://${PH_FOLDER_B}/templates.log]
+[monitor://${folderB}/templates.log]
 index = tenx_dml
 sourcetype = tenx_dml_raw_json
 `;
@@ -248,12 +318,22 @@ sourcetype = tenx_dml_raw_json
 }
 
 function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
-  const log = opts.logPath ?? PH_DEFAULT_LOG;
+  const { sample, log, index, fieldProfile, folderB } = perHostValues(opts);
   const { dir, file } = splitPath(log);
-  const index = opts.compactIndex ?? PH_DEFAULT_INDEX;
   const files = perHostFiles(opts);
-  const relayed = `${PH_FOLDER_B}/${file}`;
+  const relayed = `${folderB}/${file}`;
   const install: PlanStep[] = [
+    ...(sample
+      ? [
+          {
+            title: 'Download the sample log',
+            rationale:
+              'Run the test on one host. The sample holds the container logs of the OpenTelemetry demo as Kubernetes JSON records: 215 MB, ' + SAMPLE_LINES + ' lines. ' +
+              'Splunk receives it as compact events and template records, which add less than 215 MB to license use.',
+            commands: [`mkdir -p ${dir}`, `curl -fL -o ${log} ${SAMPLE_URL}`],
+          },
+        ]
+      : []),
     {
       title: 'Prepare Splunk',
       rationale:
@@ -261,49 +341,74 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         `${INDEX_FILES_WHERE} ` +
         `Install the Log10x App on the search heads and on the instances that parse the events, the indexers or the heavy forwarder the Universal Forwarder sends to, as its page shows: ${SPLUNK_APP_SETUP_URL}`,
       files: indexFiles(['tenx_dml', index]),
-      commands: ['/opt/splunk/bin/splunk restart'],
+      commands: receiverIntro('beside the Universal Forwarder'),
+      commandGroups: [
+        ...INDEX_FILES_COMMANDS,
+        searchHeadGroup(index, [], [
+          '# Install the app also where the events are parsed: on the indexers, or on the heavy forwarder the Universal Forwarder sends to.',
+        ]),
+      ],
     },
     {
       title: 'Write the Fluent Bit files on each host',
       rationale:
         `The first Fluent Bit reads \`${log}\` and hands each line to the Receiver. ` +
-        `The second writes the compact events to \`${relayed}\` and the template records to \`${PH_FOLDER_B}/templates.log\`. ` +
-        `With \`Read_from_Head true\` the first Fluent Bit reads the whole file once, from its start, including any lines the forwarder has already sent raw.`,
+        `The second writes the compact events to \`${relayed}\` and the template records to \`${folderB}/templates.log\`. ` +
+        `With \`Read_from_Head true\` the first Fluent Bit reads the whole file once, from its start${sample ? '' : ', including any lines the forwarder has already sent raw'}.`,
       files: [files.front, files.back],
-      commands: [`mkdir -p ${PH_FOLDER_B} /opt/tenx/fluent-bit /opt/tenx/fluent-bit-back`],
-    },
-    {
-      title: 'Stop the forwarder reading the log',
-      rationale:
-        `Before the containers start, stop the forwarder's own monitor of \`${log}\`, so the forwarder no longer sends it raw. ` +
-        'The btool command lists every monitor stanza with the file that sets it. ' +
-        'Set `disabled = 1` on a stanza for the log file itself. ' +
-        `A stanza for a folder above it, or a wildcard that matches it, keeps its other files: add \`${blacklistRegex(log)}\` to its \`blacklist\`. The pattern also takes the log's rotated copies named like ${rotatedNames(file)}, with or without \`.gz\`, the Fluent Bit tail database beside it and the Fluent Bit buffers in its folder. ` +
-        `Add the same pattern to a stanza for \`/var/log\` or another folder above \`${PH_FOLDER_B}\`, so the forwarder reads the second folder only through step 5. ` +
-        'Then restart the forwarder.',
       commands: [
-        "/opt/splunkforwarder/bin/splunk btool inputs list --debug | grep -F '[monitor://'",
-        '/opt/splunkforwarder/bin/splunk restart',
+        `# The second folder, ${folderB}, takes the compact events and the template records.`,
+        `mkdir -p ${folderB} /opt/tenx/fluent-bit /opt/tenx/fluent-bit-back`,
       ],
     },
+    ...(sample
+      ? []
+      : [
+          {
+            title: 'Stop the forwarder reading the log',
+            rationale:
+              `Before the containers start, stop the forwarder's own monitor of \`${log}\`, so the forwarder no longer sends it raw. ` +
+              'The btool command lists every monitor stanza with the file that sets it. ' +
+              'Set `disabled = 1` on a stanza for the log file itself. ' +
+              `A stanza for a folder above it, or a wildcard that matches it, keeps its other files: add \`${blacklistRegex(log)}\` to its \`blacklist\`. The pattern also takes the log's rotated copies named like ${rotatedNames(file)}, with or without \`.gz\`, \`.bz2\` or \`.xz\`, the Fluent Bit tail database beside it and the Fluent Bit buffers in its folder. ` +
+              `Add the same pattern to a stanza for \`/var/log\` or another folder above \`${folderB}\`, so the forwarder reads the second folder only through step 5. ` +
+              'Then restart the forwarder.',
+            commands: [
+              '# List every monitor with the file that sets it:',
+              "/opt/splunkforwarder/bin/splunk btool inputs list --debug | grep -F '[monitor://'",
+              `# In the monitor of ${log} itself, set disabled = 1.`,
+              `# In a monitor of a folder above it or above ${folderB}, or with a wildcard that matches either, add this pattern to blacklist:`,
+              `#    ${blacklistRegex(log)}`,
+              RESTART_UF,
+            ],
+          },
+        ]),
     {
       title: 'Start Fluent Bit and the Receiver on each host',
       rationale:
         'Start the Fluent Bit that writes the second folder first, then the Receiver and the Fluent Bit that reads the log, both in its network. ' +
         'Those two join the network `tenx-fluentbit-back` has when they start, so restart them whenever `tenx-fluentbit-back` restarts; the probe `one network` shows when they need it.',
       commands: [
-        `docker run -d --restart unless-stopped --name tenx-fluentbit-back \\\n  -v /opt/tenx/fluent-bit-back:/fluent-bit/etc:ro -v ${dir}:${dir} -v ${PH_FOLDER_B}:${PH_FOLDER_B} ${FLUENT_BIT_IMAGE}`,
-        `docker run -d --restart unless-stopped --name tenx-receiver --network container:tenx-fluentbit-back ${EDGE_MANIFEST_IMAGE} \\\n  ${receiverArgs(opts.fieldProfile)}`,
+        `docker run -d --restart unless-stopped --name tenx-fluentbit-back \\\n  -v /opt/tenx/fluent-bit-back:/fluent-bit/etc:ro -v ${dir}:${dir} -v ${folderB}:${folderB} ${FLUENT_BIT_IMAGE}`,
+        `docker run -d --restart unless-stopped --name tenx-receiver --network container:tenx-fluentbit-back ${EDGE_MANIFEST_IMAGE} \\\n  ${receiverArgs(fieldProfile)}`,
         `docker run -d --restart unless-stopped --name tenx-fluentbit --network container:tenx-fluentbit-back \\\n  -v /opt/tenx/fluent-bit:/fluent-bit/etc:ro -v ${dir}:${dir} ${FLUENT_BIT_IMAGE}`,
       ],
     },
     {
       title: 'Monitor the second folder with the Universal Forwarder',
       rationale:
-        'Add both files of the second folder and restart the forwarder. ' +
-        'The forwarder reads a file once its size reaches 256 bytes.',
+        'Add both files of the second folder and restart the forwarder.',
       files: [files.inputs],
-      commands: ['/opt/splunkforwarder/bin/splunk restart'],
+      commands: [
+        `# The second folder is ${folderB}.`,
+        ...(sample
+          ? [
+              "# With the forwarder's default rate limit, maxKBps = 256, the whole sample takes about 11 minutes to arrive.",
+              `# ${SAMPLE_DATES}`,
+            ]
+          : []),
+        RESTART_UF,
+      ],
     },
   ];
   const verify: VerifyProbe[] = [
@@ -327,64 +432,93 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     },
     {
       name: 'second folder',
-      question: 'Does the second folder receive compact events and template records? The last lines start with `~`.',
-      commands: [`tail -n 2 ${relayed}`, `wc -l ${relayed} ${PH_FOLDER_B}/templates.log`],
+      question: `Does \`${folderB}\` receive compact events and template records? The last two compact events start with \`~\`.`,
+      commands: [`tail -n 2 ${relayed}`, `wc -l ${relayed} ${folderB}/templates.log`],
       expectOutput: '^~',
       timeoutSec: 120,
     },
     {
       name: 'compact events',
-      question: 'Are the compact events indexed? Run on a search head; the count is above 0.',
+      question: sample
+        ? `Are the compact events indexed? Run on a search head; the full count is ${SAMPLE_LINES}, and a lower count above 0 means events are still arriving.`
+        : 'Are the compact events indexed? Run on a search head; the count is above 0.',
       commands: [`/opt/splunk/bin/splunk search '| tstats count where index=${index} sourcetype=tenx_encoded' -earliest_time 0`],
       expectOutput: COUNT_ABOVE_ZERO,
       timeoutSec: 600,
     },
     {
       name: 'expansion',
-      question: 'Does `tx` expand them? Run on a search head; the count of expanded events is above 0.',
+      question:
+        `${EXPANSION_QUESTION} Run on a search head; the count of expanded events is above 0.` +
+        (sample ? ' The app loads new templates every 5 minutes, so rerun this after 5 minutes before reading a low count as a failure.' : ''),
       commands: [
         `/opt/splunk/bin/splunk search 'index=${index} sourcetype=tenx_encoded \`tx\` | head 100 | where NOT match(_raw, "^~") | stats count' -earliest_time 0`,
       ],
       expectOutput: COUNT_ABOVE_ZERO,
       timeoutSec: 600,
     },
-    {
-      name: 'raw monitor off',
-      question: `Has the forwarder stopped sending \`${log}\` raw? Run on a search head once step 3 is ten minutes old; the count is 0.`,
-      commands: [`/opt/splunk/bin/splunk search '| tstats count where index=* source="${log}"' -earliest_time -5m`],
-      expectOutput: COUNT_ZERO,
-      timeoutSec: 900,
-    },
+    ...(sample
+      ? []
+      : [
+          {
+            name: 'raw monitor off',
+            question: `Has the forwarder stopped sending \`${log}\` raw? Run on a search head once step 3 is ten minutes old; the count is 0.`,
+            commands: [`/opt/splunk/bin/splunk search '| tstats count where index=* source="${log}"' -earliest_time -5m`],
+            expectOutput: COUNT_ZERO,
+            timeoutSec: 900,
+          },
+        ]),
   ];
   const teardown: PlanStep[] = [
     {
       title: 'Stop reading the log through Log10x',
-      rationale: `Stop the Fluent Bit that reads \`${log}\`, and wait until the files of \`${PH_FOLDER_B}\` stop growing.`,
+      rationale: `Stop the Fluent Bit that reads \`${log}\`, and wait until the files of \`${folderB}\` stop growing.`,
       commands: ['docker stop tenx-fluentbit'],
     },
-    {
-      title: 'Give the log back to the forwarder',
-      rationale:
-        `Remove the app \`tenx_relay\` from the Universal Forwarder, undo the change of step 3 to its monitor of \`${log}\`, then restart it. ` +
-        'Remove the containers and the files of the second folder. ' +
-        `The forwarder may resume \`${log}\` where it stopped in step 3 of the install and send raw the lines written since, which Splunk already holds compact. ` +
-        `To check, run \`| tstats count where index=* source="${log}"\` over the time the relay ran: a count above 0 means those lines are indexed twice, and the search misses lines whose timestamp Splunk cannot parse. ` +
-        'Someone with the `delete` capability can remove such lines from the raw index.',
-      commands: [
-        '/opt/splunkforwarder/bin/splunk remove app tenx_relay',
-        '/opt/splunkforwarder/bin/splunk restart',
-        'docker rm -f tenx-fluentbit tenx-receiver tenx-fluentbit-back',
-        `rm -rf ${PH_FOLDER_B} /opt/tenx/fluent-bit /opt/tenx/fluent-bit-back ${dir}/flb-storage ${dir}/flb-storage-back ${log}.db ${log}.db-shm ${log}.db-wal`,
-      ],
-    },
+    sample
+      ? {
+          title: 'Remove the relay and the sample log',
+          rationale:
+            `Remove the app \`tenx_relay\` from the Universal Forwarder and restart it, then remove the containers, their files and \`${dir}\` with the sample log. ` +
+            `The indexed events stay in \`${index}\` and \`tenx_dml\`.`,
+          commands: [
+            'rm -rf /opt/splunkforwarder/etc/apps/tenx_relay',
+            RESTART_UF,
+            'docker rm -f tenx-fluentbit tenx-receiver tenx-fluentbit-back',
+            `rm -rf ${dir} /opt/tenx/fluent-bit /opt/tenx/fluent-bit-back`,
+            'rmdir /opt/tenx',
+          ],
+        }
+      : {
+          title: 'Give the log back to the forwarder',
+          rationale:
+            `Remove the app \`tenx_relay\` from the Universal Forwarder, undo the change of step 3 to its monitor of \`${log}\`, then restart it. ` +
+            'Remove the containers and the files of the second folder. ' +
+            `The forwarder may resume \`${log}\` where it stopped in step 3 of the install and send raw the lines written since, which Splunk already holds compact. ` +
+            `To check, run \`| tstats count where index=* source="${log}"\` over the time the relay ran: a count above 0 means those lines are indexed twice, and the search misses lines whose timestamp Splunk cannot parse. ` +
+            'A user with the `delete_by_keyword` capability, which Splunk grants through the `can_delete` role and not to admin, can remove such lines from search with `| delete`. ' +
+              'They stay on disk: `| delete` frees no disk space and does not undo the license usage of their indexing.',
+          commands: [
+            `# In the forwarder's own monitor of ${log}, undo the change of step 3 of the install.`,
+            'rm -rf /opt/splunkforwarder/etc/apps/tenx_relay',
+            RESTART_UF,
+            'docker rm -f tenx-fluentbit tenx-receiver tenx-fluentbit-back',
+            `rm -rf ${folderB} /opt/tenx/fluent-bit /opt/tenx/fluent-bit-back ${dir}/flb-storage ${dir}/flb-storage-back ${log}.db ${log}.db-shm ${log}.db-wal`,
+            'rmdir /opt/tenx',
+          ],
+        },
   ];
   return {
     hosts: 'Linux hosts that run the Splunk Universal Forwarder, each with Docker',
     notes: [
       `Each host runs Fluent Bit and the Receiver beside its Universal Forwarder: ${SPLUNK_UF_DOC_URL}`,
-      'The plan reads one log file. Each further file takes its own `tail` input and `file` output, and a source of another field profile takes its own set of containers.',
-      `Rotate the files of \`${PH_FOLDER_B}\` with the host's log rotation, as for the application's log.`,
-      'On each host the heavy forwarder\'s index-time rules (index overrides, masks, `nullQueue` filters, index-time fields) do not apply to compact events. ' +
+      ...(sample
+        ? [SAMPLE_DATES]
+        : [
+            'The plan reads one log file. Each further file takes its own `tail` input and `file` output, and a source of another field profile takes its own set of containers.',
+            `Rotate the files of \`${folderB}\` with the host's log rotation, as for the application's log.`,
+          ]),
+      'On each host the heavy forwarder\'s index-time rules (index overrides, masks, `nullQueue` filters) do not apply to compact events. ' +
         `To keep them, place the Receiver beside the heavy forwarder: ${SPLUNK_UF_HF_DOC_URL}`,
     ],
     install,
@@ -397,12 +531,26 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
 
 const HF_DEFAULT_SOURCETYPE = 'XmlWinEventLog';
 const HF_DEFAULT_INDEX = '<index>';
+/** The login the clean-up job reads, as a curl config file. */
+const HF_AUTH = '/opt/tenx/splunk-auth';
+/** Splunk's status of each monitored file; the clean-up deletes those it reports as finished reading. */
+const HF_STATUS_URL = 'https://localhost:8089/services/admin/inputstatus/TailingProcessor:FileStatus?output_mode=json';
+/** The app folder the `_indexers` package installs into. */
+const HF_INDEXERS_APP = '/opt/splunk/etc/apps/tenx-for-splunk';
 const HF_ROUTE_APP = '/opt/splunk/etc/apps/tenx_route/local';
 
 /** The folder and tag name of a sourcetype: `win` for Windows XML, as the recipe names it. */
 export function hfSourceName(sourcetype: string): string {
   if (sourcetype === 'XmlWinEventLog') return 'win';
   return sourcetype.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '') || 'src';
+}
+
+/**
+ * The partition folder name of a sourcetype in the file destination's path, as a glob: each run of
+ * characters other than letters, digits, `_`, `.` and `-` matches with `*`.
+ */
+export function hfPartitionGlob(sourcetype: string): string {
+  return sourcetype.replace(/[^A-Za-z0-9_.-]+/g, '*');
 }
 
 /** Sourcetypes a Windows Universal Forwarder sends before the Windows add-on renames them on the heavy forwarder. */
@@ -460,7 +608,7 @@ crcSalt = <SOURCE>
 
 [INPUT]
     Name               tail
-    Path               /opt/tenx/rfs/*/*/*/sourcetype=${sourcetype}/*.ndjson
+    Path               /opt/tenx/rfs/*/*/*/sourcetype=${hfPartitionGlob(sourcetype)}/*.ndjson
     Tag                rfs.${name}.*
     Parser             json
     Read_from_Head     true
@@ -514,9 +662,13 @@ crcSalt = <SOURCE>
     Mkdir        On
     Retry_Limit  False
 `;
-  const cleanScript = `curl -sk -K /opt/tenx/splunk-auth \\
-  "https://localhost:8089/services/admin/inputstatus/TailingProcessor:FileStatus?output_mode=json" |
-  python3 -c 'import json, sys
+  const cleanScript = `status=$(curl -skf -K ${HF_AUTH} "${HF_STATUS_URL}") || {
+  m="The clean-up deleted nothing: Splunk refused the login in ${HF_AUTH} or did not answer on port 8089."
+  echo "$m" >&2
+  logger -t tenx-compact-clean "$m" 2>/dev/null
+  exit 1
+}
+printf '%s' "$status" | python3 -c 'import json, sys
 for path, status in json.load(sys.stdin)["entry"][0]["content"]["inputs"].items():
     if status.get("type") == "finished reading":
         print(path)' > /opt/tenx/compact-finished.txt
@@ -546,6 +698,21 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   const minutes = opts.cleanupMinutes ?? 1440;
   const f = heavyForwarderFiles(opts);
   const receiver = `tenx-receiver-${name}`;
+  const events = `/opt/tenx/compact/events/${name}`;
+  const created = [
+    '/opt/tenx/rfs',
+    '/opt/tenx/compact',
+    '/opt/tenx/fluent-bit',
+    '/opt/tenx/fluent-bit-back',
+    '/opt/tenx/fluent-bit-state',
+    '/opt/tenx/compact-clean.sh',
+    '/opt/tenx/compact-finished.txt',
+    HF_AUTH,
+  ];
+  const appWork = '/tmp/tenx-app';
+  const appPackage = `${appWork}/tenx-for-splunk.tgz`;
+  const recent = '_index_earliest=-24h';
+  const compactFilter = `index=${index} (sourcetype=tenx_encoded OR tenx_sourcetype::*) ${recent}`;
   const install: PlanStep[] = [
     {
       title: 'Prepare the indexers and the search head',
@@ -555,22 +722,61 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         'Create `tenx_dml` on the search head as well, with the first file, since the app writes copies of the templates there. ' +
         `Install the Log10x App on the search head as its page shows: ${SPLUNK_APP_SETUP_URL}`,
       files: indexFiles(['tenx_dml']),
-      commands: ['/opt/splunk/bin/splunk restart'],
+      commands: receiverIntro('beside the heavy forwarder'),
+      commandGroups: [
+        ...INDEX_FILES_COMMANDS,
+        searchHeadGroup(index, [
+          `# On a search head apart from the indexers, write the file labelled "${STANDALONE}" as well: the app keeps copies of the templates in tenx_dml there.`,
+        ], []),
+      ],
     },
     {
       title: 'Install the Log10x App\'s _indexers package on the heavy forwarder',
       rationale:
-        'Run `slim partition` on a clean copy of the app package and install its `_indexers` package on the heavy forwarder: ' +
-        `${APP_TIERS_URL}. The package carries the rule that reads the compact folder back.`,
+        `The heavy forwarder reads the compact folder back, and the \`_indexers\` package carries the rules that index those files (${APP_TIERS_URL}). ` +
+        'In the first block, run `mkdir`, then download the Log10x App package, version 1.4.5 or later, from Splunkbase and save it as `' + appPackage + '`. ' +
+        'The next command reads the version in the package and stops with a message below 1.4.5; otherwise it runs `slim partition` on the package and unpacks its `_indexers` package. ' +
+        'The second block installs that package. Run both as the user Splunk runs as, since `slim` makes its output folder readable by its owner only. ' +
+        `For a heavy forwarder with no outbound route, run the first block on another machine with Splunk, then copy the folder \`${appWork}/out\` to the same path on the heavy forwarder and run the second there.`,
       commands: [],
+      commandGroups: [
+        {
+          label: 'On the heavy forwarder, or another machine with Splunk',
+          commands: [
+            "# The heavy forwarder reads the compact events and template records back from files. The app's _indexers package has the rules that index them, so this host needs it beside the app on the search head.",
+            '# Run this block and the next as the user Splunk runs as. If the heavy forwarder has no outbound route, run this block on another machine with Splunk.',
+            `mkdir -p ${appWork}`,
+            `# Download the Log10x App package, version 1.4.5 or later, from Splunkbase and save it as ${appPackage}, then run the next command. slim prints a warning for each setting it does not know; they do not stop it.`,
+            `tar -xzOf ${appPackage} tenx-for-splunk/default/app.conf | awk -F' *= *' '/^version *=/ && !seen { seen = 1; split($2, v, "."); ` +
+              `if (v[1] * 1000000 + v[2] * 1000 + v[3] < 1004005) { print "Found Log10x App " $2 "; version 1.4.5 or later is needed."; bad = 1 } else print "Found Log10x App " $2 "." } ` +
+              `END { if (!seen) print "No version in the package."; exit (bad || !seen) }' \\` +
+              `\n  && /opt/splunk/bin/slim partition ${appPackage} -o ${appWork}/out \\` +
+              `\n  && tar -xzf ${appWork}/out/tenx-for-splunk-*-_indexers.tar.gz -C ${appWork}/out`,
+          ],
+        },
+        {
+          label: 'On the heavy forwarder',
+          commands: [
+            `# If the first block ran on another machine, copy ${appWork}/out to the same path here. The command asks for the Splunk admin login.`,
+            `/opt/splunk/bin/splunk install app ${appWork}/out/tenx-for-splunk-*-_indexers/tenx-for-splunk-*-_indexers.tar.gz -update 1 && rm -rf ${appWork}`,
+          ],
+        },
+      ],
     },
     {
       title: 'Write the Fluent Bit files on the heavy forwarder\'s host',
       rationale:
         `The first Fluent Bit reads the files the heavy forwarder writes for \`${sourcetype}\` under \`/opt/tenx/rfs\` and hands each event to the Receiver. ` +
-        `The second writes what comes back to \`/opt/tenx/compact/events/${name}\`, one JSON line per event, and the template records to \`/opt/tenx/compact/templates\`.`,
+        `The second writes what comes back to \`${events}\`, one JSON line per event, and the template records to \`/opt/tenx/compact/templates\`. ` +
+        '`/opt/tenx/rfs` belongs to the user Splunk runs as, the owner of `/opt/splunk/var`, so the heavy forwarder can write it when it runs as a user other than root.' +
+        (hfPartitionGlob(sourcetype) !== sourcetype
+          ? ` The \`tail\` path matches each character of \`${sourcetype}\` other than a letter, digit, \`_\`, \`.\` or \`-\` with \`*\`; the file destination check shows the folder Splunk writes.`
+          : ''),
       files: [f.fluentBit, f.parsers, f.fluentBitBack],
-      commands: [`mkdir -p /opt/tenx/fluent-bit /opt/tenx/fluent-bit-back /opt/tenx/fluent-bit-state /opt/tenx/compact/events/${name} /opt/tenx/compact/templates`],
+      commands: [
+        `mkdir -p /opt/tenx/rfs /opt/tenx/fluent-bit /opt/tenx/fluent-bit-back /opt/tenx/fluent-bit-state ${events} /opt/tenx/compact/templates`,
+        'chown "$(stat -c %U:%G /opt/splunk/var)" /opt/tenx/rfs',
+      ],
     },
     {
       title: 'Start Fluent Bit and the Receiver on the heavy forwarder\'s host',
@@ -589,46 +795,74 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         `In an app on the heavy forwarder, beside its existing \`[tcpout]\` groups, the route writes the events of \`${sourcetype}\` in \`${index}\` to \`/opt/tenx/rfs\`, and the monitors read the compact events and template records back. ` +
         'Restart the heavy forwarder. Splunk writes the folders under `/opt/tenx/rfs` for the user it runs as, so Fluent Bit runs as root.',
       files: [f.outputs, f.props, f.transforms, f.inputs],
-      commands: ['/opt/splunk/bin/splunk restart'],
+      commands: [RESTART_HF],
     },
     {
       title: 'Delete the files that have been read',
       rationale:
         `The jobs run every ten minutes and delete files older than ${minutes} minutes, the second job only those the heavy forwarder reports as finished reading. ` +
         'Keep the minutes above the longest time the Receiver may be stopped. ' +
-        'Write the heavy forwarder\'s admin login to `/opt/tenx/splunk-auth` as `user = "admin:<password>"`, readable by root only.',
+        `Splunk reports which files it has read only to a logged-in user, so the second job reads the heavy forwarder's admin login from \`${HF_AUTH}\`, which only root can read. The teardown deletes the file. When Splunk refuses the login, the job deletes nothing and writes a line to the system log.`,
       files: [f.cleanScript, f.cron],
-      commands: ['install -m 600 -o root /dev/null /opt/tenx/splunk-auth'],
+      commands: [
+        `# The clean-up job deletes a compact file only after Splunk reports it as read, and Splunk reports that only to a logged-in user.`,
+        `# This asks for the heavy forwarder's admin password and stores the login in ${HF_AUTH}, which only root can read. The teardown deletes it.`,
+        '# Run it as root in your own terminal.',
+        `printf 'Splunk admin password: '; read -rs P; echo; if [ -z "$P" ]; then echo 'No login was stored: the password is empty.'; ` +
+          `elif install -m 600 -o root /dev/null ${HF_AUTH} && printf 'user = "admin:%s"\\n' "$(printf '%s' "$P" | sed 's/[\\\\"]/\\\\&/g')" > ${HF_AUTH} && ` +
+          `curl -skf -o /dev/null -K ${HF_AUTH} '${HF_STATUS_URL}'; then echo 'Splunk accepts the login; it is stored.'; ` +
+          `else rm -f ${HF_AUTH}; echo 'No login was stored: Splunk refused it or did not answer on port 8089. Run this again.'; fi; unset P`,
+      ],
     },
   ];
   const verify: VerifyProbe[] = [
     {
       name: 'containers',
-      question: 'Do the two Fluent Bit containers and the Receiver run?',
-      commands: ["docker ps --filter name=tenx- --format '{{.Names}} {{.Status}}'"],
-      expectOutput: `${receiver} Up`,
+      question: 'Do the two Fluent Bit containers and the Receiver run? The count is 3.',
+      commands: [
+        `docker ps --filter name=tenx- --filter status=running --format '{{.Names}}' | grep -cxE 'tenx-fluentbit|${receiver}|tenx-fluentbit-back'`,
+      ],
+      expectOutput: '^3\\s*$',
       timeoutSec: 60,
     },
     {
       name: 'file destination',
-      question: `Does the heavy forwarder write the events of \`${sourcetype}\` to the file destination?`,
-      commands: [`find /opt/tenx/rfs -path '*sourcetype=${sourcetype}*' -name '*.ndjson' | head -3`],
+      question: `Does the heavy forwarder write the events of \`${sourcetype}\` to the file destination? The output lists files.`,
+      commands: [`find /opt/tenx/rfs -path '*/sourcetype=${hfPartitionGlob(sourcetype)}/*' -name '*.ndjson' | head -3`],
       expectOutput: '\\.ndjson',
       timeoutSec: 120,
     },
     {
       name: 'compact folder',
-      question: 'Do compact events and template records reach the second folder?',
-      commands: [`find /opt/tenx/compact -type f | head -5`, `cat /opt/tenx/compact/events/${name}/* | wc -l`],
+      question: `Do compact events reach \`${events}\`? The line count is above 0.`,
+      commands: [`find ${events} -type f -exec cat {} + | wc -l`],
+      expectOutput: COUNT_ABOVE_ZERO,
       timeoutSec: 120,
     },
     {
-      name: 'splunk',
-      question: 'Are the compact events indexed, and does `tx` expand them? Run on the search head.',
+      name: 'template records',
+      question: 'Do template records reach `/opt/tenx/compact/templates`? The line count is above 0.',
+      commands: ['find /opt/tenx/compact/templates -type f -exec cat {} + | wc -l'],
+      expectOutput: COUNT_ABOVE_ZERO,
+      timeoutSec: 120,
+    },
+    {
+      name: 'compact events',
+      question:
+        'Are compact events indexed in the last 24 hours? Run on the search head within a day of step 5; the count is above 0. ' +
+        'The search selects by index time, since compact events keep the times of their events, and reads them under `tenx_encoded` or, with the original-sourcetype setting of the notes, under their own sourcetype. ' +
+        'After a re-install within 24 hours of a teardown, the count also takes the events of the earlier install.',
+      commands: [`/opt/splunk/bin/splunk search '${compactFilter} | stats count' -earliest_time 0`],
+      expectOutput: COUNT_ABOVE_ZERO,
+      timeoutSec: 600,
+    },
+    {
+      name: 'expansion',
+      question: `${EXPANSION_QUESTION} Run on the search head; the count of expanded events is above 0.`,
       commands: [
-        `/opt/splunk/bin/splunk search '| tstats count where index=${index} by sourcetype' -earliest_time 0`,
-        `/opt/splunk/bin/splunk search 'index=${index} \`tx\` | head 5 | table _raw' -earliest_time 0`,
+        `/opt/splunk/bin/splunk search '${compactFilter} \`tx\` | head 100 | where NOT match(_raw, "^~") | stats count' -earliest_time 0`,
       ],
+      expectOutput: COUNT_ABOVE_ZERO,
       timeoutSec: 600,
     },
   ];
@@ -636,27 +870,55 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Stop the route',
       rationale:
-        `Remove the route from the heavy forwarder and restart it. \`${sourcetype}\` then goes to the indexers raw, and no new file reaches \`/opt/tenx/rfs\`.`,
-      commands: [`rm ${HF_ROUTE_APP}/props.conf`, '/opt/splunk/bin/splunk restart'],
+        `Remove the route from the heavy forwarder and restart it. \`${sourcetype}\` then goes to the indexers raw, and no new file reaches \`/opt/tenx/rfs\`. ` +
+        'The monitors of the compact folder keep reading.',
+      commands: [`rm ${HF_ROUTE_APP}/props.conf`, RESTART_HF],
     },
     {
-      title: 'Remove Fluent Bit, the Receiver and the app',
+      title: 'Let the last events through',
       rationale:
-        `Once the files in \`/opt/tenx/compact/events/${name}\` stop changing and the heavy forwarder reports them as finished reading, remove the containers, the jobs and the route app. ` +
-        'Keep the Log10x App on the search head for the compact events already indexed.',
+        `The first command waits until the Receiver runs, Fluent Bit holds no unsent chunk in \`/opt/tenx/fluent-bit-state\`, and no file of \`/opt/tenx/rfs\` or \`/opt/tenx/compact\` has changed for two minutes, so every event the route wrote has passed through the Receiver. ` +
+        'The second runs the clean-up script with zero minutes until the compact folder is empty: it deletes each file the heavy forwarder reports as finished reading. ' +
+        'Each stops with status 1 after 30 minutes and lists what holds it, and the second does not start when the first stops. ' +
+        'It stops at once when Splunk refuses the login in `' + HF_AUTH + '`. ' +
+        'Go on to step 3 once both end with status 0, or once each file left is accounted for.',
+      commands: [
+        '# The first wait ends when every routed event has passed through the Receiver, the second when Splunk has read every compact file.',
+        '# Each stops after 30 minutes and lists what is left. Continue once both end without a list.',
+        `sh -c 'n=0; until [ -z "$(find /opt/tenx/rfs /opt/tenx/compact -type f -mmin -2)" ] && [ -z "$(find /opt/tenx/fluent-bit-state -name "*.flb")" ] && [ -n "$(docker ps -q --filter name=^${receiver}$ --filter status=running)" ]; ` +
+          `do n=$((n+1)); if [ $n -gt 60 ]; then echo "Still waiting after 30 minutes. Changed in the last two minutes:"; find /opt/tenx/rfs /opt/tenx/compact -type f -mmin -2; ` +
+          `echo "Unsent Fluent Bit chunks:"; find /opt/tenx/fluent-bit-state -name "*.flb"; echo "Receiver container:"; docker ps -a --filter name=^${receiver}$ --format "{{.Names}} {{.Status}}"; exit 1; fi; sleep 30; done' \\` +
+          `\n  && sh -c 'n=0; until MINUTES=0 sh /opt/tenx/compact-clean.sh || exit 1; [ -z "$(find /opt/tenx/compact -type f)" ]; do n=$((n+1)); if [ $n -gt 60 ]; then echo "Not reported as finished reading after 30 minutes:"; find /opt/tenx/compact -type f; exit 1; fi; sleep 30; done'`,
+      ],
+    },
+    {
+      title: 'Remove Fluent Bit, the Receiver and the files',
+      rationale:
+        'Remove the containers, the jobs, the route app and the `_indexers` package of step 2, restart the heavy forwarder, then delete the paths the plan created under `/opt/tenx` and the folder itself. ' +
+        'Where another Receiver sends compact events through this heavy forwarder, leave `' + HF_INDEXERS_APP + '` in place. ' +
+        'Keep the Log10x App on the search head and the `tenx_dml` index for the compact events already indexed.',
       commands: [
         `docker rm -f tenx-fluentbit ${receiver} tenx-fluentbit-back`,
-        'rm -f /etc/cron.d/tenx-rfs /opt/tenx/splunk-auth',
-        `rm -rf ${HF_ROUTE_APP.replace(/\/local$/, '')}`,
-        '/opt/splunk/bin/splunk restart',
+        'rm -f /etc/cron.d/tenx-rfs',
+        `rm -rf ${HF_ROUTE_APP.replace(/\/local$/, '')} ${HF_INDEXERS_APP}`,
+        'find /opt/splunk/etc/users -type d -name tenx-for-splunk -prune -exec rm -rf {} +',
+        RESTART_HF,
+        `# Delete the plan's files, with the admin login in ${HF_AUTH}:`,
+        `rm -rf ${created.join(' ')}`,
+        'rmdir /opt/tenx',
+        `# This prints "nothing left", or the files that remain, such as ${HF_AUTH}:`,
+        '[ ! -e /opt/tenx ] && echo "nothing left" || find /opt/tenx',
       ],
     },
   ];
   return {
-    hosts: 'the Linux host of a heavy forwarder that Universal Forwarders send to, with Docker and Python 3.9 or later',
+    hosts:
+      'the Linux host of a heavy forwarder on Splunk 9.4 through 10.6 that Universal Forwarders send to, ' +
+      'with the add-ons that parse the sourcetype installed and their inputs disabled, Docker, and Python 3.9 or later',
     notes: [
       `The Receiver runs beside the heavy forwarder, and the Universal Forwarders stay as they are: ${SPLUNK_UF_HF_DOC_URL}`,
-      'The heavy forwarder\'s own index-time rules apply before compaction. Every other event goes to the indexers unchanged.',
+      'The heavy forwarder\'s own index-time rules apply before compaction. Fields one of its rules writes with `WRITE_META` are not on the compact events. ' +
+        'Every other event goes to the indexers unchanged.',
       `The plan routes one sourcetype. Further sourcetypes, several sources of one sourcetype and a sourcetype an add-on renames take the steps in "Choose the sourcetypes" of the docs.`,
       `To index each compact event under its original sourcetype for data models, see ${ORIGINAL_SOURCETYPE_URL}`,
     ],
@@ -671,9 +933,9 @@ export function splunkUfRecipe(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   return opts.placement === 'per-host' ? perHostParts(opts) : heavyForwarderParts(opts);
 }
 
-/** The plan parts the wizard returns for a placement, or undefined when it writes no files for it. */
+/** The plan parts of a placement, for callers that bundle the advisor library. */
 export function splunkUfPlanParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts | undefined {
-  return SPLUNK_UF_PLACEMENTS_WITH_PLAN.has(opts.placement) ? splunkUfRecipe(opts) : undefined;
+  return splunkUfRecipe(opts);
 }
 
 /** The docs anchor of a placement. */

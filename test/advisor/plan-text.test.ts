@@ -654,3 +654,27 @@ test('advise_install: a Fluentd Receiver with log_destination splunk gets the Sp
   assert.match(md, /splunk-result/);
   assert.match(md, /Remove the Splunk side/);
 });
+
+for (const [name, splunk, refusal] of [
+  ['profile', { field_profile: 'kubernetes-json' }, /`kubernetes-json` field profile/],
+  ['sourcetype', { sourcetype: 'a b' }, /holds a character other than/],
+] as const) {
+  test(`advise_install: a refused ${name} leaves a Fluent Bit session, so the next call plans`, async () => {
+    const { putSnapshot } = await import('../../src/lib/discovery/snapshot-store.js');
+    const { executeAdviseInstall } = await import('../../src/tools/advise-install.js');
+    const snap = upgradeSnapshot('fluentbit', 'fluent-bit', 'fluent-bit-0.50.0');
+    snap.snapshotId = `plan-text-fb-refused-${name}`;
+    putSnapshot(snap);
+    const call = async (extra: Record<string, unknown>) =>
+      String(((await executeAdviseInstall({ snapshot_id: snap.snapshotId, ...extra } as never, {} as never)).data as Record<string, unknown>).markdown);
+    const first = await call({
+      app: 'receiver', forwarder: 'fluentbit', log_destination: 'splunk', splunk: { compact_index: 'zz_idx', ...splunk },
+      backends: ['prometheus'], backend_credentials: { prometheus: { secretName: 'prom-creds' } }, airgapped: false, license_source: 'builtin',
+    });
+    assert.match(first, refusal);
+    const next = await call({});
+    assert.doesNotMatch(next, refusal);
+    assert.match(next, /helm upgrade fb/);
+    assert.match(next, /zz_idx/);
+  });
+}

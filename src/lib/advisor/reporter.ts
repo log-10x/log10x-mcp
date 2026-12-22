@@ -47,6 +47,7 @@ import {
   type ForwarderSpec,
 } from './reporter-forwarders.js';
 import type { CriblPlanOptions } from './cribl.js';
+import { COLLECTOR_SPLUNK_REFUSED_PROFILES, COLLECTOR_SPLUNK_RESTART_NOTE } from './collector-splunk.js';
 import {
   COMPACT_INDEX_PLACEHOLDER,
   SPLUNK_HEC_NO_SOURCETYPE_NOTE,
@@ -325,10 +326,14 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   }
   // Cribl's Splunk HEC Destination holds the token, and a compacting Collector
   // reads it from a Secret, not from these values.
-  const collectorSplunk = forwarder === 'otel-collector' && destination === 'splunk' && effectiveOptimize;
+  const collectorSplunk = app === 'receiver' && forwarder === 'otel-collector' && destination === 'splunk' && effectiveOptimize;
   if (destination === 'splunk' && !cribl && !collectorSplunk && !args.splunkHecToken && !args.skipInstall) {
     blockers.push('destination=splunk requires `splunk_hec_token`.');
   }
+  const refusedProfile = collectorSplunk && args.splunk?.fieldProfile ? COLLECTOR_SPLUNK_REFUSED_PROFILES[args.splunk.fieldProfile] : undefined;
+  if (refusedProfile && !args.skipInstall) blockers.push(refusedProfile);
+  const sourcetypeProblem = collectorSplunk && args.splunk?.sourcetype ? splunkSourcetypeProblem(args.splunk.sourcetype) : undefined;
+  if (sourcetypeProblem && !args.skipInstall) blockers.push(sourcetypeProblem);
 
   const hecCompact =
     app === 'receiver' && (forwarder === 'fluentbit' || forwarder === 'fluentd') && destination === 'splunk' && effectiveOptimize;
@@ -396,6 +401,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   }
 
   const notes: string[] = [];
+  if (collectorSplunk) notes.push(COLLECTOR_SPLUNK_RESTART_NOTE);
   if (hecCompact && !args.splunk?.sourcetype) notes.push(SPLUNK_HEC_NO_SOURCETYPE_NOTE);
   const appTitle = app === 'reporter' ? 'Reporter' : 'Receiver';
   if (snapshot.recommendations.alreadyInstalled[app]) {
@@ -862,7 +868,7 @@ function buildInstallSteps(opts: {
       : "The Reporter, a Log10x DaemonSet that reads each node's container logs and publishes metrics,";
   };
   const licenseStep = !builtinLicense && (isDemoLicense === false || (app === 'receiver' && !!opts.licenseJwt));
-  const objectsBeforeHelm = licenseStep || (app === 'receiver' && !opts.policyGit) || (spec.preInstallSteps?.({ namespace, destination, optimize, splunk: opts.splunk }).length ?? 0) > 0;
+  const objectsBeforeHelm = licenseStep || (app === 'receiver' && !opts.policyGit) || (spec.preInstallSteps?.({ releaseName, namespace, destination, optimize, splunk: opts.splunk }).length ?? 0) > 0;
 
   // The helm-repo step is only needed for fresh-release installs.
   // upgrade-existing means the user installed from this chart before,
@@ -949,7 +955,7 @@ function buildInstallSteps(opts: {
   }
 
   if (spec.preInstallSteps) {
-    steps.push(...spec.preInstallSteps({ namespace, destination, optimize, splunk: opts.splunk }));
+    steps.push(...spec.preInstallSteps({ releaseName, namespace, destination, optimize, installMode: opts.installMode, splunk: opts.splunk }));
   }
 
   const valuesFile = `${releaseName}-values.yaml`;
