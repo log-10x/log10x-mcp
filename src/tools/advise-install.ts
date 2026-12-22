@@ -57,6 +57,14 @@ import {
   updateWizardSession,
 } from '../lib/discovery/snapshot-store.js';
 import { buildReporterPlan } from '../lib/advisor/reporter.js';
+import {
+  DEFAULT_EXISTING_RELEASE_ROUTE,
+  EXISTING_RELEASE_ROUTES,
+  decideExistingRelease,
+  logsNamespaceProblem,
+  type ExistingRelease,
+  type ExistingReleaseRoute,
+} from '../lib/advisor/existing-release.js';
 import { renderPlan } from '../lib/advisor/render.js';
 import { buildPlanSummary, type AdvisePlanSummary } from '../lib/advisor/envelope.js';
 import type { AdvisePlan, AdviseAction } from '../lib/advisor/types.js';
@@ -216,7 +224,21 @@ export const adviseInstallSchema = {
   release_name: z
     .string()
     .optional()
-    .describe('Helm release name. Default: `my-<app>` (e.g., `my-reporter`).'),
+    .describe('Helm release name. Default: `my-<app>` (e.g., `my-reporter`), or `tenx-trial` for a second release beside an existing one.'),
+  existing_release_route: z
+    .enum(EXISTING_RELEASE_ROUTES.map((r) => r.value) as [ExistingReleaseRoute, ...ExistingReleaseRoute[]])
+    .optional()
+    .describe(
+      'Receiver on a cluster where a Fluent Bit or Fluentd Helm release already runs. ' +
+        '`beside` (default) installs a second release with the Receiver in a namespace of its own and leaves the existing release as it is. It reads one namespace (`logs_namespace`), whose logs are sent twice until the teardown, once by each release, so the destination stores both copies and bills for both. ' +
+        '`in-place` (Fluent Bit) adds the Receiver to the existing release and replaces its inputs, filters and outputs until the teardown rolls it back. ' +
+        'A release that already runs the Receiver is changed in place unless `beside` is passed.'
+    ),
+  logs_namespace: z
+    .string()
+    .refine((ns) => logsNamespaceProblem(ns) === '', 'a Kubernetes namespace name')
+    .optional()
+    .describe('The namespace whose container logs a second release reads, with `existing_release_route: "beside"`. The wizard asks for it.'),
   // `destination` / `output_host` / `splunk_hec_token` were deliberately
   // removed from the install-wizard schema. The Receiver is a sidecar
   // that processes events in-flight and emits METRICS — `backends` already
@@ -512,6 +534,10 @@ const QUESTION_META: Record<QuestionId, { headline: string; answer_field: string
   'license-paste': {
     headline: 'Wizard Q6: paste the license JWT you already have.',
     answer_field: 'license_jwt_paste',
+  },
+  'logs-namespace': {
+    headline: 'A Helm release of this forwarder already runs, so the plan installs a second one beside it: which namespace\'s logs does the second release read?',
+    answer_field: 'logs_namespace',
   },
   'splunk-uf-placement': {
     headline: 'Splunk Universal Forwarder, Q1: run the Receiver on each host (`per-host`) or beside the heavy forwarder (`heavy-forwarder`)?',
@@ -1457,6 +1483,8 @@ function wizardEnvelopeMeta(data: WizardData): {
       // forwarder alongside whatever they have.
       if (data.install_mode === 'upgrade-existing' && data.existing_helm_release) {
         warnings.push(`this plan UPGRADES the existing Helm release \`${data.existing_helm_release.name}\` in \`${data.existing_helm_release.namespace}\` (sidecar goes INTO it): no second ${data.forwarder ?? 'forwarder'} is deployed`);
+      } else if (data.install_mode === 'beside-existing' && data.existing_helm_release) {
+        warnings.push(`this plan installs a SECOND ${data.forwarder ?? 'forwarder'} release beside \`${data.existing_helm_release.name}\` in \`${data.existing_helm_release.namespace}\`, which stays as it is. Until the teardown the chosen logs are sent twice, once by each release, and the destination stores and bills both copies. Tell the user before they run the plan. \`existing_release_route: "in-place"\` upgrades the existing release instead.`);
       } else if (data.install_mode === 'fresh-release' && data.app === 'receiver') {
         warnings.push(`this plan deploys a FRESH ${data.forwarder ?? 'forwarder'} Helm release (no existing helm-managed forwarder was detected). If the user has a non-helm-managed forwarder running, this WILL create a second one alongside it. Confirm with the user before running the plan.`);
       }
@@ -1687,6 +1715,8 @@ export async function executeAdviseInstall(
     licenseJwt: args.license_jwt_paste,
     releaseName: args.release_name,
     namespace: args.namespace,
+    existingReleaseRoute: args.existing_release_route,
+    logsNamespace: args.logs_namespace,
     logDestination: args.log_destination,
     teamLabel: args.k8s_team_label,
     regulatorUnit: args.regulator_unit,
@@ -1789,6 +1819,24 @@ export async function executeAdviseInstall(
         shape: next.shape,
       });
     }
+  }
+
+  // A second release beside an existing one reads one namespace, which only the user can name.
+  const beside = besideRelease(snapshot, session);
+  if (beside && !session.logsNamespace && args.action !== 'verify' && args.action !== 'teardown') {
+    return wizardReturn({
+      mode: 'next_question',
+      ok: false,
+      snapshot_id: snapshotId,
+      question_id: 'logs-namespace',
+      markdown: askLogsNamespace(snapshotId, beside),
+      shape: {
+        type: 'string',
+        answer_field: 'logs_namespace',
+        description: 'The namespace whose container logs the second release reads. Until the teardown they are sent twice, once by each release.',
+        example: 'shop',
+      },
+    });
   }
 
   // License acquisition. Four paths driven by session.licenseSource:
@@ -2200,6 +2248,7 @@ type QuestionId =
   | 'backend-credentials'
   | 'airgapped'
   | 'license-paste'
+  | 'logs-namespace'
   | 'splunk-uf-placement'
   | 'splunk-uf-host-os'
   | 'splunk-uf-log-path'
@@ -2487,7 +2536,31 @@ function nextQuestion(snapshot: DiscoverySnapshot, session: WizardSession): Next
   return { kind: 'render' };
 }
 
+/** The existing release a plan would install a second one beside, or undefined. */
+function besideRelease(snapshot: DiscoverySnapshot, session: WizardSession): (ExistingRelease & { forwarder: ForwarderKind }) | undefined {
+  const forwarder = session.forwarder ?? snapshot.recommendations.existingForwarder;
+  if (session.app !== 'receiver' || !forwarder) return undefined;
+  const { existing, route } = decideExistingRelease({ ...session, snapshot, forwarder });
+  return existing && route === 'beside' && EXISTING_RELEASE_ROUTES[0].forwarders.includes(forwarder) ? { ...existing, forwarder } : undefined;
+}
+
 // ── Question renderers ──
+
+function askLogsNamespace(snapshotId: string, existing: ExistingRelease & { forwarder: ForwarderKind }): string {
+  const routes = EXISTING_RELEASE_ROUTES.filter((r) => r.forwarders.includes(existing.forwarder));
+  const inPlace = routes.some((r) => r.value === 'in-place');
+  return [
+    '# Install wizard: the logs of the trial',
+    '',
+    `The Helm release \`${existing.name}\` in \`${existing.namespace}\` already runs this forwarder.${inPlace ? ' The plan can treat it in one of two ways:' : ' The plan treats it this way:'}`,
+    '',
+    ...routes.map((r) => `- **${r.value}**${r.value === DEFAULT_EXISTING_RELEASE_ROUTE ? ' (default)' : ''}: ${r.label}. ${r.does}`),
+    '',
+    'Which namespace\'s container logs does the second release read?',
+    '',
+    `Re-invoke \`log10x_advise_install\` with \`snapshot_id: "${snapshotId}"\` and \`logs_namespace: "<namespace>"\`${inPlace ? ', or with \`existing_release_route: "in-place"\`' : ''}.`,
+  ].join('\n');
+}
 
 function askApp(snapshot: DiscoverySnapshot): string {
   const detected = snapshot.kubectl.forwarders.filter((f) => f.kind !== 'unknown');
@@ -2923,6 +2996,8 @@ async function renderInstallPlan(
     forwarder: session.forwarder,
     releaseName: session.releaseName,
     namespace: session.namespace,
+    existingReleaseRoute: session.existingReleaseRoute,
+    logsNamespace: session.logsNamespace,
     // Builtin: no JWT reaches the plan even if an earlier turn stored one,
     // so no Secret step and no licence mount are emitted.
     licenseJwt: builtinLicense ? undefined : session.licenseJwt,

@@ -46,6 +46,22 @@ import {
   type OutputDestination,
   type ForwarderSpec,
 } from './reporter-forwarders.js';
+import {
+  BESIDE_RELEASE_NAME,
+  LOGS_NAMESPACE_PLACEHOLDER,
+  besideBlockers,
+  besideLeftover,
+  besideNote,
+  compareExistingStep,
+  decideExistingRelease,
+  existingReleaseProblem,
+  existingReleaseRouteProblem,
+  existingUnchangedProbe,
+  recordExistingStep,
+  type BesideRelease,
+  type ExistingRelease,
+  type ExistingReleaseRoute,
+} from './existing-release.js';
 import type { CriblPlanOptions } from './cribl.js';
 import { COLLECTOR_SPLUNK_REFUSED_PROFILES, COLLECTOR_SPLUNK_RESTART_NOTE, HEC_TOKEN_SECRET } from './collector-splunk.js';
 import {
@@ -66,6 +82,16 @@ import {
   type SplunkHecOptions,
 } from './splunk-hec-plan.js';
 import { splunkSourcetypeProblem } from './splunk-uf.js';
+
+export {
+  DEFAULT_EXISTING_RELEASE_ROUTE,
+  EXISTING_RELEASE_ROUTES,
+  existingReleaseProblem,
+  existingReleaseRouteProblem,
+  logsNamespaceProblem,
+  type ExistingRelease,
+  type ExistingReleaseRoute,
+} from './existing-release.js';
 
 export type AdvisorApp = 'reporter' | 'receiver';
 
@@ -104,8 +130,22 @@ export interface ReporterAdviseArgs {
   forwarder?: ForwarderKind;
   /** Helm release name. Default: `my-${app}`. */
   releaseName?: string;
-  /** Target namespace. Default: snapshot's suggestedNamespace. */
+  /** Target namespace. Default: snapshot's suggestedNamespace, or `tenx-trial` for a release beside an existing one. */
   namespace?: string;
+  /**
+   * Receiver only: the Helm release of this forwarder that already runs. When
+   * omitted, the release the snapshot's `forwarders` and `helmReleases` show.
+   */
+  existingRelease?: ExistingRelease;
+  /**
+   * Receiver only: what the plan does with that release. `beside` (the default
+   * for Fluent Bit and Fluentd) installs a second release named `releaseName`
+   * in `namespace` and leaves the existing one as it is. `in-place` upgrades
+   * the existing release, so `releaseName` and `namespace` are left out.
+   */
+  existingReleaseRoute?: ExistingReleaseRoute;
+  /** The one namespace whose container logs a release beside an existing one reads. The `beside` route needs it. */
+  logsNamespace?: string;
   /**
    * Log10x license JWT — mints from `POST /api/v1/license/demo` (anonymous)
    * or `POST /api/v1/license` (Auth0-authed). Maps to the chart's
@@ -240,20 +280,31 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   // Reporter (standalone) deploys a fresh release instead — it is a
   // parallel DaemonSet that runs alongside the user's forwarder, not
   // into it.
-  const detectedExisting: ReturnType<typeof detectExistingHelmRelease> =
+  //
+  // A Fluent Bit or Fluentd release gets a second release beside it instead,
+  // unless the caller chooses the upgrade: see existing-release.ts.
+  const routeProblem = app === 'receiver' && args.existingReleaseRoute ? existingReleaseRouteProblem(args.existingReleaseRoute) : '';
+  const decision =
     app === 'receiver'
-      ? detectExistingHelmRelease(snapshot, forwarder)
-      : undefined;
-  const installMode: 'upgrade-existing' | 'fresh-release' =
-    detectedExisting && !args.releaseName ? 'upgrade-existing' : 'fresh-release';
+      ? decideExistingRelease({ ...args, forwarder, existingReleaseRoute: routeProblem ? undefined : args.existingReleaseRoute })
+      : { route: 'new-release' as const };
+  const existing = decision.existing;
+  const isBeside = decision.route === 'beside';
+  const installMode: 'upgrade-existing' | 'fresh-release' = decision.route === 'in-place' ? 'upgrade-existing' : 'fresh-release';
   const releaseName =
-    args.releaseName ?? detectedExisting?.releaseName ?? `my-${app}`;
+    installMode === 'upgrade-existing' && existing
+      ? existing.name
+      : args.releaseName ?? (isBeside ? BESIDE_RELEASE_NAME : `my-${app}`);
   // When upgrading the existing release in-place, the namespace must
   // match the existing one — overrides the suggestedNamespace fallback.
   const namespace =
-    installMode === 'upgrade-existing' && detectedExisting
-      ? detectedExisting.namespace
-      : args.namespace ?? snapshot.recommendations.suggestedNamespace ?? 'logging';
+    installMode === 'upgrade-existing' && existing
+      ? existing.namespace
+      : args.namespace ?? (isBeside ? BESIDE_RELEASE_NAME : snapshot.recommendations.suggestedNamespace ?? 'logging');
+  const beside: BesideRelease | undefined =
+    isBeside && existing
+      ? { releaseName, existing: { name: existing.name, namespace: existing.namespace }, logsNamespace: args.logsNamespace ?? LOGS_NAMESPACE_PLACEHOLDER }
+      : undefined;
 
   // Reporter → STANDALONE_SPEC (always). Receiver → per-forwarder spec.
   const spec: ForwarderSpec | undefined =
@@ -265,6 +316,36 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   if (!spec) {
     blockers.push(
       `No forwarder template for kind '${forwarder}'. Pass forwarder ∈ ${Object.keys(RECEIVER_FORWARDER_SPECS).join('|')}.`
+    );
+  }
+  if (routeProblem) blockers.push(routeProblem);
+  if (app === 'receiver' && args.existingRelease) {
+    const problem = existingReleaseProblem(args.existingRelease);
+    if (problem) blockers.push(problem);
+  }
+  if (beside && spec) {
+    if (forwarder === 'fluentbit' || forwarder === 'fluentd') {
+      blockers.push(
+        ...besideBlockers({
+          beside,
+          namespace,
+          chart: spec.chartRef.split('/').pop() ?? '',
+          forwarderLabel: spec.label,
+          logsNamespace: args.logsNamespace,
+          destination,
+          optimize: effectiveOptimize,
+          skipInstall: args.skipInstall === true,
+        })
+      );
+    } else {
+      blockers.push(
+        `The plan for a second release covers Fluent Bit and Fluentd, not ${spec.label}. Use the route \`in-place\`, which upgrades \`${beside.existing.name}\`.`
+      );
+    }
+  }
+  if (installMode === 'upgrade-existing' && args.releaseName && args.releaseName !== releaseName) {
+    blockers.push(
+      `The route \`in-place\` upgrades the existing release \`${releaseName}\`, and the release name given is \`${args.releaseName}\`. Leave the release name out, or use the route \`beside\`.`
     );
   }
   if (app === 'reporter' && args.optimize) {
@@ -389,7 +470,9 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
     app,
     installMode,
     builtinLicense,
-    (args.backends ?? []).includes('log10x')
+    (args.backends ?? []).includes('log10x'),
+    existing,
+    beside
   );
 
   if (app === 'receiver') {
@@ -448,10 +531,19 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   }
 
   const notes: string[] = [];
+  if (beside && spec) {
+    notes.push(
+      besideNote({ beside, destination, forwarderLabel: spec.label, outputHost: args.outputHost, compactIndex: args.splunk?.compactIndex ?? COMPACT_INDEX_PLACEHOLDER })
+    );
+  } else if (args.logsNamespace && app === 'receiver') {
+    notes.push(
+      `The plan reads the logs its forwarder is configured for, in every namespace: \`logsNamespace\` (\`logs_namespace\`) applies to a second release beside an existing one.`
+    );
+  }
   if (collectorSplunk) notes.push(COLLECTOR_SPLUNK_RESTART_NOTE);
   if (hecCompact && !args.splunk?.sourcetype) notes.push(SPLUNK_HEC_NO_SOURCETYPE_NOTE);
   const appTitle = app === 'reporter' ? 'Reporter' : 'Receiver';
-  const changesReceiver = installMode === 'upgrade-existing' && detectedExisting?.runsReceiver === true;
+  const changesReceiver = installMode === 'upgrade-existing' && existing?.runsReceiver === true;
   if (changesReceiver) {
     notes.push(
       `The release \`${releaseName}\` in \`${namespace}\` already runs the Receiver. This plan changes its settings, and the teardown returns the release to the settings it had before.`
@@ -478,7 +570,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
       `Filebeat keeps its read positions on each node, in \`/var/lib/${releaseName}-filebeat-${namespace}-data\`. The teardown leaves that folder.`
     );
   }
-  if (app === 'receiver' && installMode === 'fresh-release' && FRESH_NODE_READERS.includes(forwarder) && destination !== 'mock') {
+  if (app === 'receiver' && installMode === 'fresh-release' && !beside && FRESH_NODE_READERS.includes(forwarder) && destination !== 'mock') {
     const destName = { elasticsearch: 'Elasticsearch', splunk: 'Splunk', datadog: 'Datadog', cloudwatch: 'CloudWatch Logs' }[destination];
     notes.push(
       `If a forwarder already sends this cluster's container logs to ${destName}, each log arrives twice while both run.` +
@@ -518,16 +610,16 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   const teardown: PlanStep[] = [];
 
   if (spec && !args.skipInstall && blockers.length === 0) {
-    install.push(...buildInstallSteps({ ...args, awsRegion, builtinLicense, spec, releaseName, namespace, destination, app, optimize: effectiveOptimize, readOnly: effectiveReadOnly, installMode, changesReceiver }));
+    install.push(...buildInstallSteps({ ...args, awsRegion, builtinLicense, spec, releaseName, namespace, destination, app, optimize: effectiveOptimize, readOnly: effectiveReadOnly, installMode, changesReceiver, beside }));
   }
   // When the wizard is upgrading the user's existing forwarder release
   // (the canonical Receiver path), surface a note so the agent flags
   // "this is upgrading <release>, not creating a new one" to the user.
   // Important guardrail against the prior bug where the wizard deployed
   // a second forwarder alongside the user's existing one.
-  if (installMode === 'upgrade-existing' && detectedExisting && !changesReceiver) {
+  if (installMode === 'upgrade-existing' && existing && !changesReceiver) {
     notes.push(
-      `This plan upgrades the existing Helm release \`${detectedExisting.releaseName}\` in \`${detectedExisting.namespace}\` to ${spec?.hasTenxSidecar === false ? 'run the Log10x Receiver in' : 'add the Log10x Receiver to'} its pods. It replaces ${spec?.upgrade.replaces}, until the teardown rolls the release back. ${spec?.upgrade.effect} The release keeps its other values and its chart version; the plan deploys no second ${spec?.label ?? forwarder}.`
+      `This plan upgrades the existing Helm release \`${existing.name}\` in \`${existing.namespace}\` to ${spec?.hasTenxSidecar === false ? 'run the Log10x Receiver in' : 'add the Log10x Receiver to'} its pods. It replaces ${spec?.upgrade.replaces}, until the teardown rolls the release back. ${spec?.upgrade.effect} The release keeps its other values and its chart version; the plan deploys no second ${spec?.label ?? forwarder}.`
     );
   }
   if (spec && !args.skipVerify) {
@@ -536,6 +628,11 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
         ...p,
       }))
     );
+    if (beside) {
+      // The Splunk result stays the last check.
+      const last = verify.findIndex((v) => v.name === 'splunk-result');
+      verify.splice(last < 0 ? verify.length : last, 0, existingUnchangedProbe(beside));
+    }
   }
   if (!args.skipTeardown) {
     // Use the forwarder's selector label so teardown actually matches
@@ -548,7 +645,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
     const installSteps =
       install.length > 0 || !spec
         ? install
-        : buildInstallSteps({ ...args, awsRegion, builtinLicense, spec, releaseName, namespace, destination, app, optimize: effectiveOptimize, readOnly: effectiveReadOnly, installMode, changesReceiver });
+        : buildInstallSteps({ ...args, awsRegion, builtinLicense, spec, releaseName, namespace, destination, app, optimize: effectiveOptimize, readOnly: effectiveReadOnly, installMode, changesReceiver, beside });
     teardown.push(...buildTeardownSteps(releaseName, namespace, selectorLabel, {
       app,
       podsOf: app === 'receiver' ? spec?.podsOf ?? spec?.label ?? forwarder : 'Reporter',
@@ -556,6 +653,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
       changesReceiver,
       created: createdOutsideRelease(installSteps),
       compactIndex: args.splunk?.compactIndex,
+      ...(beside ? { beside, leftover: besideLeftover(beside, destination) } : {}),
     }));
   }
 
@@ -591,10 +689,10 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
     namespace,
     context: snapshot.kubectl.context,
     licenseKind,
-    installMode,
+    installMode: beside ? 'beside-existing' : installMode,
     existingHelmRelease:
-      installMode === 'upgrade-existing' && detectedExisting
-        ? { name: detectedExisting.releaseName, namespace: detectedExisting.namespace }
+      (beside || installMode === 'upgrade-existing') && existing
+        ? { name: existing.name, namespace: existing.namespace }
         : undefined,
     preflight,
     install,
@@ -622,48 +720,6 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
 // When `optimize=true`, MCP-managed per-pattern decisions are still useful
 // (to OPT OUT specific audit/compliance patterns), but the customer can
 // also skip GitOps entirely. `whenToSkip` carries that trade-off.
-/**
- * Find the user's existing Helm release for a given forwarder kind in
- * the snapshot. Used by the Receiver path to default `releaseName` to
- * the existing release name (so `helm upgrade` targets the user's real
- * forwarder pod instead of deploying a second copy alongside it).
- *
- * Detection priority:
- *   1. Match a `DetectedForwarder` of the chosen kind. Read the helm
- *      release from its labels:
- *        - `app.kubernetes.io/instance` (k8s-recommended, post-3.0)
- *        - `release` (legacy Helm pre-3.0; still emitted by elastic
- *          charts)
- *   2. Cross-check the candidate against `snapshot.kubectl.helmReleases`
- *      in the same namespace. If no matching release object is found,
- *      treat as "detected workload but not helm-managed" and return
- //      treat as "detected workload but not helm-managed" and return
- //      undefined — `helm upgrade --reuse-values` would fail with a
- //      no-release error, so the plan falls back to a fresh release.
- *
- * Returns the release name + namespace, or undefined when no existing
- * helm-managed release matches.
- */
-function detectExistingHelmRelease(
-  snapshot: DiscoverySnapshot,
-  forwarder: ForwarderKind
-): { releaseName: string; namespace: string; runsReceiver: boolean } | undefined {
-  if (forwarder === 'unknown') return undefined;
-  const matches = snapshot.kubectl.forwarders.filter((f) => f.kind === forwarder);
-  for (const m of matches) {
-    const releaseFromLabels =
-      m.labels['app.kubernetes.io/instance'] ?? m.labels['release'];
-    if (!releaseFromLabels) continue;
-    const helmRelease = snapshot.kubectl.helmReleases.find(
-      (h) => h.name === releaseFromLabels && h.namespace === m.namespace
-    );
-    if (helmRelease) {
-      return { releaseName: helmRelease.name, namespace: helmRelease.namespace, runsReceiver: m.runsReceiver === true };
-    }
-  }
-  return undefined;
-}
-
 /**
  * The switch for the engine's pull of the files `paths` lists: GH_FILES_ENABLED
  * from 1.1.146 (where GH_ENABLED pulls the regulator policy folder
@@ -727,7 +783,9 @@ async function runPreflight(
   app: AdvisorApp,
   installMode: 'upgrade-existing' | 'fresh-release',
   builtinLicense = false,
-  reportsToLog10x = false
+  reportsToLog10x = false,
+  knownExisting?: ExistingRelease,
+  beside?: BesideRelease
 ): Promise<PreflightCheck[]> {
   const checks: PreflightCheck[] = [];
 
@@ -763,6 +821,12 @@ async function runPreflight(
         ? `detected \`${existing}\`: Reporter runs in parallel, no conflict`
         : 'no forwarder found in the cluster: the Reporter brings its own Fluent Bit',
     });
+  } else if (beside) {
+    checks.push({
+      name: 'forwarder alignment',
+      status: 'ok',
+      detail: `\`${beside.existing.name}\` in \`${beside.existing.namespace}\` runs ${spec?.label ?? forwarder} and stays as it is: the plan installs a second release beside it`,
+    });
   } else {
     checks.push({
       name: 'forwarder alignment',
@@ -786,7 +850,13 @@ async function runPreflight(
   const releaseExists = snapshot.kubectl.helmReleases.some(
     (h) => h.name === releaseName && h.namespace === namespace
   );
-  if (installMode === 'upgrade-existing') {
+  if (installMode === 'upgrade-existing' && !releaseExists && knownExisting && snapshot.kubectl.helmReleases.length === 0) {
+    checks.push({
+      name: 'existing release for upgrade',
+      status: 'unknown',
+      detail: `this plan upgrades \`${releaseName}\` in \`${namespace}\` in-place with --reuse-values; \`helm -n ${namespace} status ${releaseName}\` shows whether it exists`,
+    });
+  } else if (installMode === 'upgrade-existing') {
     checks.push({
       name: 'existing release for upgrade',
       status: releaseExists ? 'ok' : 'fail',
@@ -896,6 +966,8 @@ function buildInstallSteps(opts: {
   policyGit?: PolicyGitDelivery;
   cribl?: CriblPlanOptions;
   splunk?: SplunkHecOptions;
+  /** The release this one runs beside, and the namespace it reads. */
+  beside?: BesideRelease;
 }): PlanStep[] {
   const {
     spec,
@@ -913,6 +985,7 @@ function buildInstallSteps(opts: {
     airgapped,
     isDemoLicense,
     installMode,
+    beside,
   } = opts;
   const builtinLicense = !opts.licenseJwt && opts.builtinLicense === true;
   const licenseJwt = opts.licenseJwt ?? 'REPLACE_WITH_LICENSE_JWT';
@@ -923,12 +996,16 @@ function buildInstallSteps(opts: {
   const podsOf = app === 'receiver' ? spec.podsOf ?? spec.label : 'Reporter';
   const licenseStep = !builtinLicense && (isDemoLicense === false || (app === 'receiver' && !!opts.licenseJwt));
 
+  if (beside) steps.push(recordExistingStep(beside));
+
   // The helm-repo step is only needed for fresh-release installs.
   // upgrade-existing means the user installed from this chart before,
   // so the repo is already added — `helm upgrade --reuse-values` would
   // resolve the chart from the locally cached repo. Skipping the step
   // keeps the plan focused on what's NEW (the receiver overlay).
-  if (installMode === 'fresh-release') {
+  // A second release names the repository in its install command, so the reader's
+  // own repository entries stay as they are.
+  if (installMode === 'fresh-release' && !beside) {
     steps.push({
       title: `Add the ${app === 'reporter' ? 'Log10x' : spec.label.replace(' Collector', '')} Helm repository`,
       rationale: `Helm needs the repository that publishes the \`${spec.chartRef}\` chart.`,
@@ -1009,7 +1086,7 @@ function buildInstallSteps(opts: {
   }
 
   if (spec.preInstallSteps) {
-    steps.push(...spec.preInstallSteps({ releaseName, namespace, destination, outputHost, awsRegion, optimize, installMode: opts.installMode, splunk: opts.splunk }));
+    steps.push(...spec.preInstallSteps({ releaseName, namespace, destination, outputHost, awsRegion, optimize, installMode: opts.installMode, splunk: opts.splunk, beside }));
   }
 
   const valuesFile = `${releaseName}-values.yaml`;
@@ -1035,6 +1112,7 @@ function buildInstallSteps(opts: {
       installMode,
       cribl: opts.cribl,
       splunk: opts.splunk,
+      beside,
       ...(app === 'receiver' ? { engineOptions: opts.engineOptions, engineEnv: opts.engineEnv, policyGit: opts.policyGit } : {}),
     }),
     language: 'yaml' as const,
@@ -1054,13 +1132,14 @@ function buildInstallSteps(opts: {
         licenseSecretKey,
         builtinLicense,
         splunk: opts.splunk,
+        beside,
         ...(app === 'receiver' ? { engineOptions: opts.engineOptions, engineEnv: opts.engineEnv, policyGit: opts.policyGit } : {}),
       })
     : [];
   const allFiles = [valuesPlanFile, ...extraFiles];
   steps.push({
     title: extraFiles.length > 0 ? 'Write the Helm values and kustomize files' : 'Write the Helm values file',
-    rationale: valuesRationale({ spec, app, releaseName, destination, optimize, outputHost, splunkHecToken, splunk: opts.splunk, extraFiles: extraFiles.length > 0, steps }),
+    rationale: valuesRationale({ spec, app, releaseName, destination, optimize, outputHost, splunkHecToken, splunk: opts.splunk, extraFiles: extraFiles.length > 0, steps, beside }),
     files: allFiles,
     commands: [],
   });
@@ -1093,7 +1172,16 @@ function buildInstallSteps(opts: {
     const splunkHecTest = app === 'receiver' && destination === 'splunk' && optimize && (spec.label === 'Fluent Bit' || spec.label === 'Fluentd');
     steps.push({
       title: app === 'reporter' ? 'Install the Log10x Reporter' : `Install ${podsOf === 'Collector' ? 'the Collector' : podsOf} with the Receiver`,
-      rationale: splunkHecTest
+      rationale: beside
+        ? `Installs the \`${spec.chartRef}\` chart as release \`${releaseName}\` beside \`${beside.existing.name}\`, which keeps running as it does today.` +
+          (extraHelmFlags.length > 0 ? ' The kustomize post-renderer adds the Receiver.' : '') +
+          (destination === 'mock'
+            ? ` From here until the teardown, both releases read the container logs of \`${beside.logsNamespace}\`.`
+            : ` From here until the teardown, the container logs of \`${beside.logsNamespace}\` are sent twice, once by each release.`) +
+          (splunkHecTest
+            ? ` A search of \`${ci}\` without \`tx\` shows the compact events, and through \`tx\` the original ones.`
+            : '')
+        : splunkHecTest
         ? `Installs ${spec.label} as a DaemonSet that reads every node's container logs and sends them to Splunk as compact events. ` +
           `The events go to \`${ci}\` and their templates to \`tenx_dml\`, which Splunk counts against the license while the test runs; ` +
           `a search of \`${ci}\` without \`tx\` shows the compact events, and through \`tx\` the original ones.`
@@ -1103,7 +1191,7 @@ function buildInstallSteps(opts: {
             (extraHelmFlags.length > 0 ? ' The kustomize post-renderer adds the Receiver.' : ''),
       commands: [
         ...extraInstallCmds,
-        `helm upgrade --install ${releaseName} ${spec.chartRef} \\\n  -n ${namespace} --create-namespace \\\n  -f ${valuesFile}${helmFlagSuffix}`,
+        `helm upgrade --install ${releaseName} ${beside ? `${spec.chartRef.split('/').pop()} \\\n  --repo ${spec.helmRepo}` : spec.chartRef} \\\n  -n ${namespace} --create-namespace \\\n  -f ${valuesFile}${helmFlagSuffix}`,
       ],
     });
   }
@@ -1230,6 +1318,7 @@ function valuesRationale(o: {
   splunk?: SplunkHecOptions;
   extraFiles: boolean;
   steps: PlanStep[];
+  beside?: BesideRelease;
 }): string {
   if (o.app === 'reporter') {
     return `The values name the Reporter runtime \`${o.releaseName}\` and set its license and metrics outputs.`;
@@ -1270,6 +1359,7 @@ function valuesRationale(o: {
       parts.push(`In both Splunk outputs, ${fills.length > 0 ? `replace ${fills.join(' and ')}, and ` : ''}for a lab HEC with Splunk's self-signed certificate set ${tls}.`);
     }
   }
+  if (o.beside) parts.push(`The pods read the container logs of the namespace \`${o.beside.logsNamespace}\` and of no other.`);
   return parts.join(' ');
 }
 
@@ -1303,6 +1393,9 @@ function buildTeardownSteps(
     changesReceiver: boolean;
     created: ReturnType<typeof createdOutsideRelease>;
     compactIndex?: string;
+    beside?: BesideRelease;
+    /** What stays at the destination, as a sentence after the uninstall's. */
+    leftover?: string;
   }
 ): PlanStep[] {
   const { created } = opts;
@@ -1364,7 +1457,7 @@ function buildTeardownSteps(
         }
       : {
           title: 'Uninstall the Helm release',
-          rationale: uninstall,
+          rationale: opts.beside ? `${uninstall} \`${opts.beside.existing.name}\` keeps running.${opts.leftover ?? ''}` : uninstall,
           commands: [
             `helm -n ${namespace} uninstall ${releaseName}`,
             `# Waits until the pods are gone.\nkubectl -n ${namespace} wait --for=delete pod -l ${selectorLabel} --timeout=180s`,
@@ -1386,9 +1479,11 @@ function buildTeardownSteps(
     title: opts.upgradedExisting ? 'Verify the Receiver is gone' : 'Verify the release and its objects are gone',
     rationale: opts.upgradedExisting
       ? `Each command prints nothing once the ${opts.podsOf} pods run without the Receiver and what the plan created is deleted.`
-      : 'Each command prints nothing, or `No resources found`, once nothing remains.',
+      : 'Each command prints nothing, or `No resources found`, once nothing remains.' +
+        (opts.beside ? ` The namespace \`${namespace}\` stays: where nothing else uses it, \`kubectl delete namespace ${namespace}\` removes it.` : ''),
     commands: verify,
   });
+  if (opts.beside) steps.push(compareExistingStep(opts.beside));
   if (created.splunk) steps.push(splunkTeardownStep(opts.compactIndex));
   return steps;
 }

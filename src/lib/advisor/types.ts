@@ -163,11 +163,13 @@ export interface AdvisePlan {
    *     New release name + namespace. Used by the Reporter path (parallel
    *     DaemonSet by design) and by Receiver as a fallback when no helm-
    *     managed forwarder is detected.
+   *   - 'beside-existing': a second release beside the existing Fluent Bit or
+   *     Fluentd one, which stays as it is.
    */
-  installMode?: 'upgrade-existing' | 'fresh-release';
+  installMode?: 'upgrade-existing' | 'fresh-release' | 'beside-existing';
   /**
-   * When installMode === 'upgrade-existing', the detected existing
-   * release name (same as `releaseName`). Surfaced separately so the
+   * The existing release the plan upgrades (same as `releaseName`) or, with
+   * installMode 'beside-existing', leaves as it is. Surfaced separately so the
    * agent can flag "this UPGRADES X" without needing to compare fields.
    */
   existingHelmRelease?: { name: string; namespace: string };

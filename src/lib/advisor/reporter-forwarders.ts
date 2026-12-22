@@ -68,6 +68,7 @@ import {
   splunkHecTrailingModules,
   type SplunkHecOptions,
 } from './splunk-hec-plan.js';
+import { besideDatadogTag, chartFullname, type BesideRelease } from './existing-release.js';
 import { criblPlanSteps, fieldProfileModule, type CriblPlanOptions, type CriblProduct } from './cribl.js';
 import {
   COLLECTOR_CONTRIB_IMAGE,
@@ -263,6 +264,8 @@ export interface ForwarderSpec {
     cribl?: CriblPlanOptions;
     /** Collector compacting for Splunk: the HEC URL, compact index and field profile. */
     splunk?: SplunkHecOptions;
+    /** Fluent Bit and Fluentd: the release this one runs beside, and the namespace it reads. */
+    beside?: BesideRelease;
   }) => string;
   /**
    * Optional: extra files to emit alongside the values.yaml. Used by
@@ -299,6 +302,8 @@ export interface ForwarderSpec {
     policyGit?: PolicyGitDelivery;
     /** Compacting for Splunk: the field profile is the engine's last argument. */
     splunk?: SplunkHecOptions;
+    /** Fluentd: the release this one runs beside. */
+    beside?: BesideRelease;
   }) => import('./types.js').PlanFile[];
   /**
    * Optional: extra command-line flags appended to the
@@ -328,6 +333,8 @@ export interface ForwarderSpec {
     optimize?: boolean;
     installMode?: 'upgrade-existing' | 'fresh-release';
     splunk?: SplunkHecOptions;
+    /** Fluent Bit and Fluentd: the release this one runs beside. */
+    beside?: BesideRelease;
   }) => import('./types.js').PlanStep[];
   /** Verify probes — commands that, collectively, prove data is flowing. */
   verifyProbes: (opts: {
@@ -1178,7 +1185,7 @@ export const RECEIVER_FORWARDER_SPECS: Record<Exclude<ForwarderKind, 'unknown'>,
     hasTenxSidecar: true,
     selectorStyle: 'k8s-recommended',
     selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ namespace, destination, outputHost, awsRegion, splunkHecToken, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, splunk }) => {
+    renderValues: ({ namespace, destination, outputHost, awsRegion, splunkHecToken, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, splunk, beside }) => {
       const splunkCompact = destination === 'splunk' && optimize === true;
       const sidecar = renderLog10xSidecar({
         engineOptions,
@@ -1201,14 +1208,28 @@ export const RECEIVER_FORWARDER_SPECS: Record<Exclude<ForwarderKind, 'unknown'>,
         ),
         ...(splunkCompact ? { trailingModules: splunkHecTrailingModules(splunk) } : {}),
       });
-      const destOutput = renderFluentBitDestinationOutput(destination, outputHost, splunkHecToken, optimize, splunk, awsRegion);
+      const destOutput = renderFluentBitDestinationOutput(destination, outputHost, splunkHecToken, optimize, splunk, awsRegion, beside);
       const destFilters = renderFluentBitDestinationFilters(destination, optimize, splunk);
       // Splunk compact mode compacts the `log` value, so a JSON log line stays
       // in `log` instead of being merged into the record and removed.
       const mergeLog = splunkCompact
         ? '        Merge_Log Off'
         : '        Merge_Log On\n        Keep_Log Off';
-      return `# Receiver overlay for Fluent Bit (upstream fluent/fluent-bit chart).
+      const header = beside
+        ? `# Values of ${beside.releaseName}, a second Fluent Bit release with the Log10x Receiver
+# (upstream fluent/fluent-bit chart). It reads the container logs of the
+# namespace ${beside.logsNamespace}. ${beside.existing.name} keeps its own values.
+
+${sidecar.replace(/^# Helm replaces lists whole.*\n/gm, '')}
+
+# A Fluent Bit with K8S-Logging.Exclude On skips the output of these pods.
+podAnnotations:
+  fluentbit.io/exclude: "true"
+
+# Each event passes through the Receiver once: Fluent Bit tails the container
+# logs as kube.*, keeping its read positions and buffers inside the pod,
+`
+        : `# Receiver overlay for Fluent Bit (upstream fluent/fluent-bit chart).
 # Layer on top of your existing values:
 #   helm upgrade --install <release> fluent/fluent-bit \\
 #     -f your-existing-fluent-bit-values.yaml \\
@@ -1219,7 +1240,8 @@ ${sidecar}
 # Replaces the service settings, inputs, filters and outputs of the release's
 # config, or of the chart's default one, so each event passes through the
 # Receiver once: Fluent Bit tails the container logs as kube.*,
-# sends them to the Receiver on 127.0.0.1:24224, takes them back on :24225
+`;
+      return `${header}# sends them to the Receiver on 127.0.0.1:24224, takes them back on :24225
 # as tenx.*, and sends tenx.* to the destination.
 config:
   service: |
@@ -1253,9 +1275,9 @@ config:
   inputs: |
     [INPUT]
         Name tail
-        Path /var/log/containers/*.log
-        # The logs of these pods themselves, which would feed back.
-        Exclude_Path ${ownLogGlobs('fluent-bit', namespace).join(',')}
+        Path ${containerLogPath(beside)}
+        # The logs of ${beside ? 'Fluent Bit and the Receiver' : 'these pods'} themselves, which would feed back.
+        Exclude_Path ${ownLogGlobs('fluent-bit', beside?.logsNamespace ?? namespace).join(',')}
 ${splunkCompact ? '        Path_Key source\n' : ''}        multiline.parser docker, cri
         Tag kube.*
         Mem_Buf_Limit 5MB
@@ -1316,10 +1338,10 @@ ${destFilters}
 ${destOutput}
 `;
     },
-    preInstallSteps: ({ namespace, destination, outputHost, awsRegion, optimize, splunk }) =>
+    preInstallSteps: ({ namespace, destination, outputHost, awsRegion, optimize, splunk, beside }) =>
       destination === 'splunk' && optimize === true
         ? [splunkHecPrepareStep('Fluent Bit', splunk?.compactIndex)]
-        : logOutputSteps({ destination, outputHost, awsRegion, namespace, forwarderLabel: 'Fluent Bit' }),
+        : logOutputSteps({ destination, outputHost, awsRegion, namespace, forwarderLabel: 'Fluent Bit', beside }),
     verifyProbes: ({ releaseName, namespace, destination, optimize, splunk }) => {
       const sel = k8sRecommendedSelector(releaseName);
       const probes: VerifyProbe[] = [
@@ -1376,8 +1398,8 @@ ${destOutput}
     hasTenxSidecar: true,
     selectorStyle: 'k8s-recommended',
     selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ namespace, destination, outputHost, awsRegion, splunkHecToken, optimize, installMode, splunk }) => {
-      const destOutput = renderFluentdDestinationOutput(destination, outputHost, splunkHecToken, optimize, splunk, awsRegion);
+    renderValues: ({ namespace, destination, outputHost, awsRegion, splunkHecToken, optimize, installMode, splunk, beside }) => {
+      const destOutput = renderFluentdDestinationOutput(destination, outputHost, splunkHecToken, optimize, splunk, awsRegion, beside);
       const access = logOutputAccess(destination, outputHost);
       const accessVolumes = accessVolumeLines(access, '  ');
       // Shared fileConfigs body — used by both modes. Routes through
@@ -1390,9 +1412,9 @@ ${destOutput}
     <source>
       @type tail
       @id in_tail_container_logs
-      path /var/log/containers/*.log${pathKey}
-      # The logs of these pods themselves, which would feed back.
-      exclude_path ${JSON.stringify(ownLogGlobs('fluentd', namespace))}
+      path ${containerLogPath(beside)}${pathKey}
+      # The logs of ${beside ? 'Fluentd and the Receiver' : 'these pods'} themselves, which would feed back.
+      exclude_path ${JSON.stringify(ownLogGlobs('fluentd', beside?.logsNamespace ?? namespace))}
       # The position file stays in the pod, so an uninstall leaves nothing
       # on the node.
       pos_file /fluentd/log/containers.log.pos
@@ -1552,7 +1574,15 @@ ${indent(destOutput, 6)}
 # inputs.
 ${fileConfigsBlock}`;
       }
-      return `# Receiver overlay for Fluentd (upstream fluent/fluentd chart).
+      const header = beside
+        ? `# Values of ${beside.releaseName}, a second Fluentd release with the Log10x Receiver
+# (upstream fluent/fluentd chart). It reads the container logs of the
+# namespace ${beside.logsNamespace}. ${beside.existing.name} keeps its own values.
+# The upstream chart has no extraContainers hook, so a kustomize
+# post-renderer (see tenx-kustomize/ files) adds the Receiver to the
+# rendered manifest.
+`
+        : `# Receiver overlay for Fluentd (upstream fluent/fluentd chart).
 # Layered with a kustomize post-renderer (see tenx-kustomize/ files):
 # the upstream chart has no extraContainers hook, so a Strategic Merge
 # Patch adds the Receiver to the rendered manifest.
@@ -1563,7 +1593,8 @@ ${fileConfigsBlock}`;
 #     -n <namespace> --create-namespace \\
 #     -f <release>-values.yaml \\
 #     --post-renderer ./tenx-kustomize/post-render.sh
-
+`;
+      return `${header}
 kind: DaemonSet
 
 ${destination === 'cloudwatch'
@@ -1614,9 +1645,9 @@ podSecurityPolicy:
 # on :24225 and writes them to your destinations.
 ${fileConfigsBlock}`;
     },
-    renderExtraFiles: ({ releaseName, destination, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, engineOptions, engineEnv, policyGit, splunk }) => {
+    renderExtraFiles: ({ releaseName, destination, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, engineOptions, engineEnv, policyGit, splunk, beside }) => {
       const splunkCompact = destination === 'splunk' && optimize === true;
-      const deploymentName = `${releaseName}-fluentd`;
+      const deploymentName = beside ? chartFullname(releaseName, 'fluentd') : `${releaseName}-fluentd`;
       // engine args for the sidecar — same convention as
       // renderLog10xSidecar but inline because the patch YAML lives
       // outside the values file. Each list item is indented to match
@@ -1747,10 +1778,10 @@ bash "%~dp0post-render.sh"
     },
     extraInstallCommands: () => ['chmod +x tenx-kustomize/post-render.sh'],
     extraHelmFlags: () => ['--post-renderer ./tenx-kustomize/post-render.sh'],
-    preInstallSteps: ({ namespace, destination, outputHost, awsRegion, optimize, splunk }) =>
+    preInstallSteps: ({ namespace, destination, outputHost, awsRegion, optimize, splunk, beside }) =>
       destination === 'splunk' && optimize === true
         ? [splunkHecPrepareStep('Fluentd', splunk?.compactIndex)]
-        : logOutputSteps({ destination, outputHost, awsRegion, namespace, forwarderLabel: 'Fluentd' }),
+        : logOutputSteps({ destination, outputHost, awsRegion, namespace, forwarderLabel: 'Fluentd', beside }),
     verifyProbes: ({ releaseName, namespace, destination, optimize, splunk }) => {
       const sel = k8sRecommendedSelector(releaseName);
       const probes: VerifyProbe[] = [
@@ -3024,6 +3055,11 @@ function ownLogGlobs(container: string, namespace = '*'): string[] {
   return [container, 'log10x'].map((c) => `/var/log/containers/*_${namespace}_${c}-*.log`);
 }
 
+/** The container logs a release reads: every namespace's, or one beside an existing release. */
+function containerLogPath(beside?: BesideRelease): string {
+  return beside ? `/var/log/containers/*_${beside.logsNamespace}_*.log` : '/var/log/containers/*.log';
+}
+
 // Exclude all known log-forwarder container logs from the tail input.
 // Without this, every forwarder on a node tails every OTHER forwarder's
 // output, producing runaway recursion where each event contains all the
@@ -3164,6 +3200,7 @@ function renderFluentBitDestinationOutput(
   optimize?: boolean,
   splunk?: SplunkHecOptions,
   awsRegion?: string,
+  beside?: BesideRelease,
 ): string {
   const compactIndex = splunk?.compactIndex;
   if (destination === 'mock') {
@@ -3177,7 +3214,7 @@ function renderFluentBitDestinationOutput(
   }
   if (destination === 'elasticsearch') {
     const e = elasticsearchEndpoint(outputHost);
-    return `    # Writes the daily indices logstash-YYYY.MM.DD.
+    return `    # Writes the daily indices ${beside?.releaseName ?? 'logstash'}-YYYY.MM.DD.
     [OUTPUT]
         Name es
         Match tenx.*
@@ -3188,7 +3225,8 @@ function renderFluentBitDestinationOutput(
         TLS On
         TLS.Verify On
         TLS.CA_File ${LOG_OUTPUT_DIR}/ca.crt` : ''}
-        Logstash_Format On
+        Logstash_Format On${beside ? `
+        Logstash_Prefix ${beside.releaseName}` : ''}
         # Elasticsearch 8 refuses a document type; 7 accepts its absence.
         Suppress_Type_Name On
         # Elasticsearch reads a dot in a name as an object, so the labels app
@@ -3262,7 +3300,9 @@ ${fields}
         Host ${dd.host}
         Port ${dd.port}
         TLS ${dd.scheme === 'https' ? 'On' : 'Off'}
-        apikey \${DD_API_KEY}
+        apikey \${DD_API_KEY}${beside ? `
+        # Tells these events from those of ${beside.existing.name}.
+        dd_tags ${besideDatadogTag(beside.releaseName)}` : ''}
         Retry_Limit False
         storage.total_limit_size 1G`;
   }
@@ -3273,7 +3313,7 @@ ${fields}
         region ${awsRegion ?? DEFAULT_AWS_REGION}
         log_group_name ${cloudwatchLogGroup(outputHost)}
         # One stream per node and log file.
-        log_stream_prefix \${K8S_NODE_NAME}-
+        log_stream_prefix ${beside ? `${beside.releaseName}-` : ''}\${K8S_NODE_NAME}-
         auto_create_group On
         Retry_Limit False
         storage.total_limit_size 1G`;
@@ -3383,6 +3423,7 @@ function renderFluentdDestinationOutput(
   optimize?: boolean,
   splunk?: SplunkHecOptions,
   awsRegion?: string,
+  beside?: BesideRelease,
 ): string {
   const compactIndex = splunk?.compactIndex;
   if (destination === 'mock') {
@@ -3393,7 +3434,7 @@ function renderFluentdDestinationOutput(
   }
   if (destination === 'elasticsearch') {
     const e = elasticsearchEndpoint(outputHost);
-    return `# Writes the daily indices logstash-YYYY.MM.DD.
+    return `# Writes the daily indices ${beside?.releaseName ?? 'logstash'}-YYYY.MM.DD.
 <match **>
   @type elasticsearch
   @id ${FLUENTD_DESTINATION_ID}
@@ -3404,7 +3445,8 @@ function renderFluentdDestinationOutput(
   password "#{ENV['ES_PASSWORD']}"
   ssl_verify true
   ca_file ${LOG_OUTPUT_DIR}/ca.crt` : ''}
-  logstash_format true
+  logstash_format true${beside ? `
+  logstash_prefix ${beside.releaseName}` : ''}
   suppress_type_name true
   # Fluentd starts, and reads logs, while Elasticsearch is away. Version 8 names
   # no document type in its requests, which 7 accepts too.
@@ -3508,7 +3550,8 @@ ${lifted}
     timestamp \${(time.to_f * 1000).round}
     ddsource ${fluentdOwnField('ddsource')}
     service ${fluentdOwnField('service')}
-    hostname "#{ENV['K8S_NODE_NAME']}"
+    hostname "#{ENV['K8S_NODE_NAME']}"${beside ? `
+    ddtags ${besideDatadogTag(beside.releaseName)}` : ''}
   </record>
 </filter>
 <match **>
@@ -3533,7 +3576,7 @@ ${fluentdDiskBuffer(FLUENTD_DESTINATION_ID, '1s', ['chunk_limit_records 1000', '
   region ${awsRegion ?? DEFAULT_AWS_REGION}
   log_group_name ${cloudwatchLogGroup(outputHost)}
   # One stream per node.
-  log_stream_name "#{ENV['K8S_NODE_NAME']}"
+  log_stream_name "${beside ? `${beside.releaseName}-` : ''}#{ENV['K8S_NODE_NAME']}"
   auto_create_stream true
 ${fluentdDiskBuffer(FLUENTD_DESTINATION_ID, '5s')}
 </match>`;

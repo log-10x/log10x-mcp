@@ -205,6 +205,8 @@ export function logOutputSteps(o: {
   namespace: string;
   forwarderLabel: string;
   awsRegion?: string;
+  /** A second release writes indices named after it. */
+  beside?: { releaseName: string };
 }): PlanStep[] {
   const ns = o.namespace;
   const prompts = 'Run the command in your own terminal: it asks for each value and keeps it out of terminal history.';
@@ -220,7 +222,7 @@ export function logOutputSteps(o: {
           // Filebeat and Logstash load an index template and a lifecycle policy as they start.
           (o.forwarderLabel === 'Filebeat' || o.forwarderLabel === 'Logstash'
             ? 'The user needs the `write`, `create_index` and `manage` privileges on the log indices and the `monitor`, `manage_index_templates` and `manage_ilm` cluster privileges. '
-            : 'The user needs the `write`, `create_index`, `auto_configure` and `view_index_metadata` privileges on the log indices and the `monitor` cluster privilege. ') +
+            : 'The user needs the `write`, `create_index`, `auto_configure` and `view_index_metadata` privileges on ' + (o.beside ? `the indices \`${o.beside.releaseName}-*\`` : 'the log indices') + ' and the `monitor` cluster privilege. ') +
           prompts,
         commands: [
           '# The CA file is config/certs/http_ca.crt for the certificate Elasticsearch 8 creates, the CA of your own certificate, or your system\'s CA bundle for a public one.',

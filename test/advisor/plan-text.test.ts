@@ -45,7 +45,7 @@ const SPLUNK_OPTS = {
 
 function splunkUpgradePlan(forwarder: 'fluentbit' | 'fluentd'): Promise<AdvisePlan> {
   const [container, chart] = forwarder === 'fluentbit' ? ['fluent-bit', 'fluent-bit-0.50.0'] : ['fluentd', 'fluentd-0.5.0'];
-  return buildReporterPlan({ snapshot: upgradeSnapshot(forwarder, container, chart), app: 'receiver', forwarder, ...SPLUNK_OPTS });
+  return buildReporterPlan({ snapshot: upgradeSnapshot(forwarder, container, chart), app: 'receiver', forwarder, existingReleaseRoute: 'in-place', ...SPLUNK_OPTS });
 }
 
 function splunkPlan(forwarder: ForwarderKind): Promise<AdvisePlan> {
@@ -377,7 +377,7 @@ test('the Reporter plan names the Reporter and deletes no Secret it did not crea
 });
 
 test('the teardown of an upgrade rolls the release back and uninstalls nothing', async () => {
-  const plan = await buildReporterPlan({ snapshot: upgradeSnapshot('fluentbit', 'fluent-bit', 'fluent-bit-0.50.0'), app: 'receiver', forwarder: 'fluentbit', destination: 'mock', builtinLicense: true, backends: [] });
+  const plan = await buildReporterPlan({ snapshot: upgradeSnapshot('fluentbit', 'fluent-bit', 'fluent-bit-0.50.0'), app: 'receiver', forwarder: 'fluentbit', existingReleaseRoute: 'in-place', destination: 'mock', builtinLicense: true, backends: [] });
   assert.equal(plan.installMode, 'upgrade-existing');
   const upgrade = plan.install.find((s) => s.title === 'Upgrade the Fluent Bit release')!.commands.join('\n');
   assert.match(upgrade, /\[ -s fb-revision-before-receiver \] \|\| helm -n logging status fb .* > fb-revision-before-receiver/);
@@ -398,7 +398,7 @@ test('advise_install: a Fluent Bit Receiver with log_destination splunk gets the
   putSnapshot(snap);
   const out = await executeAdviseInstall(
     {
-      snapshot_id: 'plan-text-fb-splunk', app: 'receiver', forwarder: 'fluentbit', log_destination: 'splunk',
+      snapshot_id: 'plan-text-fb-splunk', app: 'receiver', forwarder: 'fluentbit', existing_release_route: 'in-place', log_destination: 'splunk',
       splunk: { hec_url: 'https://hec.corp.internal:8088/services/collector', compact_index: 'zz_idx', sourcetype: 'zz:type' },
       backends: ['prometheus'], backend_credentials: { prometheus: { secretName: 'prom-creds' } }, airgapped: false, license_source: 'builtin',
     } as never,
@@ -627,10 +627,10 @@ test('fluentd: a plan for an existing release is refused, and a new release name
   assert.equal(refused.install.length, 0);
   assert.ok(refused.blockers.some((b) => /would replace its sources, filters and outputs\. Pass a new `release_name`/.test(b)));
   const beside = await buildReporterPlan({
-    snapshot: upgradeSnapshot('fluentd', 'fluentd', 'fluentd-0.5.0'), app: 'receiver', forwarder: 'fluentd', releaseName: 'tenx-lab', ...SPLUNK_OPTS,
+    snapshot: upgradeSnapshot('fluentd', 'fluentd', 'fluentd-0.5.0'), app: 'receiver', forwarder: 'fluentd', releaseName: 'tenx-lab', logsNamespace: 'shop', ...SPLUNK_OPTS,
   });
   assert.deepEqual(beside.blockers, []);
-  assert.equal(beside.installMode, 'fresh-release');
+  assert.equal(beside.installMode, 'beside-existing');
 });
 
 test('advise_install: a Fluentd Receiver with log_destination splunk gets the Splunk compact plan', async () => {
@@ -672,7 +672,7 @@ for (const [name, splunk, refusal] of [
     const call = async (extra: Record<string, unknown>) =>
       String(((await executeAdviseInstall({ snapshot_id: snap.snapshotId, ...extra } as never, {} as never)).data as Record<string, unknown>).markdown);
     const first = await call({
-      app: 'receiver', forwarder: 'fluentbit', log_destination: 'splunk', splunk: { compact_index: 'zz_idx', ...splunk },
+      app: 'receiver', forwarder: 'fluentbit', existing_release_route: 'in-place', log_destination: 'splunk', splunk: { compact_index: 'zz_idx', ...splunk },
       backends: ['prometheus'], backend_credentials: { prometheus: { secretName: 'prom-creds' } }, airgapped: false, license_source: 'builtin',
     });
     assert.match(first, refusal);
