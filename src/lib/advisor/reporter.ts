@@ -1247,28 +1247,25 @@ function valuesRationale(o: {
   } else {
     parts.push(`The values run the Receiver in each ${label} pod, pass every event through it, and send the events it returns to ${dest}.`);
   }
-  const secretStep = (name: string): number => o.steps.findIndex((s) => s.commands.some((c) => c.includes(`create secret generic ${name} `))) + 1;
+  const creates = (secret: string): boolean => o.steps.some((s) => s.commands.some((c) => c.includes(`create secret generic ${secret} `)));
   for (const [name, text] of [
     [ELASTICSEARCH_SECRET, 'The login and the certificate authority come from'],
     [DATADOG_SECRET, 'The API key comes from'],
     [CLOUDWATCH_SECRET, 'The access key, if the pods have no IAM role, comes from'],
   ]) {
-    const step = secretStep(name);
-    if (step > 0) parts.push(`${text} the Secret of step ${step}.`);
+    if (creates(name)) parts.push(`${text} the Secret \`${name}\`.`);
   }
   if (o.destination === 'splunk' && o.optimize) {
-    const stepOf = (title: string): number => o.steps.findIndex((s) => s.title === title) + 1;
     if (label === 'Collector') {
-      const secret = secretStep(HEC_TOKEN_SECRET);
       parts.push(
         `Template records go to \`tenx_dml\` and compact events to \`${o.splunk?.compactIndex ?? COMPACT_INDEX_PLACEHOLDER}\`` +
-          (secret > 0 ? `, with the HEC token from the Secret of step ${secret}.` : '.')
+          (creates(HEC_TOKEN_SECRET) ? `, with the HEC token from the Secret \`${HEC_TOKEN_SECRET}\`.` : '.')
       );
     } else {
-      const prep = stepOf('Prepare Splunk');
+      const newToken = o.steps.some((s) => s.title === 'Prepare Splunk');
       const fills: string[] = [];
       if (isExampleHost(o.outputHost)) fills.push(`\`${o.outputHost ?? 'splunk-hec.example.com'}\` with the HEC host`);
-      if (isHecTokenPlaceholder(o.splunkHecToken)) fills.push(`\`${hecTokenInValues(o.splunkHecToken)}\` with the token${prep > 0 ? ` of step ${prep}` : ''}`);
+      if (isHecTokenPlaceholder(o.splunkHecToken)) fills.push(`\`${hecTokenInValues(o.splunkHecToken)}\` with the ${newToken ? 'HEC token created in Splunk Web' : 'HEC token'}`);
       const tls = label === 'Fluentd' ? '`tls_verify_mode none`' : '`TLS.Verify Off`';
       parts.push(`In both Splunk outputs, ${fills.length > 0 ? `replace ${fills.join(' and ')}, and ` : ''}for a lab HEC with Splunk's self-signed certificate set ${tls}.`);
     }

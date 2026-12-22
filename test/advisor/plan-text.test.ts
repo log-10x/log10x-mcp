@@ -181,7 +181,7 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
     const tls = fw === 'fluentbit' ? '`TLS.Verify Off`' : '`tls_verify_mode none`';
     assert.equal(
       plan.install[values].rationale.split('. ')[1],
-      `In both Splunk outputs, replace \`splunk.example.com\` with the HEC host and \`<HEC token>\` with the token of step ${prep + 1}, and for a lab HEC with Splunk's self-signed certificate set ${tls}.`
+      `In both Splunk outputs, replace \`splunk.example.com\` with the HEC host and \`<HEC token>\` with the HEC token created in Splunk Web, and for a lab HEC with Splunk's self-signed certificate set ${tls}.`
     );
     const valuesText = plan.install[values].files!.map((f) => f.contents).join('\n');
     if (fw === 'fluentbit') {
