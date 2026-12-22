@@ -10,10 +10,8 @@ import assert from 'node:assert/strict';
 import {
   heavyForwarderFiles,
   perHostFiles,
-  splunkUfPlanParts,
   splunkUfRecipe,
   SPLUNK_UF_PLACEMENTS,
-  SPLUNK_UF_PLACEMENTS_WITH_PLAN,
   SPLUNK_UF_DOC_URL,
   SPLUNK_UF_HF_DOC_URL,
 } from '../../src/lib/advisor/splunk-uf.js';
@@ -34,7 +32,8 @@ const HF_FLUENT_BIT_BACK = "[SERVICE]\n    Flush                      1\n    HTT
 const HF_MKDIR = "mkdir -p /opt/tenx/fluent-bit-state /opt/tenx/compact/events/win /opt/tenx/compact/templates\n";
 const HF_DOCKER_RUN = "docker run -d --name tenx-fluentbit-back \\\n  -v /opt/tenx/fluent-bit-back:/fluent-bit/etc:ro -v /opt/tenx/fluent-bit-state:/opt/tenx/fluent-bit-state \\\n  -v /opt/tenx/compact:/opt/tenx/compact fluent/fluent-bit:5.1.5\ndocker run -d --name tenx-receiver-win --network container:tenx-fluentbit-back log10x/edge-10x:1.1.183 \\\n  @run/input/forwarder/fluentbit @apps/receiver receiverOptimize true varMaxRecurIndexes 0 timestampZone UTC \\\n  timestampMaxPerObject 1 groupJoinLines false fluentbitInputPort 24224 fluentbitOutputHost 127.0.0.1 \\\n  fluentbitOutputPort 24225 fluentbitInputMessageField event @run/fields/windows-security-xml.yaml\ndocker run -d --name tenx-fluentbit --network container:tenx-fluentbit-back \\\n  -v /opt/tenx/fluent-bit:/fluent-bit/etc:ro -v /opt/tenx/fluent-bit-state:/opt/tenx/fluent-bit-state \\\n  -v /opt/tenx/rfs:/opt/tenx/rfs:ro fluent/fluent-bit:5.1.5\n";
 const HF_INPUTS = "[monitor:///opt/tenx/compact/events/win]\nsourcetype = tenx_encoded\nindex = <index>\ncrcSalt = <SOURCE>\n\n[monitor:///opt/tenx/compact/templates]\nsourcetype = tenx_dml_raw_json\nindex = tenx_dml\ncrcSalt = <SOURCE>\n";
-const HF_COMPACT_CLEAN = "curl -sk -K /opt/tenx/splunk-auth \\\n  \"https://localhost:8089/services/admin/inputstatus/TailingProcessor:FileStatus?output_mode=json\" |\n  python3 -c 'import json, sys\nfor path, status in json.load(sys.stdin)[\"entry\"][0][\"content\"][\"inputs\"].items():\n    if status.get(\"type\") == \"finished reading\":\n        print(path)' > /opt/tenx/compact-finished.txt\nfind /opt/tenx/compact -type f -mmin +\"$MINUTES\" | grep -Fx -f /opt/tenx/compact-finished.txt |\n  while read -r f; do rm -f \"$f\"; done\n";
+// The clean-up script, which stops with a message when Splunk refuses the login.
+const HF_COMPACT_CLEAN = "status=$(curl -skf -K /opt/tenx/splunk-auth \"https://localhost:8089/services/admin/inputstatus/TailingProcessor:FileStatus?output_mode=json\") || {\n  m=\"The clean-up deleted nothing: Splunk refused the login in /opt/tenx/splunk-auth or did not answer on port 8089.\"\n  echo \"$m\" >&2\n  logger -t tenx-compact-clean \"$m\" 2>/dev/null\n  exit 1\n}\nprintf '%s' \"$status\" | python3 -c 'import json, sys\nfor path, status in json.load(sys.stdin)[\"entry\"][0][\"content\"][\"inputs\"].items():\n    if status.get(\"type\") == \"finished reading\":\n        print(path)' > /opt/tenx/compact-finished.txt\nfind /opt/tenx/compact -type f -mmin +\"$MINUTES\" | grep -Fx -f /opt/tenx/compact-finished.txt |\n  while read -r f; do rm -f \"$f\"; done\n";
 
 
 const DOCS_IMAGE = 'log10x/edge-10x:1.1.183';
@@ -100,7 +99,7 @@ test('per-host plan: the containers mount the folders the Fluent Bit files read 
 });
 
 test('per-host plan: the teardown removes the tail database with its write-ahead files', () => {
-  const rm = commands(splunkUfRecipe({ placement: 'per-host', logPath: '/srv/app/logs/app.log' }).teardown).find((c) => c.startsWith('rm -rf'))!;
+  const rm = commands(splunkUfRecipe({ placement: 'per-host', logPath: '/srv/app/logs/app.log' }).teardown).filter((c) => c.startsWith('rm -rf')).at(-1)!;
   for (const f of ['app.log.db', 'app.log.db-shm', 'app.log.db-wal']) assert.ok(rm.split(' ').includes(`/srv/app/logs/${f}`), f);
 });
 
@@ -121,7 +120,7 @@ test('heavy forwarder files: with the recipe values they equal the recipe blocks
 test('heavy forwarder plan: the mkdir and the three containers are the recipe commands on the pinned image', () => {
   const parts = splunkUfRecipe({ placement: 'heavy-forwarder', fieldProfile: 'windows-security-xml' });
   const cmds = commands(parts.install);
-  const mkdir = words(cmds.find((c) => c.startsWith('mkdir'))!);
+  const mkdir = words(cmds.find((c) => c.startsWith('mkdir -p /opt/tenx/'))!);
   for (const d of words(HF_MKDIR).slice(2)) assert.ok(mkdir.includes(d), d);
   const runs = cmds.filter((c) => c.startsWith('docker run'));
   const docs = HF_DOCKER_RUN.split(/\n(?=docker run)/);
@@ -138,7 +137,7 @@ test('heavy forwarder files: a sourcetype and index fill the route, the tail, th
   assert.equal(f.inputs.contents, HF_INPUTS.replace('events/win', 'events/aws-cloudtrail').replace('<index>', 'cloudtrail'));
   assert.equal(
     f.fluentBit.contents,
-    HF_FLUENT_BIT.replace('sourcetype=XmlWinEventLog', 'sourcetype=aws:cloudtrail').replaceAll('rfs.win.*', 'rfs.aws-cloudtrail.*').replace('tail_win.db', 'tail_aws-cloudtrail.db'),
+    HF_FLUENT_BIT.replace('sourcetype=XmlWinEventLog', 'sourcetype=aws*cloudtrail').replaceAll('rfs.win.*', 'rfs.aws-cloudtrail.*').replace('tail_win.db', 'tail_aws-cloudtrail.db'),
   );
   assert.equal(f.fluentBitBack.contents, HF_FLUENT_BIT_BACK.replace('tenx.rfs.win.*', 'tenx.rfs.aws-cloudtrail.*').replace('events/win', 'events/aws-cloudtrail'));
   assert.match(f.cron.contents, /-mmin \+90 -delete\n.*MINUTES=90 /);
@@ -169,10 +168,8 @@ test('relay lines: neither placement writes the out_file form, so the app reads 
   assert.match('tenx.app.logs: [1794013200.448351000, {"event":"~x"}]', RELAY_LINE);
 });
 
-test('placements: a placement outside the executed set returns no parts, and its recipe links its docs anchor', () => {
-  for (const placement of SPLUNK_UF_PLACEMENTS) {
-    assert.equal(splunkUfPlanParts({ placement }) === undefined, !SPLUNK_UF_PLACEMENTS_WITH_PLAN.has(placement));
-  }
+test('placements: every placement returns its plan parts, and its recipe links its docs anchor', () => {
+  for (const placement of SPLUNK_UF_PLACEMENTS) assert.ok(splunkUfRecipe({ placement }).install.length > 0, placement);
   assert.ok(splunkUfRecipe({ placement: 'per-host' }).notes[0].includes(SPLUNK_UF_DOC_URL));
   assert.ok(splunkUfRecipe({ placement: 'heavy-forwarder' }).notes[0].includes(SPLUNK_UF_HF_DOC_URL));
 });
@@ -196,14 +193,10 @@ async function advise(args: Record<string, unknown>): Promise<Record<string, any
   return out.data as Record<string, any>;
 }
 
-/** The question that follows the placement answer: host OS when the wizard writes files for the placement, else the plan. */
-function assertAfterPlacement(out: Record<string, any>, placement: string): void {
-  if (SPLUNK_UF_PLACEMENTS_WITH_PLAN.has(placement as never)) {
-    assert.equal(out.mode, 'next_question');
-    assert.equal(out.question_id, 'splunk-uf-host-os');
-  } else {
-    assertPlacementResult(out, placement, () => undefined);
-  }
+/** The question that follows the placement answer. */
+function assertHostOsQuestion(out: Record<string, any>): void {
+  assert.equal(out.mode, 'next_question');
+  assert.equal(out.question_id, 'splunk-uf-host-os');
 }
 
 test('advise_install: splunk-uf starts without a snapshot and asks placement, then host OS, one at a time', async () => {
@@ -215,51 +208,57 @@ test('advise_install: splunk-uf starts without a snapshot and asks placement, th
   assert.deepEqual(q1.shape.choices.map((c: any) => c.value), ['per-host', 'heavy-forwarder']);
 
   const q2 = await advise({ snapshot_id: q1.snapshot_id, splunk_uf: { placement: 'heavy-forwarder' } });
-  assertAfterPlacement(q2, 'heavy-forwarder');
-
-  const plan = await advise({
-    snapshot_id: q1.snapshot_id,
-    splunk_uf: { host_os: 'linux', sourcetype: 'XmlWinEventLog', compact_index: 'wineventlog', field_profile: 'windows-security-xml' },
-  });
-  assertPlacementResult(plan, 'heavy-forwarder', (md) => {
-    assert.match(md, /INGEST_EVAL = \$pd:_destinationKey\$=if\(index=="wineventlog" AND isnull\(tenx_sourcetype\), "rfs:tenx", null\(\)\)/);
-    assert.match(md, /groupJoinLines false fluentbitInputPort 24224 fluentbitOutputHost 127\.0\.0\.1 fluentbitOutputPort 24225 fluentbitInputMessageField event @run\/fields\/windows-security-xml\.yaml/);
-    assert.ok(md.includes(EDGE_MANIFEST_IMAGE));
-  });
+  assertHostOsQuestion(q2);
 });
 
-/** A Linux plan: the recipe files when the placement is in the executed set, else its docs link and no files. */
-function assertPlacementResult(plan: Record<string, any>, placement: string, filled: (md: string) => void): void {
+/** A Linux plan with its files, and its markdown. */
+function linuxPlan(plan: Record<string, any>, placement: string): string {
   assert.equal(plan.mode, 'splunk_uf_plan');
   assert.equal(plan.placement, placement);
   assert.equal(plan.forwarder, 'splunk-uf');
+  assert.equal(plan.ok, true);
+  assert.deepEqual(plan.blockers, []);
   const md = String(plan.markdown);
   assert.doesNotMatch(md, /helm|namespace/i);
-  if (SPLUNK_UF_PLACEMENTS_WITH_PLAN.has(placement as never)) {
-    assert.equal(plan.ok, true);
-    assert.deepEqual(plan.blockers, []);
-    filled(md);
-  } else {
-    assert.equal(plan.ok, false);
-    assert.equal(plan.install_file_count, 0);
-    assert.equal(plan.blockers.length, 1);
-    assert.ok(plan.blockers[0].includes(placement === 'per-host' ? SPLUNK_UF_DOC_URL : SPLUNK_UF_HF_DOC_URL));
-    assert.doesNotMatch(md, /```/);
-  }
+  return md;
 }
+
+test('advise_install: the heavy-forwarder plan fills the route, the Receiver and the clean-up minutes', async () => {
+  const q1 = await advise({ forwarder: 'splunk-uf', splunk_uf: { placement: 'heavy-forwarder' } });
+  assertHostOsQuestion(q1);
+  const plan = await advise({
+    snapshot_id: q1.snapshot_id,
+    splunk_uf: {
+      host_os: 'linux',
+      sourcetype: 'XmlWinEventLog',
+      compact_index: 'wineventlog',
+      field_profile: 'windows-security-xml',
+      cleanup_minutes: 120,
+    },
+  });
+  const md = linuxPlan(plan, 'heavy-forwarder');
+  assert.match(md, /INGEST_EVAL = \$pd:_destinationKey\$=if\(index=="wineventlog" AND isnull\(tenx_sourcetype\), "rfs:tenx", null\(\)\)/);
+  assert.match(md, /\[monitor:\/\/\/opt\/tenx\/compact\/events\/win\]\nsourcetype = tenx_encoded\nindex = wineventlog\n/);
+  assert.match(md, /groupJoinLines false fluentbitInputPort 24224 fluentbitOutputHost 127\.0\.0\.1 fluentbitOutputPort 24225 fluentbitInputMessageField event @run\/fields\/windows-security-xml\.yaml/);
+  assert.match(md, /-mmin \+120 -delete\n\*\/10 \* \* \* \* root MINUTES=120 sh \/opt\/tenx\/compact-clean\.sh\n/);
+  assert.ok(md.includes(EDGE_MANIFEST_IMAGE));
+  assert.ok(md.includes(SPLUNK_UF_HF_DOC_URL));
+  assert.match(md, /Log10x App package, version 1\.4\.5 or later, from Splunkbase/);
+  assert.equal(plan.install_step_count, 6);
+  assert.equal(plan.install_file_count, 11);
+});
 
 test('advise_install: the plan keeps answers across calls and fills the per-host values', async () => {
   const q1 = await advise({ forwarder: 'splunk-uf', splunk_uf: { placement: 'per-host' } });
-  assertAfterPlacement(q1, 'per-host');
+  assertHostOsQuestion(q1);
   await advise({ snapshot_id: q1.snapshot_id, splunk_uf: { compact_index: 'k8s_compact', log_path: '/var/log/pods/app.log' } });
   const plan = await advise({ snapshot_id: q1.snapshot_id, splunk_uf: { host_os: 'linux', sourcetype: '_json', field_profile: 'kubernetes-json' } });
-  assertPlacementResult(plan, 'per-host', (md) => {
-    assert.match(md, /\[monitor:\/\/\/var\/log\/tenx\/app\.log\]\nindex = k8s_compact\nsourcetype = tenx_encoded\n_meta = tenx_sourcetype::_json\n/);
-    assert.match(md, /Path            \/var\/log\/pods\/app\.log\n/);
-    assert.match(md, /groupJoinLines false @run\/fields\/kubernetes-json\.yaml/);
-    assert.equal(plan.install_step_count, 5);
-    assert.equal(plan.install_file_count, 5);
-  });
+  const md = linuxPlan(plan, 'per-host');
+  assert.match(md, /\[monitor:\/\/\/var\/log\/tenx\/app\.log\]\nindex = k8s_compact\nsourcetype = tenx_encoded\n_meta = tenx_sourcetype::_json\n/);
+  assert.match(md, /Path            \/var\/log\/pods\/app\.log\n/);
+  assert.match(md, /groupJoinLines false @run\/fields\/kubernetes-json\.yaml/);
+  assert.equal(plan.install_step_count, 5);
+  assert.equal(plan.install_file_count, 5);
 });
 
 test('advise_install: Windows hosts get the docs link and no files', async () => {
@@ -303,7 +302,7 @@ test('advise_install: a snapshot from discover_env takes the splunk-uf path when
   const q = await advise({ snapshot_id: 'snap-uf-hosts', forwarder: 'splunk-uf' });
   assert.equal(q.question_id, 'splunk-uf-placement');
   const q2 = await advise({ snapshot_id: 'snap-uf-hosts', splunk_uf: { placement: 'per-host' } });
-  assertAfterPlacement(q2, 'per-host');
+  assertHostOsQuestion(q2);
 });
 
 test('advise_install: the next_question action nests the dotted answer field', async () => {
