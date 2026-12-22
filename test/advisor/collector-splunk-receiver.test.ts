@@ -352,7 +352,7 @@ test('otel-collector to Splunk without compaction keeps its single exporter and 
   const v = values(plan);
   assert.equal(v.config.processors, undefined);
   assert.equal(v.extraEnvs, undefined);
-  assert.ok(!v.extraContainers[0].args.includes('groupJoinLines'));
+  assert.deepEqual(v.extraContainers[0].args.slice(-2), ['groupJoinLines', 'false']);
   assert.deepEqual(v.config.service.pipelines['logs/from-tenx'], { receivers: ['otlp/tenx'], exporters: ['splunk_hec'] });
   assert.ok(!plan.install.some((s) => s.title === 'Prepare Splunk'));
   assert.ok(!plan.teardown.flatMap((s) => s.commands).some((c) => c.includes('splunk-hec-token')));

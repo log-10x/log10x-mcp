@@ -218,7 +218,7 @@ test('cribl-stream plan: Splunk compact only, and no HEC token asked of the plan
 test('cribl-stream verify probes target the log10x container', async () => {
   const plan = await criblPlan();
   const cmds = plan.verify.flatMap((p) => p.commands).join('\n');
-  assert.match(cmds, /-c log10x/);
+  assert.match(cmds, /log10x ready=/);
   assert.match(cmds, /app\.kubernetes\.io\/instance=wg/);
 });
 

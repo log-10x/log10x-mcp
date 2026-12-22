@@ -12,7 +12,7 @@
  */
 
 import { run, runJson, type ShellResult } from './shell.js';
-import { classifyForwarderImage, classifyLog10xApp, isLog10xImage } from './forwarder-detect.js';
+import { classifyForwarderImage, classifyLog10xApp, isLog10xImage, launchedLog10xApp } from './forwarder-detect.js';
 import { detectBackendAgents } from './backend-detect.js';
 import { nodesPerContainerFromPods } from '../enforcing-instances.js';
 import type {
@@ -262,6 +262,8 @@ async function probeWorkloadsInNamespace(
   type ContainerLike = {
     name: string;
     image: string;
+    command?: string[];
+    args?: string[];
     env?: Array<{ name: string; value?: string; valueFrom?: unknown }>;
   };
   type WorkloadLike = {
@@ -307,7 +309,7 @@ async function probeWorkloadsInNamespace(
   function processWorkload(
     workloadKind: 'DaemonSet' | 'Deployment' | 'StatefulSet' | 'CronJob',
     w: WorkloadLike,
-    containers: Array<{ name: string; image: string }> | undefined,
+    containers: ContainerLike[] | undefined,
     readyReplicas: number
   ): void {
     const labels = w.metadata.labels ?? {};
@@ -323,9 +325,9 @@ async function probeWorkloadsInNamespace(
 
     // First pass: does ANY container look like a log10x app image? If so,
     // we classify the whole workload as a log10x app and skip forwarder
-    // classification entirely — this prevents fluent-bit sidecars inside
-    // log10x retriever/receiver pods from being mis-detected as a customer
-    // forwarder.
+    // classification, so the fluent-bit sidecar of a Retriever or Reporter
+    // pod is not taken for the customer's forwarder. A Receiver runs inside
+    // the customer's forwarder, so that workload is both.
     //
     // Container selection strategy (priority order):
     //   1. A container named exactly "log10x" — this is the stable contract
@@ -348,15 +350,17 @@ async function probeWorkloadsInNamespace(
       (containers ?? []).find(
         (c) => isLog10xImage(c.image) || classifyLog10xApp(c.image, labels, helmRel?.chart) !== 'unknown'
       );
+    let runsReceiver = false;
     if (log10xContainer) {
-      const appKind = classifyLog10xApp(log10xContainer.image, labels, helmRel?.chart);
+      const launched = launchedLog10xApp(log10xContainer);
+      const appKind = launched ?? classifyLog10xApp(log10xContainer.image, labels, helmRel?.chart);
       // Capture literal-valued env on the matching container.
       // valueFrom-based entries (secretKeyRef, configMapKeyRef, fieldRef)
       // are intentionally dropped — exposing secret refs is unsafe and
       // downstream consumers (e.g. configure-compact) only need literal
       // settings like GH_REPO / compactReceiverLookupFile.
       const env: Record<string, string> = {};
-      for (const e of (log10xContainer as ContainerLike).env ?? []) {
+      for (const e of log10xContainer.env ?? []) {
         if (typeof e.value === 'string' && !e.valueFrom) {
           env[e.name] = e.value;
         }
@@ -371,7 +375,8 @@ async function probeWorkloadsInNamespace(
         labels,
         env: Object.keys(env).length > 0 ? env : undefined,
       });
-      return;
+      if (launched !== 'receiver') return;
+      runsReceiver = true;
     }
 
     // Second pass: classify forwarders (primary container only). CronJobs
@@ -389,6 +394,7 @@ async function probeWorkloadsInNamespace(
           containerName: c.name,
           labels,
           readyReplicas,
+          ...(runsReceiver ? { runsReceiver } : {}),
         });
         // One forwarder per workload is enough — avoid double-reporting if
         // multiple containers match.

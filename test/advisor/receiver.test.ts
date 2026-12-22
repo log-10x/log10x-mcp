@@ -340,7 +340,7 @@ test('optimize=true adds an encoded-events verify probe', async () => {
   const encodedProbe = plan.verify.find((p) => p.name === 'tenx-encoded-events');
   assert.ok(encodedProbe, `expected a verify probe named 'tenx-encoded-events'; got: ${plan.verify.map((p) => p.name).join(',')}`);
   assert.ok(
-    encodedProbe!.commands.some((c) => c.includes('~[')),
+    encodedProbe!.commands.some((c) => c.includes('"log":"~')),
     `encoded-events probe should grep for templateHash prefix; got commands: ${encodedProbe!.commands.join(' | ')}`
   );
 });
@@ -609,7 +609,8 @@ for (const fw of wizardSupportedReceivers) {
     assert.ok(emitted.length > 0, 'the plan must still emit the overlay');
     assert.ok(!emitted.includes('TENX_LICENSE_FILE'), `${fw}: no TENX_LICENSE_FILE on the builtin path`);
     assert.ok(!emitted.includes('tenx-license'), `${fw}: no tenx-license volume or mount on the builtin path`);
-    assert.ok(!emitted.includes('secretMounts:'), `${fw}: no secretMounts on the builtin path`);
+    // Filebeat's chart mounts a certificate Secret unless the list is empty.
+    assert.ok(!/secretMounts:(?! \[\])/.test(emitted), `${fw}: no secretMounts on the builtin path`);
     assert.ok(!emitted.includes('log10x-license'), `${fw}: no licence Secret named on the builtin path`);
     assert.ok(
       !plan.install.some((s) => s.title === 'Create license Secret'),

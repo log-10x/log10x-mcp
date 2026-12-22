@@ -118,15 +118,15 @@ test('the sidecar overlay and the ClickStack recipe carry the custody run\'s exp
 // with its request.
 test('every rendered filelog toward the Receiver runs container then recombine, capped under the queue batch', async () => {
   const renders = [
-    { name: 'sidecar overlay', text: await sidecarValues(), exporter: /^ {4}otlp\/tenx:$/, filelog: /^ {4}filelog:$/ },
-    { name: 'ClickStack recipe', text: await clickstackBody(), exporter: /^ {2}otlp\/engine:$/, filelog: /^ {2}filelog:$/ },
+    { name: 'sidecar overlay', text: await sidecarValues(), exporter: /^ {4}otlp\/tenx:$/, filelog: /^ {4}filelog:$/, operators: ['container', 'filter', 'recombine'] },
+    { name: 'ClickStack recipe', text: await clickstackBody(), exporter: /^ {2}otlp\/engine:$/, filelog: /^ {2}filelog:$/, operators: ['container', 'recombine'] },
   ];
   for (const r of renders) {
     // One filelog receiver per render, and it is the one checked below.
     assert.equal(r.text.split('\n').filter((l) => /^\s*filelog(\/\S+)?:\s*$/.test(l)).length, 1, `${r.name}: filelog receivers`);
     const filelog = blockUnder(r.text, r.filelog);
     const types = filelog.map((l) => /^\s*- type: (\S+)\s*$/.exec(l)?.[1]).filter((x): x is string => !!x);
-    assert.deepEqual(types, ['container', 'recombine'], `${r.name}: operators in order`);
+    assert.deepEqual(types, r.operators, `${r.name}: operators in order`);
     const recombine = filelog.slice(filelog.findIndex((l) => /- type: recombine/.test(l)) + 1).map((l) => l.trim());
     assert.ok(recombine.includes('combine_field: body'), `${r.name}: combine_field`);
     assert.ok(recombine.includes('combine_with: "\\n"'), `${r.name}: combine_with`);

@@ -58,7 +58,7 @@ test('Splunk + optimize names the Log10x App as a prerequisite', async () => {
   assert.match(row.detail, /Log10x App/, 'must name the Log10x App');
 });
 
-test('Elasticsearch + optimize names the l1es plugin AND its version pin', async () => {
+test('Elasticsearch + optimize blocks and names the docs recipe with its version pin', async () => {
   const plan = await buildReporterPlan({
     snapshot: baseSnapshot(),
     app: 'receiver',
@@ -67,13 +67,11 @@ test('Elasticsearch + optimize names the l1es plugin AND its version pin', async
     destination: 'elasticsearch',
     optimize: true,
   });
-  assert.equal(plan.blockers.length, 0, `unexpected blockers: ${plan.blockers.join(' | ')}`);
-  const row = plan.preflight.find((p) => p.name === EXPANDER_ROW);
-  assert.ok(row, 'expected a destination-expander preflight row');
-  assert.match(row.detail, /l1es/, 'must name the l1es plugin');
-  // The plugin is built per platform version; a plan that omits the pin sends
-  // the customer to install an artifact that will not load.
-  assert.match(row.detail, /8\.17\.0/, 'must carry the Elasticsearch version pin');
+  assert.equal(plan.blockers.length, 1);
+  assert.match(plan.blockers[0], /self-managed Elasticsearch 8\.17\.0/);
+  assert.match(plan.blockers[0], /receiver\/compact\/elasticsearch/);
+  assert.match(plan.blockers[0], /tier_down or offload/);
+  assert.equal(plan.install.length, 0);
 });
 
 // A destination with no expander is not a "warn and proceed" case: there is
