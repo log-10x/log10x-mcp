@@ -55,7 +55,7 @@ test('route: a value outside the list is refused with a sentence and gets no pla
 // The first half of the SHA-256 of each part, with the Receiver image left out.
 const FILE_RELAY = [
   [OWN, { hosts: '2b8c5fe53cb25648', notes: 'bf2a26252f57728c', install: 'cc1f877d0b36c38e', verify: '0d7e1ec4adec6772', teardown: 'c653c56483ac1d34' }],
-  [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '2116a388ec75ed2c', install: 'c1bde2c572a2f108', verify: '74790be599faf856', teardown: '56b17c41a6aa5936' }],
+  [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '2116a388ec75ed2c', install: 'c1bde2c572a2f108', verify: 'cf6dd5b607592ea0', teardown: '56b17c41a6aa5936' }],
 ] as const;
 
 test('file relay: every field but `handEdit` keeps its exact text', () => {

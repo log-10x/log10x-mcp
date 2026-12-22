@@ -11,15 +11,18 @@
 
 import type { PlanStep, VerifyProbe } from './types.js';
 import { SPLUNK_APP_SETUP_URL, fieldProfileModule, type SplunkFieldProfile } from './cribl.js';
-import type { CollectorSplunkOptions } from './collector-splunk.js';
+import { HEC_ACK_COMMENT, type CollectorSplunkOptions } from './collector-splunk.js';
 import {
+  HOST_TOKEN_CHECK_LABEL,
   cloudHec,
   cloudHecPrepareStep,
   cloudResultProbe,
   cloudTeardownStep,
+  createHostTokenAction,
   isSplunkCloud,
   measuredHourSearch,
   newestEventsSearch,
+  setMacroAction,
   tenxEventsMacro,
 } from './splunk-deployment.js';
 
@@ -93,9 +96,20 @@ export function splunkHecPrepareStep(forwarderLabel: string, splunk: SplunkHecOp
   const index = compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
   const refused =
     forwarderLabel === 'Fluentd'
-      ? '#    Fluentd keeps the events Splunk refuses for a wrong token and sends them again.'
-      : `#    ${forwarderLabel} drops the events Splunk refuses for a wrong token, so continue once this answers.`;
+      ? '#    Fluentd keeps the events Splunk refuses for a wrong token and sends them again, so continue once each answer is Success.'
+      : `#    ${forwarderLabel} drops the events Splunk refuses for a wrong token or index, so continue once each answer is Success.`;
   if (isSplunkCloud(splunk)) return cloudHecPrepareStep(forwarderLabel, index, cloudHec(splunk), refused);
+  const tokenIndexes = compactIndex
+    ? `The ${forwarderLabel} outputs name both indexes, so the token must be allowed to write to each.`
+    : `The ${forwarderLabel} output for compact events sets no index, so Splunk puts them in the token's default index.`;
+  const tokenCheck = [
+    '# 5. Check the token before the install, with the token in place of <HEC token>. Each answer is {"text":"Success","code":0}:',
+    ...[compactIndex, 'tenx_dml'].map(
+      (name) =>
+        `curl -k https://localhost:8088/services/collector/event -H "Authorization: Splunk <HEC token>" -d '{"event":"token check","sourcetype":"hec_token_check"${name ? `,"index":"${name}"` : ''}}'`,
+    ),
+    refused,
+  ];
   return {
     title: 'Prepare Splunk',
     rationale:
@@ -110,25 +124,22 @@ export function splunkHecPrepareStep(forwarderLabel: string, splunk: SplunkHecOp
       '# 2. In Splunk Web, Settings > Indexes > New Index, create the index for compact events and the index for template records:',
       `#    ${index} and tenx_dml.`,
       `# 3. In Splunk Web, Settings > Data inputs > HTTP Event Collector, enable HEC under Global Settings, then New Token:`,
-      ...(compactIndex
-        ? [
-            `#    allowed indexes ${index} and tenx_dml.`,
-            `#    The ${forwarderLabel} outputs name both indexes, so the token must be allowed to write to each.`,
-          ]
-        : [
-            `#    allowed indexes ${index} and tenx_dml, default index ${index}.`,
-            `#    The ${forwarderLabel} output for compact events sets no index, so Splunk puts them in the token's default index.`,
-          ]),
+      `#    allowed indexes ${index} and tenx_dml${compactIndex ? '' : `, default index ${index}`}.`,
+      `#    ${tokenIndexes}`,
+      HEC_ACK_COMMENT,
       "# 4. In Splunk Web, Settings > Advanced search > Search macros, set the Log10x App's tenx-events macro to:",
       `#    ${tenxEventsMacro(index)}`,
       '#    If the macro already names an index, keep that one and add this one with OR:',
       `#    ${tenxEventsMacro(index, '<existing index>')}`,
       '#    The app rebuilds the original events at search time through its tx macro, which reads only the indexes tenx-events names.',
-      '# 5. Check the token before the install, with the token in place of <HEC token>. The answer is {"text":"Success","code":0}:',
-      `curl -k https://localhost:8088/services/collector/event -H "Authorization: Splunk <HEC token>" -d '{"event":"token check","sourcetype":"hec_token_check"${compactIndex ? `,"index":"${index}"` : ''}}'`,
-      refused,
+      ...tokenCheck,
       `# The rest of the app's setup: ${SPLUNK_APP_SETUP_URL}`,
     ],
+    handActions: {
+      actions: [createHostTokenAction(index, tokenIndexes), setMacroAction(index)],
+      after: tokenCheck,
+      afterLabel: HOST_TOKEN_CHECK_LABEL,
+    },
   };
 }
 
@@ -145,7 +156,7 @@ export function splunkResultProbe(splunk: SplunkHecOptions | undefined): VerifyP
   const exportSearch = (search: string) =>
     `curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='${search}'`;
   const newest = exportSearch(`search ${newestEventsSearch(ci)}`);
-  const measured = exportSearch(`search ${measuredHourSearch(ci, false)}`);
+  const measured = exportSearch(`search ${measuredHourSearch(ci)}`);
   return {
     name: 'splunk-result',
     question: 'How much smaller is the last hour of events in Splunk? The last row reads `measured`, and `events_smaller_pct` gives the answer in percent. `license_bytes` is what Splunk counted against the license.',

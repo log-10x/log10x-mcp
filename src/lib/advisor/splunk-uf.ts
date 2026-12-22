@@ -56,7 +56,7 @@ export function splunkUfDeploymentProblem(placement: SplunkUfPlacement, deployme
   const unknown = splunkDeploymentProblem(deployment);
   if (unknown) return unknown;
   if (placement === 'heavy-forwarder' && deployment === 'splunk-cloud') {
-    return 'The plan beside a heavy forwarder covers Splunk Enterprise, not Splunk Cloud. For Splunk Cloud, run the Receiver on each Universal Forwarder host.';
+    return 'For Splunk Cloud, run the Receiver on each Universal Forwarder host.';
   }
   return undefined;
 }
@@ -614,14 +614,14 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       question: "Does the `tx` search macro return the original events? Run the search in Splunk Web. The Log10x App's macro rebuilds the original events from the compact ones.",
       searches: [{
         search: `index=${index} sourcetype=tenx_encoded earliest=0 \`tx\` | head 100 | where NOT match(_raw, "^~") | stats count`,
-        expect: 'One row whose `count` of expanded events is above 0. The app loads new templates every five minutes, so run the search again after five minutes when the count is low.',
+        expect: 'One row whose `count` is above 0. The app loads new templates every five minutes, so run the search again after five minutes when the count is 0.',
       }],
       timeoutSec: 600,
     }) : {
       name: 'expansion',
       question:
         expansionQuestion('a search head') +
-        (sample ? ' The app loads new templates every 5 minutes, so rerun this after 5 minutes if the count is low.' : ''),
+        (sample ? ' The app loads new templates every 5 minutes, so rerun this after 5 minutes when the count is 0.' : ''),
       commands: [
         `/opt/splunk/bin/splunk search 'index=${index} sourcetype=tenx_encoded \`tx\` | head 100 | where NOT match(_raw, "^~") | stats count' -earliest_time 0`,
       ],
