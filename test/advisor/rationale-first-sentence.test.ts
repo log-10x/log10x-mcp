@@ -46,7 +46,7 @@ async function everyPlan(): Promise<Array<{ name: string; steps: PlanStep[]; ver
     { placement: 'heavy-forwarder', compactIndex: 'app', sourcetype: 'XmlWinEventLog' },
   ];
   for (const splunkDeployment of ['standalone', 'indexer-cluster', 'splunk-cloud'] as const) {
-    hosts.push(...hosts.filter((o) => !o.splunkDeployment && !(splunkDeployment === 'splunk-cloud' && o.placement === 'heavy-forwarder')).map((o) => ({ ...o, splunkDeployment })));
+    hosts.push(...hosts.filter((o) => !o.splunkDeployment).map((o) => ({ ...o, splunkDeployment })));
   }
   for (const opts of hosts) {
     const parts = splunkUfPlanParts(opts)!;

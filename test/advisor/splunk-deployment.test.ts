@@ -288,22 +288,71 @@ test('Universal Forwarder per host on Splunk Cloud: only the Splunk step and the
   }
 });
 
-test('a heavy forwarder has no plan for Splunk Cloud', async () => {
-  assert.match(splunkUfDeploymentProblem('heavy-forwarder', 'splunk-cloud')!, /^For Splunk Cloud, run the Receiver on each Universal Forwarder host\.$/);
-  assert.equal(splunkUfPlanParts({ ...UF, placement: 'heavy-forwarder', splunkDeployment: 'splunk-cloud' }), undefined);
-  assert.equal(splunkUfPlanParts({ ...UF, splunkDeployment: 'cloud' as never }), undefined);
-  for (const { value } of SPLUNK_DEPLOYMENTS) assert.equal(splunkUfDeploymentProblem('per-host', value), undefined);
+const HF: SplunkUfPlanOptions = { placement: 'heavy-forwarder', compactIndex: 'wineventlog', sourcetype: 'XmlWinEventLog', fieldProfile: 'windows-security-xml' };
 
+test('heavy forwarder on Splunk Cloud: only the Splunk step and the checks in Splunk change', () => {
+  for (const o of [HF, { ...HF, compactIndex: undefined, fieldProfile: undefined }, { ...HF, sourcetype: 'aws:cloudtrail', cleanupMinutes: 60 }]) {
+    const index = o.compactIndex ?? '<index>';
+    const [today, there] = [splunkUfPlanParts(o)!, splunkUfPlanParts({ ...o, splunkDeployment: 'splunk-cloud' })!];
+    assert.equal(today.install[0].title, 'Prepare the indexers and the search head');
+    assert.deepEqual(there.install.slice(1), today.install.slice(1));
+    assert.deepEqual(there.teardown, today.teardown);
+    assert.equal(there.hosts, today.hosts);
+    assert.deepEqual(there.notes.filter((n) => !today.notes.includes(n)).length, 2);
+    assert.deepEqual(today.notes.filter((n) => !there.notes.includes(n)), []);
+
+    const [step] = there.install;
+    assert.equal(step.title, 'Prepare Splunk');
+    assert.deepEqual([step.files, step.commandGroups, step.handActions!.after], [undefined, undefined, []]);
+    assert.deepEqual(step.handActions!.actions.map((a) => a.id), ['indexes', 'app', 'macro']);
+    assert.equal(step.handActions!.actions[0].instruction, `Create the index \`tenx_dml\`, and \`${index}\` where the stack does not have it.`);
+    assert.ok(step.commands.every((c) => c.startsWith('#')));
+    assert.ok(step.rationale.endsWith(`They must be able to write to \`${index}\` and to \`tenx_dml\`.`));
+
+    assert.deepEqual(there.verify.map((v) => v.name), today.verify.map((v) => v.name));
+    const inWeb = there.verify.filter((v, i) => {
+      if (!today.verify[i].commands.some((c) => c.startsWith('/opt/splunk/bin/splunk search'))) {
+        assert.deepEqual(v, today.verify[i]);
+        return false;
+      }
+      assert.deepEqual(v.commands, []);
+      const search = oneLine(v.webSearches![0].search);
+      const [, spl] = /^\S+ search '(.*)' -earliest_time 0$/.exec(today.verify[i].commands[0])!;
+      assert.ok(search.includes(' earliest=0 '));
+      assert.equal(search.replace(' earliest=0', ''), spl);
+      return true;
+    });
+    assert.deepEqual(inWeb.map((v) => v.name), ['compact events', 'expansion']);
+  }
+});
+
+test('heavy forwarder on Splunk Cloud: every management port is that of its own host, and no output group is written', () => {
+  const plan = splunkUfPlanParts({ ...HF, splunkDeployment: 'splunk-cloud' })!;
+  const text = JSON.stringify(plan);
+  for (const [address] of text.matchAll(/https:\/\/[^\s"'\\]+:8089/g)) assert.equal(address, 'https://localhost:8089');
+  assert.doesNotMatch(text, /:8088|services\/collector|HEC on port|Admin Config Service|cluster manager|run on a Splunk Cloud trial/);
+  const outputs = plan.install.flatMap((s) => s.files ?? []).filter((f) => f.path.endsWith('outputs.conf'));
+  assert.equal(outputs.length, 1);
+  assert.doesNotMatch(outputs[0].contents, /tcpout/);
+  assert.match(plan.notes.join('\n'), /is the heavy forwarder's own, for its management port on localhost\. The plan never asks for a login of the stack\./);
+});
+
+test('each placement has a plan for each place Splunk runs', async () => {
+  for (const placement of ['per-host', 'heavy-forwarder'] as const) {
+    for (const { value } of SPLUNK_DEPLOYMENTS) assert.equal(splunkUfDeploymentProblem(placement, value), undefined);
+    assert.match(splunkUfDeploymentProblem(placement, 'cloud')!, /^"cloud" is not a place where Splunk runs/);
+    assert.equal(splunkUfPlanParts({ ...UF, placement, splunkDeployment: 'cloud' as never }), undefined);
+  }
   const { executeAdviseInstall } = await import('../../src/tools/advise-install.js');
-  const call = async (args: Record<string, unknown>) =>
-    (await executeAdviseInstall({ forwarder: 'splunk-uf', splunk_deployment: 'splunk-cloud', ...args } as never, {} as never)).data as { mode: string; markdown: string; blockers?: string[] };
-  const refused = await call({ splunk_uf: { placement: 'heavy-forwarder' } });
-  assert.deepEqual([refused.mode, refused.blockers!.length], ['splunk_uf_plan', 1]);
-  assert.match(refused.markdown, /For Splunk Cloud, run the Receiver on each Universal Forwarder host\..* placement: "per-host"/);
-  assert.doesNotMatch(splunkUfDeploymentProblem('heavy-forwarder', 'splunk-cloud')!, /per-host/);
-  const { markdown } = await call({ splunk_uf: { placement: 'per-host', host_os: 'linux', log_path: '/var/log/shop/shop.log', compact_index: 'app_compact', sourcetype: 'shop:app' } });
+  const call = async (splunk_uf: Record<string, unknown>) =>
+    (await executeAdviseInstall({ forwarder: 'splunk-uf', splunk_deployment: 'splunk-cloud', splunk_uf } as never, {} as never)).data as { mode: string; markdown: string; blockers?: string[] };
+  const { markdown } = await call({ placement: 'per-host', host_os: 'linux', log_path: '/var/log/shop/shop.log', compact_index: 'app_compact', sourcetype: 'shop:app' });
   assert.match(markdown, /```spl\n\| tstats count where index=app_compact sourcetype=tenx_encoded earliest=0\n```/);
   assert.match(markdown, /# 3\. Add app_compact to the tenx-events macro/);
+  const heavy = await call({ placement: 'heavy-forwarder', host_os: 'linux', compact_index: 'wineventlog', sourcetype: 'XmlWinEventLog' });
+  assert.equal(heavy.mode, 'splunk_uf_plan');
+  assert.match(heavy.markdown, /# 1\. Create the index tenx_dml, and wineventlog where the stack does not have it\./);
+  assert.match(heavy.markdown, /```spl\nindex=wineventlog \(sourcetype=tenx_encoded OR tenx_sourcetype::\*\) _index_earliest=-24h earliest=0\n\| stats count\n```/);
 });
 
 test('the Fluent Bit removal is one command whose branches stand on their own lines', () => {
