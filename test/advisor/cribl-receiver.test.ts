@@ -162,7 +162,7 @@ test('cribl-stream values: a licence reaches the sidecar through extraSecretMoun
 test('cribl-stream plan: Splunk and the Leader objects follow the rollout, with the given values filled in', async () => {
   const plan = await criblPlan();
   const titles = plan.install.map((s) => s.title);
-  const rollout = titles.indexOf('Wait for rollout');
+  const rollout = titles.findIndex((t) => t.startsWith('Wait for the '));
   assert.ok(rollout >= 0);
   assert.deepEqual(titles.slice(rollout + 1), ['Prepare Splunk', 'Add the Log10x objects to the Worker Group on the Leader']);
 
@@ -373,7 +373,7 @@ test('cribl-edge values: a licence reaches the sidecar through extraSecretMounts
 test('cribl-edge plan: the Leader step names the Fleet and carries the same five files', async () => {
   const plan = await edgePlan();
   const titles = plan.install.map((s) => s.title);
-  const rollout = titles.indexOf('Wait for rollout');
+  const rollout = titles.findIndex((t) => t.startsWith('Wait for the '));
   assert.deepEqual(titles.slice(rollout + 1), ['Prepare Splunk', 'Add the Log10x objects to the Fleet on the Leader']);
   const leaderStep = plan.install[rollout + 2];
   assert.match(leaderStep.rationale, /the Fleet's files of the same names/);

@@ -309,7 +309,7 @@ export interface ForwarderSpec {
   extraHelmFlags?: (opts: { releaseName: string; namespace: string }) => string[];
   /**
    * Optional: commands to run BEFORE `helm upgrade` (within the
-   * "Install via Helm" step). Used by the Fluentd overlay to chmod
+   * install step). Used by the Fluentd overlay to chmod
    * the post-render shim. Returning [] is equivalent to omitting.
    */
   extraInstallCommands?: (opts: { releaseName: string; namespace: string }) => string[];

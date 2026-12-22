@@ -1,0 +1,119 @@
+/**
+ * The homepage prints the first sentence of a step's rationale under the step
+ * title, and lists the titles of a block above it. Every step of every plan is
+ * read here by the same rule.
+ */
+
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+
+import { buildReporterPlan, type ReporterAdviseArgs } from '../../src/lib/advisor/reporter.js';
+import { splunkUfPlanParts, type SplunkUfPlanOptions } from '../../src/lib/advisor/splunk-uf.js';
+import type { PlanStep } from '../../src/lib/advisor/types.js';
+import { SNAPSHOT_SCHEMA_VERSION, type DiscoverySnapshot, type ForwarderKind } from '../../src/lib/discovery/types.js';
+
+function snapshot(existing?: ForwarderKind): DiscoverySnapshot {
+  return {
+    schemaVersion: SNAPSHOT_SCHEMA_VERSION, snapshotId: 'first-sentence', startedAt: '2026-12-01T00:00:00Z', finishedAt: '2026-12-01T00:01:00Z',
+    kubectl: {
+      available: true, context: 'test', namespaces: ['logging'], probedNamespaces: ['logging'],
+      forwarders: existing ? [{ kind: existing, namespace: 'logging', workloadKind: 'DaemonSet', workloadName: 'mine', image: 'img', labels: { 'app.kubernetes.io/instance': 'mine' }, readyReplicas: 1 }] : [],
+      helmReleases: existing ? [{ name: 'mine', namespace: 'logging', chart: 'chart-1.0.0', status: 'deployed' }] : [],
+      log10xApps: [], storageClasses: [], ingressClasses: [], backendAgents: [], serviceAccountIrsa: [],
+    },
+    aws: { available: false, s3Buckets: [], sqsQueues: [], cwLogGroups: [] },
+    recommendations: { suggestedNamespace: 'logging', alreadyInstalled: {} },
+    probeLog: [],
+  } as unknown as DiscoverySnapshot;
+}
+
+/** The sentence the homepage prints: backticks removed, cut at the first full stop before a capital letter. */
+function firstSentence(rationale: string): string {
+  const text = rationale.replace(/`/g, '').trim();
+  const cut = /\.(?=\s*[A-Z])/.exec(text);
+  return cut ? text.slice(0, cut.index + 1) : text;
+}
+
+async function everyPlan(): Promise<Array<{ name: string; steps: PlanStep[] }>> {
+  const plans: Array<{ name: string; steps: PlanStep[] }> = [];
+  const hosts: SplunkUfPlanOptions[] = [
+    { placement: 'per-host', logPath: '/var/log/app/app.log', compactIndex: 'app_compact', sourcetype: 'app:log' },
+    { placement: 'per-host', compactIndex: 'app_compact', sampleLog: true },
+    { placement: 'heavy-forwarder', compactIndex: 'app', sourcetype: 'XmlWinEventLog' },
+  ];
+  for (const opts of hosts) {
+    const parts = splunkUfPlanParts(opts)!;
+    plans.push({ name: `${opts.placement}${opts.sampleLog ? ' sample' : ''}`, steps: [...parts.install, ...parts.teardown] });
+  }
+  const add = async (name: string, args: Partial<ReporterAdviseArgs> & { forwarder: ForwarderKind }, installs = true) => {
+    const plan = await buildReporterPlan({
+      snapshot: snapshot(), app: 'receiver', namespace: 'logging', builtinLicense: true, backends: [], splunkHecToken: '<HEC token>',
+      splunk: { hecUrl: 'https://splunk.example.com:8088/services/collector', compactIndex: 'app_compact' }, ...args,
+    } as ReporterAdviseArgs);
+    if (installs) assert.ok(plan.install.length > 0, `${name}: ${plan.blockers.join(' ')}`);
+    plans.push({ name, steps: [...plan.install, ...plan.teardown] });
+  };
+  const outputs = {
+    splunk: 'splunk.example.com', elasticsearch: 'es.example.com', datadog: 'datadoghq.com', cloudwatch: '/app/logs', mock: undefined,
+  } as const;
+  for (const forwarder of ['fluentbit', 'fluentd', 'otel-collector', 'vector', 'filebeat', 'logstash'] as ForwarderKind[]) {
+    for (const [destination, outputHost] of Object.entries(outputs) as Array<[keyof typeof outputs, string | undefined]>) {
+      // These have no output for the destination, so the plan is refused.
+      if (['filebeat to datadog', 'filebeat to cloudwatch', 'logstash to cloudwatch'].includes(`${forwarder} to ${destination}`)) continue;
+      if (destination === 'splunk' && !['fluentbit', 'fluentd', 'otel-collector'].includes(forwarder)) continue;
+      for (const existing of [false, true]) {
+        // A Fluentd plan replaces the whole config of a release, so an existing one is refused and keeps only its teardown.
+        await add(
+          `${forwarder} to ${destination}${existing ? ', upgrade' : ''}`,
+          { forwarder, destination, outputHost, optimize: destination === 'splunk', ...(existing ? { snapshot: snapshot(forwarder) } : { releaseName: 'tenx-lab' }) },
+          !(existing && forwarder === 'fluentd'),
+        );
+      }
+    }
+  }
+  for (const forwarder of ['cribl-stream', 'cribl-edge'] as ForwarderKind[]) {
+    await add(forwarder, { forwarder, destination: 'splunk', optimize: true, releaseName: 'tenx-lab', cribl: { compactIndex: 'app_compact' } });
+  }
+  const running = snapshot('fluentbit');
+  running.kubectl.forwarders[0].runsReceiver = true;
+  await add('a release that runs the Receiver', { forwarder: 'fluentbit', destination: 'mock', snapshot: running });
+  await add('license Secret', { forwarder: 'fluentbit', destination: 'mock', releaseName: 'tenx-lab', builtinLicense: false, licenseJwt: 'eyJ.test.jwt', isDemoLicense: false });
+  await add('policy from Git', {
+    forwarder: 'fluentbit', destination: 'mock', releaseName: 'tenx-lab', policyGit: { repo: 'acme/log10x-config', branch: 'main', tokenSecretName: 'gh-token' },
+  } as never);
+  await add('Reporter', { app: 'reporter', forwarder: 'fluentbit', releaseName: 'tenx-reporter' });
+  return plans;
+}
+
+test('the first sentence of every rationale stands alone under its step title', async () => {
+  for (const { name, steps } of await everyPlan()) {
+    for (const step of steps) {
+      const first = firstSentence(step.rationale);
+      const at = `${name} | ${step.title} | ${first}`;
+      assert.ok(first.length > 1, at);
+      assert.ok(first.endsWith('.'), at);
+      assert.doesNotMatch(first, /\bsteps? \d/i, at);
+      assert.doesNotMatch(first, /\bthis\b|\babove\b|\bearlier\b|\bnext steps?\b/i, at);
+      assert.ok(first.length <= 160, `${first.length}: ${at}`);
+    }
+  }
+});
+
+test('every step title reads as an item of a list', async () => {
+  for (const { name, steps } of await everyPlan()) {
+    for (const { title } of steps) {
+      assert.match(title, /^[A-Z][a-z]+ /, `${name} | ${title}`);
+      assert.doesNotMatch(title, /[+.]|\bvia\b|\boverlay\b|\brollout\b/, `${name} | ${title}`);
+    }
+  }
+});
+
+test('titles and rationales of every plan use one name per thing', async () => {
+  for (const { name, steps } of await everyPlan()) {
+    for (const step of steps) {
+      for (const word of [/sidecar/i, /\bhand(s|ed|ing)?\b/i, /handoff/i, /10x engine/, /Splunk app\b/, /OTel Collector/]) {
+        assert.doesNotMatch(`${step.title}\n${step.rationale}`, word, `${name} | ${step.title}`);
+      }
+    }
+  }
+});

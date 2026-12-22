@@ -254,7 +254,7 @@ test('otel-collector to Splunk: the Collector reads the HEC token from the Secre
   const titles = plan.install.map((s) => s.title);
   const prepare = titles.indexOf('Prepare Splunk');
   const secret = titles.indexOf('Store the HEC token');
-  const write = titles.indexOf('Write Helm values');
+  const write = titles.indexOf('Write the Helm values file');
   assert.ok(prepare >= 0 && secret > prepare && write > secret, titles.join(' | '));
   assert.match(plan.install[prepare].rationale, /`tenx_dml`/);
   assert.match(plan.install[prepare].rationale, /`k8s_compact`/);
@@ -465,7 +465,7 @@ test('otel-collector to Splunk: a step sets the contrib image, and a new release
   assert.deepEqual(v.presets, { logsCollection: { enabled: true } });
   const titles = fresh.install.map((s) => s.title);
   const image = titles.indexOf('Set the Collector image');
-  assert.ok(image >= 0 && image < titles.indexOf('Write Helm values'), titles.join(' | '));
+  assert.ok(image >= 0 && image < titles.indexOf('Write the Helm values file'), titles.join(' | '));
   assert.match(fresh.install[image].rationale, /`image\.repository: otel\/opentelemetry-collector-contrib`/);
   assert.match(fresh.install[image].rationale, /`mode: daemonset`/);
 
@@ -521,11 +521,11 @@ test('otel-collector to Splunk: reader-facing text glosses its terms and names e
   assert.doesNotMatch(text, /sidecar|\bshell\b|OTel Collector/i);
   assert.doesNotMatch(text, /\bTenx\b/);
   const prepare = mine.find((s) => s.title === 'Prepare Splunk')!.rationale;
-  assert.match(prepare, /The Log10x Receiver, which this plan adds to each OpenTelemetry Collector pod,/);
+  assert.match(prepare, /The Log10x Receiver, which the plan adds to each OpenTelemetry Collector pod,/);
   assert.match(prepare, /template record/);
   assert.match(prepare, /as a compact event, its own values/);
   const app = mine.find((s) => s.title === 'Install the Log10x App')!.rationale;
-  assert.match(app, /Install the Log10x App from Splunkbase/);
+  assert.match(app, /^The Log10x App from Splunkbase rebuilds the original events/);
   const expanded = plan.verify.find((p) => p.name === 'splunk-expanded')!.question;
   assert.match(expanded, /`tx` search macro, which rebuilds/);
   const values = planFiles(plan).find((f) => f.path.endsWith('-values.yaml'))!.contents;

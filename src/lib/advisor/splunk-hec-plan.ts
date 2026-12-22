@@ -174,8 +174,8 @@ export function splunkTeardownStep(compactIndex: string | undefined): PlanStep {
   return {
     title: 'Remove the Splunk side',
     rationale:
-      `Splunk keeps the indexes \`${index}\` and \`tenx_dml\`, the HEC token and the Log10x App until an admin removes them; ` +
-      'on a standalone instance, removing the app also removes its `tenx-events` macro value and its template store.',
+      `Splunk keeps the indexes \`${index}\` and \`tenx_dml\`, the HEC token and the Log10x App until an admin removes them. ` +
+      'On a standalone instance, removing the app also removes its `tenx-events` macro value and its template store.',
     commands: [
       '# In Splunk Web, delete the token under Settings > Data inputs > HTTP Event Collector,',
       `# and the indexes ${index} and tenx_dml under Settings > Indexes.`,

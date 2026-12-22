@@ -328,7 +328,8 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           {
             title: 'Download the sample log',
             rationale:
-              'Run the test on one host. The sample holds the container logs of the OpenTelemetry demo as Kubernetes JSON records: 215 MB, ' + SAMPLE_LINES + ' lines. ' +
+              'The test reads a sample log: the container logs of the OpenTelemetry demo, as Kubernetes JSON records. ' +
+              'Run it on one host. The sample is 215 MB, ' + SAMPLE_LINES + ' lines. ' +
               'Splunk receives it as compact events and template records, which add less than 215 MB to license use.',
             commands: [`mkdir -p ${dir}`, `curl -fL -o ${log} ${SAMPLE_URL}`],
           },
@@ -337,6 +338,7 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Prepare Splunk',
       rationale:
+        'Splunk needs two indexes and the Log10x App before the Universal Forwarder sends compact events to it. ' +
         `On the indexers, create the index \`tenx_dml\` for template records and the compact index \`${index}\`, leaving out the compact index when it exists. ` +
         `${INDEX_FILES_WHERE} ` +
         `Install the Log10x App on the search heads and on the instances that parse the events, the indexers or the heavy forwarder the Universal Forwarder sends to, as its page shows: ${SPLUNK_APP_SETUP_URL}`,
@@ -352,7 +354,8 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Write the Fluent Bit files on each host',
       rationale:
-        `The first Fluent Bit reads \`${log}\` and hands each line to the Receiver. ` +
+        'Fluent Bit runs twice on each host: once to read the log for the Log10x Receiver, and once to write the compact events to files. ' +
+        `The first Fluent Bit reads \`${log}\` and sends each line to the Receiver. ` +
         `The second writes the compact events to \`${relayed}\` and the template records to \`${folderB}/templates.log\`. ` +
         `With \`Read_from_Head true\` the first Fluent Bit reads the whole file once, from its start${sample ? '' : ', including any lines the forwarder has already sent raw'}.`,
       files: [files.front, files.back],
@@ -365,9 +368,10 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       ? []
       : [
           {
-            title: 'Stop the forwarder reading the log',
+            title: 'Stop the forwarder from reading the log',
             rationale:
-              `Before the containers start, stop the forwarder's own monitor of \`${log}\`, so the forwarder no longer sends it raw. ` +
+              `Stops the forwarder's own monitor of \`${log}\`, so that Splunk does not receive each line twice, raw and compact. ` +
+              'Make the change before the containers start. ' +
               'The btool command lists every monitor stanza with the file that sets it. ' +
               'Set `disabled = 1` on a stanza for the log file itself. ' +
               `A stanza for a folder above it, or a wildcard that matches it, keeps its other files: add \`${blacklistRegex(log)}\` to its \`blacklist\`. The pattern also takes the log's rotated copies named like ${rotatedNames(file)}, with or without \`.gz\`, \`.bz2\` or \`.xz\`, the Fluent Bit tail database beside it and the Fluent Bit buffers in its folder. ` +
@@ -386,6 +390,7 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Start Fluent Bit and the Receiver on each host',
       rationale:
+        'Runs the Log10x Receiver between the two Fluent Bit containers, so that each line is compact before the forwarder reads it. ' +
         'Start the Fluent Bit that writes the second folder first, then the Receiver and the Fluent Bit that reads the log, both in its network. ' +
         'Those two join the network `tenx-fluentbit-back` has when they start, so restart them whenever `tenx-fluentbit-back` restarts; the probe `one network` shows when they need it.',
       commands: [
@@ -395,9 +400,10 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       ],
     },
     {
-      title: 'Monitor the second folder with the Universal Forwarder',
+      title: 'Send the compact events with the Universal Forwarder',
       rationale:
-        'Add both files of the second folder and restart the forwarder.',
+        'The Universal Forwarder reads the compact events and template records from their folder and sends them to Splunk. ' +
+        'Add a monitor for both files of the second folder and restart the forwarder.',
       files: [files.inputs],
       commands: [
         `# The second folder is ${folderB}.`,
@@ -472,13 +478,14 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   const teardown: PlanStep[] = [
     {
       title: 'Stop reading the log through Log10x',
-      rationale: `Stop the Fluent Bit that reads \`${log}\`, and wait until the files of \`${folderB}\` stop growing.`,
+      rationale: `Stops the Fluent Bit that reads \`${log}\`, so that no new line reaches the Receiver. Wait until the files of \`${folderB}\` stop growing.`,
       commands: ['docker stop tenx-fluentbit'],
     },
     sample
       ? {
-          title: 'Remove the relay and the sample log',
+          title: 'Remove the containers and the sample log',
           rationale:
+            'Removes what the test added to the host, and restarts the Universal Forwarder without it. ' +
             `Remove the app \`tenx_relay\` from the Universal Forwarder and restart it, then remove the containers, their files and \`${dir}\` with the sample log. ` +
             `The indexed events stay in \`${index}\` and \`tenx_dml\`.`,
           commands: [
@@ -492,6 +499,7 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       : {
           title: 'Give the log back to the forwarder',
           rationale:
+            `Returns \`${log}\` to the forwarder's own monitor, and removes the containers and files the plan added to the host. ` +
             `Remove the app \`tenx_relay\` from the Universal Forwarder, undo the change of step 3 to its monitor of \`${log}\`, then restart it. ` +
             'Remove the containers and the files of the second folder. ' +
             `The forwarder may resume \`${log}\` where it stopped in step 3 of the install and send raw the lines written since, which Splunk already holds compact. ` +
@@ -717,6 +725,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Prepare the indexers and the search head',
       rationale:
+        'Splunk needs an index for template records and the Log10x App before the heavy forwarder sends compact events to it. ' +
         `On the indexers, create the index \`tenx_dml\` for template records. The compact events stay in \`${index}\`, the index the forwarders give the events. ` +
         `${INDEX_FILES_WHERE} ` +
         'Create `tenx_dml` on the search head as well, with the first file, since the app writes copies of the templates there. ' +
@@ -733,7 +742,8 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Install the Log10x App\'s _indexers package on the heavy forwarder',
       rationale:
-        `The heavy forwarder reads the compact folder back, and the \`_indexers\` package carries the rules that index those files (${APP_TIERS_URL}). ` +
+        'The heavy forwarder needs the rules of the `_indexers` package to index the compact events it reads from files. ' +
+        `The Log10x App's page shows what to install on each Splunk tier: ${APP_TIERS_URL}. ` +
         'In the first block, run `mkdir`, then download the Log10x App package, version 1.4.5 or later, from Splunkbase and save it as `' + appPackage + '`. ' +
         'The next command reads the version in the package and stops with a message below 1.4.5; otherwise it runs `slim partition` on the package and unpacks its `_indexers` package. ' +
         'The second block installs that package. Run both as the user Splunk runs as, since `slim` makes its output folder readable by its owner only. ' +
@@ -766,7 +776,8 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Write the Fluent Bit files on the heavy forwarder\'s host',
       rationale:
-        `The first Fluent Bit reads the files the heavy forwarder writes for \`${sourcetype}\` under \`/opt/tenx/rfs\` and hands each event to the Receiver. ` +
+        'Fluent Bit runs twice on the host: once to read the events for the Log10x Receiver, and once to write the compact events to files. ' +
+        `The first Fluent Bit reads the files the heavy forwarder writes for \`${sourcetype}\` under \`/opt/tenx/rfs\` and sends each event to the Receiver. ` +
         `The second writes what comes back to \`${events}\`, one JSON line per event, and the template records to \`/opt/tenx/compact/templates\`. ` +
         '`/opt/tenx/rfs` belongs to the user Splunk runs as, the owner of `/opt/splunk/var`, so the heavy forwarder can write it when it runs as a user other than root.' +
         (hfPartitionGlob(sourcetype) !== sourcetype
@@ -781,6 +792,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Start Fluent Bit and the Receiver on the heavy forwarder\'s host',
       rationale:
+        'Runs the Log10x Receiver between the two Fluent Bit containers, so that each event is compact before the heavy forwarder reads it back. ' +
         'Start the Fluent Bit that writes the second folder first, then the Receiver and the Fluent Bit that reads the files, both in its network. ' +
         'Restart those two whenever `tenx-fluentbit-back` restarts.',
       commands: [
@@ -790,16 +802,18 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       ],
     },
     {
-      title: 'Route the sourcetype to the file destination and read the compact folder',
+      title: 'Route the sourcetype through the Receiver',
       rationale:
+        `The heavy forwarder writes the events of \`${sourcetype}\` to files for the Receiver, and reads the compact events back for Splunk. ` +
         `In an app on the heavy forwarder, beside its existing \`[tcpout]\` groups, the route writes the events of \`${sourcetype}\` in \`${index}\` to \`/opt/tenx/rfs\`, and the monitors read the compact events and template records back. ` +
         'Restart the heavy forwarder. Splunk writes the folders under `/opt/tenx/rfs` for the user it runs as, so Fluent Bit runs as root.',
       files: [f.outputs, f.props, f.transforms, f.inputs],
       commands: [RESTART_HF],
     },
     {
-      title: 'Delete the files that have been read',
+      title: 'Schedule the clean-up of the files already read',
       rationale:
+        'Two scheduled jobs delete the event files and the compact files after use, so that they do not fill the disk. ' +
         `The jobs run every ten minutes and delete files older than ${minutes} minutes, the second job only those the heavy forwarder reports as finished reading. ` +
         'Keep the minutes above the longest time the Receiver may be stopped. ' +
         `Splunk reports which files it has read only to a logged-in user, so the second job reads the heavy forwarder's admin login from \`${HF_AUTH}\`, which only root can read. The teardown deletes the file. When Splunk refuses the login, the job deletes nothing and writes a line to the system log.`,
@@ -868,15 +882,17 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   ];
   const teardown: PlanStep[] = [
     {
-      title: 'Stop the route',
+      title: 'Stop routing the sourcetype to the Receiver',
       rationale:
-        `Remove the route from the heavy forwarder and restart it. \`${sourcetype}\` then goes to the indexers raw, and no new file reaches \`/opt/tenx/rfs\`. ` +
+        `Removes the route from the heavy forwarder, so that the events of \`${sourcetype}\` go to the indexers raw. ` +
+        'After the restart no new file reaches `/opt/tenx/rfs`. ' +
         'The monitors of the compact folder keep reading.',
       commands: [`rm ${HF_ROUTE_APP}/props.conf`, RESTART_HF],
     },
     {
-      title: 'Let the last events through',
+      title: 'Wait until Splunk has read the last compact events',
       rationale:
+        'Waits until the Receiver has processed every routed event and Splunk has read every compact file, so that no event is lost. ' +
         `The first command waits until the Receiver runs, Fluent Bit holds no unsent chunk in \`/opt/tenx/fluent-bit-state\`, and no file of \`/opt/tenx/rfs\` or \`/opt/tenx/compact\` has changed for two minutes, so every event the route wrote has passed through the Receiver. ` +
         'The second runs the clean-up script with zero minutes until the compact folder is empty: it deletes each file the heavy forwarder reports as finished reading. ' +
         'Each stops with status 1 after 30 minutes and lists what holds it, and the second does not start when the first stops. ' +
@@ -894,6 +910,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Remove Fluent Bit, the Receiver and the files',
       rationale:
+        'Removes what the plan added to the host of the heavy forwarder, and restarts the heavy forwarder without it. ' +
         'Remove the containers, the jobs, the route app and the `_indexers` package of step 2, restart the heavy forwarder, then delete the paths the plan created under `/opt/tenx` and the folder itself. ' +
         'Where another Receiver sends compact events through this heavy forwarder, leave `' + HF_INDEXERS_APP + '` in place. ' +
         'Keep the Log10x App on the search head and the `tenx_dml` index for the compact events already indexed.',

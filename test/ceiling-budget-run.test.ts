@@ -505,7 +505,7 @@ test('git path gate: the install pulls log10x/policy from the branch with GH_* a
   assert.doesNotMatch(md, /CAP_LOOKUP_FILE|ACTION_LOOKUP_FILE|TOTAL_LOOKUP_FILE|CONFIG_GENERATION_FILE|K8S_CONFIGMAP|K8S_ENABLED/);
   // The lane accepts only true/True/TRUE.
   assert.ok(md.includes('- name: GH_ENABLED\n          value: "true"') || /- name: GH_ENABLED\n\s+value: "true"\n/.test(md));
-  assert.match(md, /Seed the policy files on the pulled branch/);
+  assert.match(md, /Commit the Receiver policy files to Git/);
   for (const f of ['caps.csv', 'actions.csv', 'totals.csv', 'config-generation.csv']) {
     assert.ok(md.includes(`[ -f log10x/policy/${f} ] || printf`), `seeds ${f}`);
   }
@@ -515,7 +515,7 @@ test('git path gate: the install pulls log10x/policy from the branch with GH_* a
   assert.match(md, /trap 'rm -rf "\$SEED"' EXIT/);
   assert.doesNotMatch(md, /Create the Log10x Receiver policy ConfigMap/);
   // The seed step comes before the Helm values step, and the seed records events.
-  assert.ok(md.indexOf('Seed the policy files on the pulled branch') < md.indexOf('Write Helm values'));
+  assert.ok(md.indexOf('Commit the Receiver policy files to Git') < md.indexOf('Write the Helm values file'));
   assert.match(md, /printf 'events\\n' > log10x\/policy\/regulator-unit/);
 
   // The cluster path never sets GH_ENABLED: with both lanes on, the policy files would come from git.

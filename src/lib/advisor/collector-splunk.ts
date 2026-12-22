@@ -173,13 +173,15 @@ export function collectorSplunkPlanSteps(
 ): PlanStep[] {
   const compactIndex = opts.compactIndex ?? PLACEHOLDER_INDEX;
   const upgrade = release.installMode === 'upgrade-existing';
+  const why = 'The Collector needs an image with the `transform` processor and the `splunk_hec` exporter, which send the compact events to Splunk.';
   return [
     {
       title: 'Prepare Splunk',
       rationale:
-        'The Log10x Receiver, which this plan adds to each OpenTelemetry Collector pod, sends each event as a compact event, its own values, ' +
+        'Splunk needs two indexes, and an HEC token that may write to both, before the Collector sends compact events to it. ' +
+        'The Log10x Receiver, which the plan adds to each OpenTelemetry Collector pod, sends each event as a compact event, its own values, ' +
         'and the text that the events of one pattern share once, as a template record. ' +
-        `Create the index \`tenx_dml\` for template records and the compact index \`${compactIndex}\` for compact events, and allow both on the HEC token the Collector sends with. Run the commands on the Splunk instance.`,
+        `Create the index \`tenx_dml\` for template records and the compact index \`${compactIndex}\` for compact events, and allow both on the HEC token the Collector sends with.`,
       commands: [
         '# In Splunk Web, Settings > Indexes > New Index, create the index for compact events and the index for template records:',
         `#    ${compactIndex} and tenx_dml.`,
@@ -197,7 +199,7 @@ export function collectorSplunkPlanSteps(
     {
       title: 'Install the Log10x App',
       rationale:
-        'Install the Log10x App from Splunkbase, whose `tx` search macro rebuilds the original events from the two at search time. ' +
+        'The Log10x App from Splunkbase rebuilds the original events at search time, through its `tx` search macro. ' +
         `Under Settings > Advanced search > Search macros, set the app's \`tenx-events\` macro to \`index=${compactIndex} (sourcetype::tenx_encoded OR tenx_sourcetype::*)\`, or add this index with OR if the macro already names one, ` +
         'since `tx` reads only the indexes that macro names. ' +
         `The app's page shows the rest of its setup: ${SPLUNK_APP_SETUP_URL}`,
@@ -216,6 +218,7 @@ export function collectorSplunkPlanSteps(
     {
       title: 'Store the HEC token',
       rationale:
+        'Stores the HEC token in the Secret the Collector reads it from, so that the token stays out of the values file. ' +
         'Run the command in your own terminal and paste the HEC token when it waits: it shows nothing, keeps the token out of the terminal history, and creates nothing without a token. ' +
         `The Collector reads the Secret \`${HEC_TOKEN_SECRET}\` as \`SPLUNK_HEC_TOKEN\`, and \`printf '%s'\` leaves off the trailing newline that would make every HEC request fail.`,
       commands: [
@@ -225,9 +228,9 @@ export function collectorSplunkPlanSteps(
     {
       title: COLLECTOR_IMAGE_STEP_TITLE,
       rationale: upgrade
-        ? `The values file sets \`image.repository: ${COLLECTOR_CONTRIB_IMAGE}\`, the Collector image with the \`transform\` processor and \`splunk_hec\` exporter the return pipeline runs. ` +
+        ? `${why} The values file sets \`image.repository: ${COLLECTOR_CONTRIB_IMAGE}\`. ` +
           'When the command prints a build of your own that carries both, remove the `image` lines from the values file.'
-        : `The values file sets \`image.repository: ${COLLECTOR_CONTRIB_IMAGE}\`, the Collector image with the \`transform\` processor and \`splunk_hec\` exporter the return pipeline runs, ` +
+        : `${why} The values file sets \`image.repository: ${COLLECTOR_CONTRIB_IMAGE}\`, ` +
           'and `mode: daemonset` with `presets.logsCollection.enabled: true`, since the chart has no default image or mode.',
       commands:
         upgrade && release.selector
@@ -242,23 +245,4 @@ export function collectorSplunkPlanSteps(
             ],
     },
   ];
-}
-
-/** What a teardown leaves in Splunk, as a step of its own. */
-export function collectorSplunkTeardownStep(opts: CollectorSplunkOptions = {}): PlanStep {
-  const compactIndex = opts.compactIndex ?? PLACEHOLDER_INDEX;
-  return {
-    title: 'Remove the Splunk side',
-    rationale:
-      `Splunk keeps the indexes \`${compactIndex}\` and \`tenx_dml\`, the HEC token and the Log10x App until an admin removes them; ` +
-      'on a standalone instance, removing the app also removes its `tenx-events` macro value and its template store.',
-    commands: [
-      '# In Splunk Web, delete the token under Settings > Data inputs > HTTP Event Collector,',
-      `# and the indexes ${compactIndex} and tenx_dml under Settings > Indexes.`,
-      '# On the Splunk instance:',
-      ...SPLUNK_OWNER_COMMENTS,
-      "# It removes the app, its settings in each user's folder and its log files.",
-      `rm -rf "\${SPLUNK_HOME:?}/etc/apps/${SPLUNK_APP_PACKAGE}" && find "$SPLUNK_HOME/etc/users" -type d -name ${SPLUNK_APP_PACKAGE} -prune -exec rm -rf {} + && "$SPLUNK_HOME/bin/splunk" restart && find "$SPLUNK_HOME/var/log/splunk" -name 'tenx_*.log*' -delete`,
-    ],
-  };
 }
