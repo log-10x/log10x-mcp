@@ -47,7 +47,14 @@ import {
   type ForwarderSpec,
 } from './reporter-forwarders.js';
 import type { CriblPlanOptions } from './cribl.js';
-import type { CollectorSplunkOptions } from './collector-splunk.js';
+import {
+  COLLECTOR_SPLUNK_REFUSED_PROFILES,
+  COLLECTOR_SPLUNK_RESTART_NOTE,
+  HEC_TOKEN_SECRET,
+  collectorSplunkTeardownStep,
+  type CollectorSplunkOptions,
+} from './collector-splunk.js';
+import { splunkSourcetypeProblem } from './splunk-uf.js';
 
 export type AdvisorApp = 'reporter' | 'receiver';
 
@@ -307,10 +314,14 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   }
   // Cribl's Splunk HEC Destination holds the token, and a compacting Collector
   // reads it from a Secret, not from these values.
-  const collectorSplunk = forwarder === 'otel-collector' && destination === 'splunk' && effectiveOptimize;
+  const collectorSplunk = app === 'receiver' && forwarder === 'otel-collector' && destination === 'splunk' && effectiveOptimize;
   if (destination === 'splunk' && !cribl && !collectorSplunk && !args.splunkHecToken && !args.skipInstall) {
     blockers.push('destination=splunk requires `splunk_hec_token`.');
   }
+  const refusedProfile = collectorSplunk && args.splunk?.fieldProfile ? COLLECTOR_SPLUNK_REFUSED_PROFILES[args.splunk.fieldProfile] : undefined;
+  if (refusedProfile && !args.skipInstall) blockers.push(refusedProfile);
+  const sourcetypeProblem = collectorSplunk && args.splunk?.sourcetype ? splunkSourcetypeProblem(args.splunk.sourcetype) : undefined;
+  if (sourcetypeProblem && !args.skipInstall) blockers.push(sourcetypeProblem);
 
   const preflight = await runPreflight(
     snapshot,
@@ -366,6 +377,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   }
 
   const notes: string[] = [];
+  if (collectorSplunk) notes.push(COLLECTOR_SPLUNK_RESTART_NOTE);
   const appTitle = app === 'reporter' ? 'Reporter' : 'Receiver';
   if (snapshot.recommendations.alreadyInstalled[app]) {
     notes.push(
@@ -425,7 +437,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   }
   if (spec && !args.skipVerify) {
     verify.push(
-      ...spec.verifyProbes({ releaseName, namespace, destination, optimize: effectiveOptimize, readOnly: effectiveReadOnly }).map((p) => ({
+      ...spec.verifyProbes({ releaseName, namespace, destination, optimize: effectiveOptimize, readOnly: effectiveReadOnly, splunk: args.splunk }).map((p) => ({
         ...p,
       }))
     );
@@ -436,7 +448,11 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
     // to the k8s-recommended selector when no spec (should never happen
     // once the forwarder is validated, but belt-and-braces).
     const selectorLabel = spec?.selectorLabel(releaseName) ?? `app.kubernetes.io/instance=${releaseName}`;
-    teardown.push(...buildTeardownSteps(releaseName, namespace, selectorLabel));
+    teardown.push(...buildTeardownSteps(releaseName, namespace, selectorLabel, {
+      policy: app === 'receiver' && !args.policyGit,
+      secrets: collectorSplunk ? [HEC_TOKEN_SECRET] : [],
+    }));
+    if (collectorSplunk) teardown.push(collectorSplunkTeardownStep(args.splunk));
   }
 
   // Derive the typed licenseKind from the known inputs. Surfaces on
@@ -862,7 +878,7 @@ function buildInstallSteps(opts: {
     });
   } else if (app === 'receiver') {
     steps.push({
-      title: 'Seed the engine-policy ConfigMap',
+      title: 'Create the Log10x Receiver policy ConfigMap',
       rationale:
         `The receiver reads its byte caps (caps.csv), per-service actions (actions.csv), service totals (totals.csv) and policy generation (config-generation.csv) from the \`${POLICY_CONFIGMAP_NAME}\` ConfigMap via the engine's kubernetes pull lane. This seeds it with a no-op policy so the pod boots policy-ready (a missing ConfigMap aborts the engine launch by design), and grants every ServiceAccount in \`${namespace}\` read access to this one ConfigMap. \`log10x_configure_engine\` writes the real policy here later.`,
       commands: [
@@ -872,7 +888,7 @@ function buildInstallSteps(opts: {
   }
 
   if (spec.preInstallSteps) {
-    steps.push(...spec.preInstallSteps({ namespace, destination, optimize, splunk: opts.splunk }));
+    steps.push(...spec.preInstallSteps({ releaseName, namespace, destination, optimize, installMode: opts.installMode, splunk: opts.splunk }));
   }
 
   const valuesFile = `${releaseName}-values.yaml`;
@@ -984,8 +1000,19 @@ function buildInstallSteps(opts: {
 function buildTeardownSteps(
   releaseName: string,
   namespace: string,
-  selectorLabel: string
+  selectorLabel: string,
+  created: { policy: boolean; secrets: string[] }
 ): PlanStep[] {
+  const policyDeletes = created.policy
+    ? [
+        `kubectl -n ${namespace} delete configmap ${POLICY_CONFIGMAP_NAME} --ignore-not-found`,
+        `kubectl -n ${namespace} delete role,rolebinding log10x-policy-reader --ignore-not-found`,
+      ]
+    : [];
+  const named = [
+    ...(created.policy ? [`configmap/${POLICY_CONFIGMAP_NAME}`, 'role/log10x-policy-reader', 'rolebinding/log10x-policy-reader'] : []),
+    ...created.secrets.map((n) => `secret/${n}`),
+  ];
   return [
     {
       title: 'Uninstall the Helm release',
@@ -993,19 +1020,21 @@ function buildTeardownSteps(
       commands: [`helm -n ${namespace} uninstall ${releaseName}`],
     },
     {
-      title: 'Clean up derived resources',
-      rationale:
-        'Helm does not reap PVCs or Secrets that were created outside of the release. Selector honors the chart family\'s label convention (k8s-recommended vs legacy Helm).',
+      title: 'Delete what the plan created',
+      rationale: `Helm leaves the release's volume claims and what the plan created outside the release${created.policy ? ', such as the policy ConfigMap with its Role and RoleBinding' : ''}. This step deletes them.`,
       commands: [
         `kubectl -n ${namespace} delete pvc -l ${selectorLabel} --ignore-not-found`,
         `kubectl -n ${namespace} delete secret reporter-credentials --ignore-not-found`,
+        ...policyDeletes,
+        ...created.secrets.map((name) => `kubectl -n ${namespace} delete secret ${name} --ignore-not-found`),
       ],
     },
     {
       title: 'Verify nothing remains',
-      rationale: 'Confirm no pods, services, or configmaps are lingering under the release label.',
+      rationale: 'Each command prints nothing, or `No resources found`, once nothing remains.',
       commands: [
         `kubectl -n ${namespace} get all,configmap,secret,pvc -l ${selectorLabel}`,
+        ...(named.length > 0 ? [`kubectl -n ${namespace} get ${named.join(' ')} --ignore-not-found`] : []),
       ],
     },
   ];
