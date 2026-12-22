@@ -91,6 +91,8 @@ import { splunkHecProfileProblem, type SplunkHecOptions } from '../lib/advisor/s
 import {
   SPLUNK_UF_HOST_OS,
   SPLUNK_UF_PLACEMENTS,
+  SPLUNK_UF_ROUTES,
+  SPLUNK_UF_FILE_RELAY_DOC_URL,
   SPLUNK_UF_DOC_URL,
   perHostLogPathProblem,
   splunkIndexProblem,
@@ -360,8 +362,15 @@ export const adviseInstallSchema = {
         .enum(SPLUNK_UF_PLACEMENTS)
         .optional()
         .describe(
-          'Where Fluent Bit and the Receiver run. **per-host**: on each host, reading the application\'s log file and writing a second folder the Universal Forwarder monitors. ' +
+          'Where Fluent Bit and the Receiver run. **per-host**: on each host, beside the Universal Forwarder, reading the application\'s log file and passing the compact events to the forwarder. ' +
             '**heavy-forwarder**: on the host of the heavy forwarder the Universal Forwarders send to, which writes the chosen sourcetype to files and reads the compact events back, so its index-time rules apply first.'
+        ),
+      route: z
+        .enum(SPLUNK_UF_ROUTES)
+        .optional()
+        .describe(
+          'per-host: how the compact events reach the Universal Forwarder. **pipe** (default): the Log10x add-on on a Linux host gives them to the forwarder directly, with indexer acknowledgement on. ' +
+            '**file-relay**: Fluent Bit writes them to a second folder the forwarder monitors; a Windows host takes this route.'
         ),
       host_os: z
         .enum(SPLUNK_UF_HOST_OS)
@@ -1026,6 +1035,7 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
   };
   const given = {
     placement: a.placement,
+    route: a.route,
     hostOs: a.host_os,
     compactIndex: a.compact_index,
     sourcetype: a.sourcetype,
@@ -1053,7 +1063,8 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
         'Fluent Bit and the Receiver run in one of two places:',
         '',
         '- **per-host**: on each host, beside its Universal Forwarder. Fluent Bit reads the application\'s log file, ' +
-          'the Receiver compacts each event, and the forwarder monitors the folder they write.',
+          'the Receiver compacts each event, and the forwarder sends the compact events. On Linux the Log10x add-on passes them to the forwarder; ' +
+          'with `route: "file-relay"` the forwarder monitors a second folder instead.',
         '- **heavy-forwarder**: on the host of the heavy forwarder the Universal Forwarders send to. ' +
           'The heavy forwarder writes the chosen sourcetype to files and reads the compact events back, so its masks, filters and index routes apply first.',
         '',
@@ -1115,6 +1126,7 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
     uf.hostOs === 'linux'
       ? splunkUfRecipe({
           placement,
+          route: uf.route,
           compactIndex: uf.compactIndex,
           sourcetype: uf.sourcetype,
           logPath: uf.logPath,
@@ -1124,7 +1136,11 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
       : undefined;
   const blockers: string[] = [];
   if (!parts) {
-    blockers.push(`The wizard writes the plan for Linux hosts. For Windows hosts, follow the docs page: ${url}`);
+    blockers.push(
+      placement === 'per-host'
+        ? `A Windows host takes the file relay, because the Log10x add-on runs on Linux hosts only: the wizard writes no files for Windows, so follow the docs page: ${SPLUNK_UF_FILE_RELAY_DOC_URL}`
+        : `The wizard writes the plan for Linux hosts. For Windows hosts, follow the docs page: ${url}`
+    );
   }
   const plan: AdvisePlan = {
     app: 'receiver',
@@ -1168,7 +1184,7 @@ const PER_HOST_VALUES: SplunkUfValue[] = [
     id: 'splunk-uf-log-path',
     field: 'log_path',
     heading: 'the log file',
-    text: 'Which log file does Fluent Bit read on each host? Give its absolute path. The forwarder stops reading it and reads the compact copy instead.',
+    text: 'Which log file does Fluent Bit read on each host? Give its absolute path. The forwarder stops sending it raw and sends its compact events instead.',
     example: '/var/log/shop/shop.log',
   },
   {

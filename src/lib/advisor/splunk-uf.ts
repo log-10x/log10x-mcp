@@ -1,7 +1,7 @@
 /**
  * The Receiver for hosts that run the Splunk Universal Forwarder, in the two
- * placements of the docs: on each host as a file relay, or beside a heavy
- * forwarder.
+ * placements of the docs: on each host, through the pipe add-on or as a file
+ * relay, or beside a heavy forwarder.
  *
  * Source of truth: modules pipelines/run/modules/input/forwarder/splunkUF/doc.md
  * (published at SPLUNK_UF_DOC_URL). The files below are that recipe with the
@@ -17,10 +17,35 @@ import { EDGE_MANIFEST_IMAGE } from '../runtime-image.js';
 export const SPLUNK_UF_PLACEMENTS = ['per-host', 'heavy-forwarder'] as const;
 export type SplunkUfPlacement = (typeof SPLUNK_UF_PLACEMENTS)[number];
 
+export const SPLUNK_UF_ROUTES = ['pipe', 'file-relay'] as const;
+export type SplunkUfRoute = (typeof SPLUNK_UF_ROUTES)[number];
+export const SPLUNK_UF_DEFAULT_ROUTE: SplunkUfRoute = 'pipe';
+
+/** The per-host routes as a caller shows them. */
+export const SPLUNK_UF_ROUTE_CHOICES: ReadonlyArray<{ value: SplunkUfRoute; label: string; description: string }> = [
+  {
+    value: 'pipe',
+    label: 'Log10x add-on',
+    description: 'On a Linux host, the Log10x add-on reads the log, passes each line through the Receiver and gives the compact events to the Universal Forwarder.',
+  },
+  {
+    value: 'file-relay',
+    label: 'File relay',
+    description: 'Fluent Bit writes the compact events to a second folder, which the Universal Forwarder monitors.',
+  },
+];
+
+/** Why a value cannot be the per-host route, or undefined when it can. */
+export function splunkUfRouteProblem(route: string): string | undefined {
+  if ((SPLUNK_UF_ROUTES as readonly string[]).includes(route)) return undefined;
+  return `${JSON.stringify(route)} is not a route of the per-host plan: use \`pipe\` for the Log10x add-on or \`file-relay\` for a second folder.`;
+}
+
 export const SPLUNK_UF_HOST_OS = ['linux', 'windows'] as const;
 export type SplunkUfHostOs = (typeof SPLUNK_UF_HOST_OS)[number];
 
 export const SPLUNK_UF_DOC_URL = 'https://doc.log10x.com/run/input/forwarder/splunkUF/';
+export const SPLUNK_UF_FILE_RELAY_DOC_URL = `${SPLUNK_UF_DOC_URL}#file-relay`;
 export const SPLUNK_UF_HF_DOC_URL = `${SPLUNK_UF_DOC_URL}#receiver-beside-a-heavy-forwarder`;
 const SPLUNK_APP_SETUP_URL = 'https://doc.log10x.com/apps/receiver/compact/splunk/';
 const APP_TIERS_URL = 'https://github.com/log-10x/splunk-app/blob/main/tenx-for-splunk/README.md#what-to-install-on-each-tier';
@@ -40,6 +65,8 @@ const SPLUNK_RECEIVER_OPTIONS = [
 
 export interface SplunkUfPlanOptions {
   placement: SplunkUfPlacement;
+  /** Per-host: how the compact events reach the Universal Forwarder. The pipe add-on when left out. */
+  route?: SplunkUfRoute;
   /** Per-host: the Splunk index of the compact events. Heavy forwarder: the index the forwarders give the chosen sourcetype. */
   compactIndex?: string;
   /** Per-host: the sourcetype the events have when sent raw. Heavy forwarder: the sourcetype routed to the Receiver. */
@@ -205,20 +232,25 @@ export function splunkSourcetypeProblem(sourcetype: string): string | undefined 
 
 const escapeRegex = (s: string): string => s.replace(/[.^$|?*+()[\]{}\\]/g, '\\$&');
 
+/** The parts of a Splunk `blacklist` regex that take a log and its rotated copies. */
+function logPatterns(log: string): string[] {
+  const { dir, file } = splitPath(log);
+  const compressed = '(\\.(gz|bz2|xz))?$';
+  const rotated = `(\\.[0-9]+|-[0-9]+(-[0-9]+)*)?${compressed}`;
+  const dot = file.lastIndexOf('.');
+  const numbered = dot > 0 ? [`^${escapeRegex(`${dir}/${file.slice(0, dot)}`)}\\.[0-9]+${escapeRegex(file.slice(dot))}${compressed}`] : [];
+  return [`^${escapeRegex(log)}${rotated}`, ...numbered];
+}
+
 /**
  * A Splunk `blacklist` regex for the files the plan adds or relays: the log and its
  * rotated copies, the tail database beside it, the Fluent Bit buffers in its folder,
  * and the second folder.
  */
 function blacklistRegex(log: string): string {
-  const { dir, file } = splitPath(log);
-  const compressed = '(\\.(gz|bz2|xz))?$';
-  const rotated = `(\\.[0-9]+|-[0-9]+(-[0-9]+)*)?${compressed}`;
-  const dot = file.lastIndexOf('.');
-  const numbered = dot > 0 ? [`^${escapeRegex(`${dir}/${file.slice(0, dot)}`)}\\.[0-9]+${escapeRegex(file.slice(dot))}${compressed}`] : [];
+  const { dir } = splitPath(log);
   return [
-    `^${escapeRegex(log)}${rotated}`,
-    ...numbered,
+    ...logPatterns(log),
     `^${escapeRegex(log)}\\.db(-wal|-shm)?$`,
     `^${escapeRegex(dir)}/flb-storage(-back)?/`,
     `^${PH_FOLDER_B}/`,
@@ -319,7 +351,7 @@ sourcetype = tenx_dml_raw_json
   };
 }
 
-function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
+function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   const { sample, log, index, fieldProfile, folderB } = perHostValues(opts);
   const { dir, file } = splitPath(log);
   const files = perHostFiles(opts);
@@ -529,6 +561,233 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           ]),
       'On each host the heavy forwarder\'s index-time rules (index overrides, masks, `nullQueue` filters) do not apply to compact events. ' +
         `To keep them, place the Receiver beside the heavy forwarder: ${SPLUNK_UF_HF_DOC_URL}`,
+    ],
+    install,
+    verify,
+    teardown,
+  };
+}
+
+// ── Per-host pipe add-on ──
+
+const UF_HOME = '/opt/splunkforwarder';
+const PIPE_APP = `${UF_HOME}/etc/apps/TA-tenx-pipe`;
+/** The folder splunkd keeps for the add-on's state: its file positions and buffers. */
+const PIPE_CHECKPOINT = `${UF_HOME}/var/lib/splunk/modinputs/tenx_pipe`;
+/** The commit of log-10x/modules the plan installs the add-on from. */
+const PIPE_COMMIT = 'e6dabe80fb7271e9d7eb55807228bfbbbcf2df84';
+const PIPE_ARCHIVE = `https://github.com/log-10x/modules/archive/${PIPE_COMMIT}.tar.gz`;
+const PIPE_ARCHIVE_FOLDER = `modules-${PIPE_COMMIT}/pipelines/run/modules/input/forwarder/splunkUF/addon/TA-tenx-pipe`;
+const PIPE_PORT = 24224;
+const FLUENT_BIT_VERSION = FLUENT_BIT_IMAGE.split(':')[1];
+const FLUENT_BIT_BIN = '/opt/fluent-bit/bin/fluent-bit';
+
+/** The stanza name of a log: its file name without the extension. `templates` is the add-on's own stanza. */
+function pipeStanza(log: string): string {
+  const { file } = splitPath(log);
+  const dot = file.lastIndexOf('.');
+  const name = dot > 0 ? file.slice(0, dot) : file;
+  return name === 'templates' ? file : name;
+}
+
+/** The add-on's local settings: its stanzas, and indexer acknowledgement for the forwarder's outputs. */
+export function pipeFiles(opts: Omit<SplunkUfPlanOptions, 'placement'> = {}): { inputs: PlanFile; outputs: PlanFile } {
+  const { sample, log, index, sourcetype } = perHostValues(opts);
+  const inputs = `[tenx_pipe://templates]
+disabled = 0
+
+[tenx_pipe://${pipeStanza(log)}]
+path = ${log}
+receiver = ${PIPE_PORT}
+${sample ? 'start = head\n' : ''}index = ${index}
+_meta = tenx_sourcetype::${sourcetype}
+disabled = 0
+`;
+  return {
+    inputs: { path: `${PIPE_APP}/local/inputs.conf`, language: 'ini', contents: inputs },
+    outputs: { path: `${PIPE_APP}/local/outputs.conf`, language: 'ini', contents: '[tcpout]\nuseACK = true\n' },
+  };
+}
+
+function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
+  const { sample, log, index, fieldProfile } = perHostValues(opts);
+  const { dir, file } = splitPath(log);
+  const files = pipeFiles(opts);
+  const relay = fileRelayParts(opts);
+  const sharedStep = (title: string): PlanStep => relay.install.find((s) => s.title === title)!;
+  const sharedProbe = (name: string): VerifyProbe => relay.verify.find((p) => p.name === name)!;
+  const blacklist = logPatterns(log).join('|');
+  const own = `$(stat -c %U:%G ${UF_HOME}/var)`;
+  const install: PlanStep[] = [
+    ...(sample ? [sharedStep('Download the sample log')] : []),
+    sharedStep('Prepare Splunk'),
+    {
+      title: 'Start the Receiver',
+      rationale:
+        'Runs the Log10x Receiver that makes each line of the log compact. ' +
+        `It listens on port ${PIPE_PORT} and returns its records to the add-on on 127.0.0.1, so it runs in the host's network. ` +
+        'Until the add-on starts, the Receiver has nothing to read.',
+      commands: [
+        `# Port ${PIPE_PORT} accepts connections from other hosts as well: close it to them in the host's firewall.`,
+        `docker run -d --restart unless-stopped --name tenx-receiver --network host ${EDGE_MANIFEST_IMAGE} \\\n  ${receiverArgs(fieldProfile, [`fluentbitInputPort ${PIPE_PORT}`, 'fluentbitOutputPort 24225'])}`,
+      ],
+    },
+    {
+      title: 'Install Fluent Bit',
+      rationale:
+        'Fluent Bit reads the log for the add-on, which starts and stops it with the forwarder. ' +
+        `The command installs the Fluent Bit package from its Linux repository and turns off the package's own service. ` +
+        `Where \`${FLUENT_BIT_BIN}\` already exists, it changes nothing, and the add-on runs that Fluent Bit. ` +
+        'The Linux distributions with a package: https://docs.fluentbit.io/manual/installation/downloads/linux',
+      commands: [
+        `[ -x ${FLUENT_BIT_BIN} ] || { curl -fsSL https://raw.githubusercontent.com/fluent/fluent-bit/v${FLUENT_BIT_VERSION}/install.sh | FLUENT_BIT_RELEASE_VERSION=${FLUENT_BIT_VERSION} bash && systemctl disable --now fluent-bit; }`,
+      ],
+    },
+    {
+      title: 'Install the Log10x add-on on the Universal Forwarder',
+      rationale:
+        'The add-on `TA-tenx-pipe` gives the compact events straight to the Universal Forwarder, with no files in between. ' +
+        'It is a Splunk app for Linux and needs no Python. ' +
+        'Its archive keeps the execute bit of `bin/tenx_pipe.sh`, which the forwarder needs to start it.',
+      commands: [
+        `curl -fsSL ${PIPE_ARCHIVE} \\\n  | tar -xz -C ${UF_HOME}/etc/apps --strip-components=8 ${PIPE_ARCHIVE_FOLDER}`,
+      ],
+    },
+    {
+      title: 'Configure the Log10x add-on',
+      rationale:
+        `Tells the add-on to read \`${log}\` and send its compact events to the index \`${index}\`. ` +
+        'The stanza `templates` sends the template records to `tenx_dml`. ' +
+        (sample
+          ? '`start = head` reads the sample from its start. '
+          : 'The add-on reads the lines written after it starts, so the lines the forwarder has already sent raw are not sent again. ') +
+        'With `useACK = true`, a restarting forwarder waits until the indexers confirm the events it has sent. The setting applies to everything this forwarder sends over its TCP outputs; ' +
+        'when a confirmation is lost, the forwarder sends those events again and Splunk indexes them twice. ' +
+        `The user the forwarder runs as needs read access to \`${log}\` and to its folders.`,
+      files: [files.inputs, files.outputs],
+      commands: [
+        '# Give the add-on to the user the forwarder runs as:',
+        `chown -R "${own}" ${PIPE_APP}`,
+        ...(sample
+          ? ["# The forwarder's rate limit, maxKBps = 256 by default, sets how long the sample takes to arrive.", `# ${SAMPLE_DATES}`, RESTART_UF]
+          : []),
+      ],
+    },
+    ...(sample
+      ? []
+      : [
+          {
+            title: 'Switch the log to the Log10x add-on',
+            rationale:
+              `The restart ends the forwarder's own monitor of \`${log}\` and starts the add-on. ` +
+              'While both read the log, Splunk receives each line twice, raw and compact. ' +
+              'The btool command lists every monitor stanza with the file that sets it. ' +
+              'Set `disabled = 1` on a stanza for the log file itself. ' +
+              `A stanza for a folder above it, or a wildcard that matches it, keeps its other files: add \`${blacklist}\` to its \`blacklist\`. The pattern also takes the log's rotated copies named like ${rotatedNames(file)}, with or without \`.gz\`, \`.bz2\` or \`.xz\`. ` +
+              "Then restart the forwarder. Lines written during the restart, after the monitor's last read and before the add-on's first, are not indexed.",
+            commands: [
+              '# List every monitor with the file that sets it:',
+              `${UF_HOME}/bin/splunk btool inputs list --debug | grep -F '[monitor://'`,
+              `# In the monitor of ${log} itself, set disabled = 1.`,
+              '# In a monitor of a folder above it, or with a wildcard that matches it, add this pattern to blacklist:',
+              `#    ${blacklist}`,
+              RESTART_UF,
+            ],
+          },
+        ]),
+  ];
+  const rawCount = `index=* sourcetype!=tenx_encoded source="${log}"`;
+  const verify: VerifyProbe[] = [
+    {
+      name: 'receiver',
+      question: 'Does the Receiver run? The count is 1.',
+      commands: ["docker ps --filter name=tenx-receiver --filter status=running --format '{{.Names}}' | grep -cx tenx-receiver"],
+      expectOutput: '^1\\s*$',
+      timeoutSec: 60,
+    },
+    {
+      name: 'add-on',
+      question: `Does the add-on run Fluent Bit? The count is 1. When it is 0, the add-on's errors are in \`${UF_HOME}/var/log/splunk/splunkd.log\`, on lines with \`ExecProcessor\` and \`tenx_pipe\`.`,
+      commands: ["pgrep -fc '[m]odinputs/tenx_pipe/fluent-bit.conf'"],
+      expectOutput: '^1\\s*$',
+      timeoutSec: 60,
+    },
+    {
+      name: 'acknowledgement',
+      question: 'Does the forwarder wait for indexer acknowledgement? Each line printed is `useACK = true`; a group that sets `false` keeps it off for its indexers.',
+      commands: [`${UF_HOME}/bin/splunk btool outputs list tcpout | grep useACK`],
+      expectOutput: '^\\s*(useACK = (true|1)\\s*)+$',
+      timeoutSec: 60,
+    },
+    {
+      name: 'template records',
+      question: 'Are the template records indexed? Run on a search head; the count is above 0.',
+      commands: ["/opt/splunk/bin/splunk search '| tstats count where index=tenx_dml sourcetype=tenx_dml_raw_json' -earliest_time 0"],
+      expectOutput: COUNT_ABOVE_ZERO,
+      timeoutSec: 600,
+    },
+    sharedProbe('compact events'),
+    sharedProbe('expansion'),
+    ...(sample
+      ? []
+      : [{ ...sharedProbe('raw monitor off'), commands: [`/opt/splunk/bin/splunk search '| tstats count where ${rawCount}' -earliest_time -5m`] }]),
+  ];
+  const stopAddOn = [`rm -rf ${PIPE_APP}/local`, RESTART_UF];
+  const removeAll = (more: string[]): string[] => [
+    `rm -rf ${[PIPE_APP, PIPE_CHECKPOINT, ...more].join(' ')}`,
+    'docker rm -f tenx-receiver',
+    '# Fluent Bit stays installed. Where the plan installed it and nothing else uses it, remove its package:',
+    '#    apt-get remove fluent-bit, or yum remove fluent-bit',
+  ];
+  const teardown: PlanStep[] = sample
+    ? [
+        {
+          title: 'Stop the Log10x add-on',
+          rationale: 'Restarts the forwarder without the settings of the add-on, which stops the add-on and its Fluent Bit.',
+          commands: stopAddOn,
+        },
+        {
+          title: 'Remove the add-on, the Receiver and the sample log',
+          rationale:
+            'Deletes what the test added to the host. ' +
+            `The checkpoint folder \`${PIPE_CHECKPOINT}\` holds the add-on's file positions and buffers. ` +
+            `The indexed events stay in \`${index}\` and \`tenx_dml\`.`,
+          commands: removeAll([dir]),
+        },
+      ]
+    : [
+        {
+          title: 'Return the log file to the Universal Forwarder',
+          rationale:
+            `Returns \`${log}\` to the forwarder's own monitor and stops the add-on, in one restart. ` +
+            'Undo the change to the monitor, delete the settings of the add-on, then restart the forwarder. ' +
+            'Where the add-on reads other logs as well, delete the stanza of this log alone and keep the add-on. ' +
+            'Acknowledgement goes back to the setting the forwarder had. ' +
+            `The monitor resumes \`${log}\` where it stopped at the install and sends raw the lines written since, which Splunk already holds compact. ` +
+            `To check, run \`| tstats count where ${rawCount}\` over the time the add-on ran: a count above 0 means those lines are indexed twice, and the search misses lines whose timestamp Splunk cannot parse. ` +
+            'A user with the `delete_by_keyword` capability, which Splunk grants through the `can_delete` role and not to admin, can remove such lines from search with `| delete`. ' +
+            'They stay on disk: `| delete` frees no disk space and does not undo the license usage of their indexing.',
+          commands: [`# In the forwarder's own monitor of ${log}, undo the change of the install.`, ...stopAddOn],
+        },
+        {
+          title: 'Remove the add-on and the Receiver',
+          rationale:
+            'Deletes what the plan added to the host. ' +
+            `The checkpoint folder \`${PIPE_CHECKPOINT}\` holds the add-on's file positions and buffers.`,
+          commands: removeAll([]),
+        },
+      ];
+  return {
+    hosts: relay.hosts,
+    notes: [
+      `The Log10x add-on runs Fluent Bit inside the Universal Forwarder's own process tree, beside a Receiver on the same host: ${SPLUNK_UF_DOC_URL}`,
+      ...(sample
+        ? [SAMPLE_DATES]
+        : [
+            'The plan reads one log file, and each line is one event. Each further source takes its own stanza and its own Receiver on another port; `event_start` in a stanza joins the lines of a multi-line event.',
+            'Where a deployment server manages the forwarders, install the add-on in its `deployment-apps` folder: a push replaces the whole app on the forwarder, `local` included.',
+          ]),
+      relay.notes[relay.notes.length - 1],
     ],
     install,
     verify,
@@ -948,11 +1207,13 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
 
 /** The docs recipe of a placement as plan steps, with the given values filled in. */
 export function splunkUfRecipe(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
-  return opts.placement === 'per-host' ? perHostParts(opts) : heavyForwarderParts(opts);
+  if (opts.placement !== 'per-host') return heavyForwarderParts(opts);
+  return (opts.route ?? SPLUNK_UF_DEFAULT_ROUTE) === 'file-relay' ? fileRelayParts(opts) : pipeParts(opts);
 }
 
-/** The plan parts of a placement, for callers that bundle the advisor library. */
+/** The plan parts of a placement, for callers that bundle the advisor library. Undefined for a route `splunkUfRouteProblem` refuses. */
 export function splunkUfPlanParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts | undefined {
+  if (opts.route !== undefined && splunkUfRouteProblem(opts.route)) return undefined;
   return splunkUfRecipe(opts);
 }
 

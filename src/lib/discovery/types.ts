@@ -496,6 +496,7 @@ export interface WizardSession {
   /** Splunk Universal Forwarder hosts: the placement, the host OS and the Splunk values the plan carries. */
   splunkUf?: {
     placement?: 'per-host' | 'heavy-forwarder';
+    route?: 'pipe' | 'file-relay';
     hostOs?: 'linux' | 'windows';
     compactIndex?: string;
     sourcetype?: string;
