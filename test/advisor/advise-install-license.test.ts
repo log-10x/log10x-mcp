@@ -96,7 +96,7 @@ for (const forwarder of ['fluentbit', 'otel-collector'] as const) {
     const text = installText(d);
     assert.ok(!text.includes('TENX_LICENSE_FILE'), 'no TENX_LICENSE_FILE in a builtin plan');
     assert.ok(!text.includes('tenx-license'), 'no tenx-license volume in a builtin plan');
-    assert.ok(!text.includes('Create license Secret'), 'no Secret step in a builtin plan');
+    assert.ok(!text.includes('Store the Log10x license in a Secret'), 'no Secret step in a builtin plan');
     assert.ok(!text.includes('create secret generic'), 'no kubectl create secret in a builtin plan');
     const md = String(d.markdown);
     assert.match(md, /\*\*License\*\*: none in the plan/);
@@ -187,7 +187,7 @@ test('wizard: a paste choice sticks when the follow-up call carries only the JWT
   assert.equal(d.mode, 'plan');
   assert.equal(d.license_kind, 'user-pasted');
   const text = installText(d);
-  assert.ok(text.includes('Create license Secret'), 'a pasted JWT still gets its Secret step');
+  assert.ok(text.includes('Store the Log10x license in a Secret'), 'a pasted JWT still gets its Secret step');
   assert.ok(text.includes('TENX_LICENSE_FILE'), 'a pasted JWT is still mounted');
   assert.ok(text.includes('pasted.jwt.value'));
 });
@@ -207,5 +207,5 @@ test('wizard: an explicit builtin drops a JWT an earlier turn stored', async () 
   assert.equal(d.license_kind, 'builtin');
   const text = installText(d);
   assert.ok(!text.includes('old.jwt'));
-  assert.ok(!text.includes('Create license Secret'));
+  assert.ok(!text.includes('Store the Log10x license in a Secret'));
 });

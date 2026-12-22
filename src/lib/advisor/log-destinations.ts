@@ -234,7 +234,7 @@ export function logOutputSteps(o: {
       {
         title: 'Store the Datadog API key',
         rationale:
-          `${o.forwarderLabel} reads the API key from the Secret \`${DATADOG_SECRET}\`. ` +
+          `${o.forwarderLabel} reads the Datadog API key from the Secret \`${DATADOG_SECRET}\`, so the key stays out of the values file. ` +
           `Use a key of the organization on \`${datadogEndpoint(o.outputHost).site ?? datadogEndpoint(o.outputHost).url}\`: a key of another Datadog site is refused. ${prompts}`,
         commands: [
           `printf 'Datadog API key: '; read -rs K; echo; [ -n "$K" ] && printf '%s' "$K" | kubectl create secret generic ${DATADOG_SECRET} -n ${ns} --from-file=api-key=/dev/stdin ${orSay}; unset K`,
@@ -247,7 +247,8 @@ export function logOutputSteps(o: {
       {
         title: 'Give the pods access to CloudWatch Logs',
         rationale:
-          `${o.forwarderLabel} needs \`logs:CreateLogGroup\`, \`logs:CreateLogStream\`, \`logs:PutLogEvents\`, \`logs:DescribeLogGroups\` and \`logs:DescribeLogStreams\` on \`${cloudwatchLogGroup(o.outputHost)}\` in \`${o.awsRegion ?? DEFAULT_AWS_REGION}\`. ` +
+          `${o.forwarderLabel} needs permission to write to the log group \`${cloudwatchLogGroup(o.outputHost)}\` in CloudWatch Logs. ` +
+          `The permissions are \`logs:CreateLogGroup\`, \`logs:CreateLogStream\`, \`logs:PutLogEvents\`, \`logs:DescribeLogGroups\` and \`logs:DescribeLogStreams\` in \`${o.awsRegion ?? DEFAULT_AWS_REGION}\`. ` +
           `Where the nodes or the pods' ServiceAccount already have an IAM role with them, skip this step. Otherwise it stores the access key of an IAM user in the Secret \`${CLOUDWATCH_SECRET}\`. ${prompts}`,
         commands: [
           `printf 'Access key ID: '; read -r I; printf 'Secret access key: '; read -rs K; echo; [ -n "$I" ] && [ -n "$K" ] && kubectl create secret generic ${CLOUDWATCH_SECRET} -n ${ns} --from-file=access-key-id=<(printf '%s' "$I") --from-file=secret-access-key=<(printf '%s' "$K") ${orSay}; unset I K`,

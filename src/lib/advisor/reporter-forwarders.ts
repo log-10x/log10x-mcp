@@ -309,7 +309,7 @@ export interface ForwarderSpec {
   extraHelmFlags?: (opts: { releaseName: string; namespace: string }) => string[];
   /**
    * Optional: commands to run BEFORE `helm upgrade` (within the
-   * "Install via Helm" step). Used by the Fluentd overlay to chmod
+   * install step). Used by the Fluentd overlay to chmod
    * the post-render shim. Returning [] is equivalent to omitting.
    */
   extraInstallCommands?: (opts: { releaseName: string; namespace: string }) => string[];
@@ -957,6 +957,11 @@ const DESTINATION_NAMES: Record<Exclude<OutputDestination, 'mock'>, string> = {
   cloudwatch: 'CloudWatch Logs',
 };
 
+/** The delivery check: the row asks whether events arrive, the line below says which ones. */
+function deliveryQuestion(from: string, destination: Exclude<OutputDestination, 'mock'>): string {
+  return `Do events from ${from} reach ${DESTINATION_NAMES[destination]}? These are the events the Receiver returned, and the delivered count is above 0.`;
+}
+
 /** Fluent Bit names an output's metrics after its plugin. */
 const FLUENT_BIT_OUTPUTS = { elasticsearch: 'es', datadog: 'datadog', cloudwatch: 'cloudwatch_logs' } as const;
 
@@ -1339,7 +1344,7 @@ ${destOutput}
       } else if (destination !== 'splunk') {
         probes.push({
           name: 'destination-delivery',
-          question: `Does Fluent Bit deliver the events the Receiver returns to ${DESTINATION_NAMES[destination]}?`,
+          question: deliveryQuestion('Fluent Bit', destination),
           commands: [
             "# Fluent Bit counts the events each output has delivered. The output to the Receiver is forward.0; the next output is the destination.",
             podHttpCommand(namespace, sel, 2020, '/api/v1/metrics/prometheus', `grep -E '^fluentbit_output_proc_records_total\\{name="${FLUENT_BIT_OUTPUTS[destination]}\\.[0-9]+"\\}'`),
@@ -1770,7 +1775,7 @@ bash "%~dp0post-render.sh"
       } else if (destination !== 'splunk') {
         probes.push({
           name: 'destination-delivery',
-          question: `Does Fluentd deliver the events the Receiver returns to ${DESTINATION_NAMES[destination]}?`,
+          question: deliveryQuestion('Fluentd', destination),
           commands: [
             '# Each write is a batch of events sent to the destination; delivered counts the writes less the ones that failed.',
             podHttpCommand(
@@ -2001,7 +2006,7 @@ ${envLines.join('\n')}${licenseVolumes}
         },
         {
           name: 'image-swapped',
-          question: 'Is the pod running the log10x/filebeat-10x image (not the upstream filebeat image)?',
+          question: 'Does the pod run the log10x/filebeat-10x image? This image runs the Receiver with Filebeat and replaces the upstream Filebeat image.',
           commands: [
             `kubectl -n ${namespace} get pod -l ${sel} -o jsonpath='{.items[0].spec.containers[?(@.name=="filebeat")].image}'`,
           ],
@@ -2009,7 +2014,7 @@ ${envLines.join('\n')}${licenseVolumes}
         },
         {
           name: 'engine-alive',
-          question: 'Does the Receiver return events to Filebeat, and does Filebeat write them out?',
+          question: 'Does Filebeat write out the events the Receiver returns? The count of events written is above 0.',
           commands: [
             '# Filebeat cancels an event once it sends it to the Receiver, so its output counts only the events that came back.',
             inEachPod(`curl -s 127.0.0.1:5066/stats | grep -oE '"output":\\{.*"events":\\{"acked":[0-9]+' | grep -oE '"acked":[0-9]+$'`),
@@ -2245,7 +2250,7 @@ ${indent(destOutput, 6)}
         ...sidecarPodProbes('Logstash', namespace, sel),
         {
           name: 'pipeline-wired',
-          question: 'Do events reach Logstash from Beats, and does it send them to the Receiver?',
+          question: 'Do events from Beats pass through Logstash to the Receiver? The count of events Logstash has sent to the Receiver is above 0.',
           commands: ['# Events the ingest pipeline has sent to the Receiver:', pipelineOut('ingest')],
           expectOutput: '"out":[1-9]',
           timeoutSec: 180,
@@ -2462,7 +2467,7 @@ ${indent(destSink, 4)}
       } else {
         probes.push({
           name: 'destination-delivery',
-          question: `Does Vector deliver the events the Receiver returns to ${DESTINATION_NAMES[destination]}?`,
+          question: deliveryQuestion('Vector', destination),
           commands: ['# Events the destinations sink has delivered:', sentBy('destinations')],
           expectOutput: 'component_id="destinations".*\\} [1-9]',
           timeoutSec: 120,
@@ -2728,7 +2733,7 @@ ${fromTenx}
         const exporter = { elasticsearch: 'elasticsearch', datadog: 'datadog', cloudwatch: 'awscloudwatchlogs' }[destination];
         probes.push({
           name: 'destination-delivery',
-          question: `Does the Collector deliver the events the Receiver returns to ${DESTINATION_NAMES[destination]}?`,
+          question: deliveryQuestion('the Collector', destination),
           commands: [`# Log records the ${exporter} exporter has delivered:`, collectorSentRecords(namespace, sel, exporter)],
           expectOutput: `exporter="${exporter}".*\\} [1-9]`,
           timeoutSec: 120,
@@ -2739,7 +2744,7 @@ ${fromTenx}
         probes.push(
           {
             name: 'splunk-hec-sent',
-            question: `Has any record reached Splunk through the Collector's ${COLLECTOR_SPLUNK_EXPORTER} exporter?`,
+            question: `Do records from the Collector reach Splunk? The \`${COLLECTOR_SPLUNK_EXPORTER}\` exporter counts the records it has sent, and the count is above 0.`,
             commands: [
               `${collectorMetrics} | grep '^otelcol_exporter_sent_log_records' | grep 'exporter="${COLLECTOR_SPLUNK_EXPORTER}"' | awk '$NF > 0'`,
             ],
@@ -2748,7 +2753,7 @@ ${fromTenx}
           },
           {
             name: 'splunk-hec-failed',
-            question: `Has Splunk refused none of the records ${COLLECTOR_SPLUNK_EXPORTER} sent?`,
+            question: `Did Splunk accept every record the Collector sent? The result reads \`no failed records\`. The count of failed records comes from the \`${COLLECTOR_SPLUNK_EXPORTER}\` exporter.`,
             commands: [
               '# Splunk refuses template records here when the token does not allow tenx_dml.',
               `${collectorMetrics} | awk '/exporter="splunk_hec\\/tenx"/ { seen = 1 } /^otelcol_exporter_send_failed_log_records/ && /exporter="splunk_hec\\/tenx"/ && $NF > 0 { failed = 1 } END { print (seen ? (failed ? "failed records" : "no failed records") : "no exporter metrics") }'`,
@@ -2758,7 +2763,7 @@ ${fromTenx}
           },
           {
             name: 'splunk-expanded',
-            question: 'Does the Log10x App\'s `tx` search macro, which rebuilds the original events from compact events, expand every compact event?',
+            question: 'Does the `tx` search macro return every original event? The result reads `all expanded`. The Log10x App\'s macro rebuilds each original event from its compact one.',
             commands: [
               '# The app loads new template records every five minutes, so this reads the events of the last hour that are at least ten minutes old: run it ten minutes after the first events.',
               '# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; curl asks for the password.',
@@ -2769,7 +2774,7 @@ ${fromTenx}
           },
           {
             name: 'splunk-hec-errors',
-            question: `Is the Collector's recent log free of ${COLLECTOR_SPLUNK_EXPORTER} error lines, which would give the reason for a refusal?`,
+            question: `Is the Collector's log free of ${COLLECTOR_SPLUNK_EXPORTER} errors? An error line gives the reason when Splunk refuses records.`,
             commands: [
               `kubectl -n ${namespace} logs -l ${sel} -c opentelemetry-collector --tail=500 | awk '/splunk_hec\\/tenx/ && /\\terror\\t|"level":"error"/ { bad = 1; print } END { print (NR ? (bad ? "errors above" : "no errors") : "no log lines") }'`,
             ],
@@ -2779,7 +2784,7 @@ ${fromTenx}
           // Last, so the plan ends on the result of the test.
           {
             name: 'splunk-result',
-            question: 'How much smaller is the last hour of events in Splunk, and how many bytes did Splunk count against the license?',
+            question: 'How much smaller is the last hour of events in Splunk? The last row reads `measured`, and `events_smaller_pct` gives the answer in percent. `license_bytes` is what Splunk counted against the license.',
             commands: [
               '# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; each of the two searches asks for the password.',
               '# The first shows the newest compact event beside the newest event `tx` rebuilds. The second prints one row for the last hour.',

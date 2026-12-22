@@ -47,7 +47,7 @@ import {
   type ForwarderSpec,
 } from './reporter-forwarders.js';
 import type { CriblPlanOptions } from './cribl.js';
-import { COLLECTOR_SPLUNK_REFUSED_PROFILES, COLLECTOR_SPLUNK_RESTART_NOTE } from './collector-splunk.js';
+import { COLLECTOR_SPLUNK_REFUSED_PROFILES, COLLECTOR_SPLUNK_RESTART_NOTE, HEC_TOKEN_SECRET } from './collector-splunk.js';
 import {
   CLOUDWATCH_SECRET,
   DATADOG_SECRET,
@@ -921,19 +921,7 @@ function buildInstallSteps(opts: {
   const steps: PlanStep[] = [];
   const appTitle = app === 'receiver' ? 'Receiver' : 'Reporter';
   const podsOf = app === 'receiver' ? spec.podsOf ?? spec.label : 'Reporter';
-  // The first sentence that names the app says what it is.
-  let appGlossed = false;
-  const theApp = (): string => {
-    if (appGlossed) return `The ${appTitle}`;
-    appGlossed = true;
-    return app === 'receiver'
-      ? spec.hasTenxSidecar
-        ? `The Log10x Receiver, which this plan adds to each ${podsOf} pod,`
-        : `The Log10x Receiver, which this plan runs in each ${podsOf} pod,`
-      : "The Reporter, a Log10x DaemonSet that reads each node's container logs and publishes metrics,";
-  };
   const licenseStep = !builtinLicense && (isDemoLicense === false || (app === 'receiver' && !!opts.licenseJwt));
-  const objectsBeforeHelm = licenseStep || (app === 'receiver' && !opts.policyGit) || (spec.preInstallSteps?.({ releaseName, namespace, destination, outputHost, awsRegion, optimize, splunk: opts.splunk }).length ?? 0) > 0;
 
   // The helm-repo step is only needed for fresh-release installs.
   // upgrade-existing means the user installed from this chart before,
@@ -942,8 +930,8 @@ function buildInstallSteps(opts: {
   // keeps the plan focused on what's NEW (the receiver overlay).
   if (installMode === 'fresh-release') {
     steps.push({
-      title: `Add ${spec.label} Helm repo`,
-      rationale: `Makes the ${spec.chartRef} chart available to \`helm install\`.`,
+      title: `Add the ${app === 'reporter' ? 'Log10x' : spec.label.replace(' Collector', '')} Helm repository`,
+      rationale: `Helm needs the repository that publishes the \`${spec.chartRef}\` chart.`,
       commands: [
         `helm repo add ${spec.helmRepoAlias} ${spec.helmRepo}`,
         `helm repo update`,
@@ -954,11 +942,11 @@ function buildInstallSteps(opts: {
 
   if (installMode === 'fresh-release') {
     steps.push({
-      title: 'Create target namespace',
+      title: 'Create the Kubernetes namespace',
       rationale:
         app === 'receiver'
-          ? `${theApp()} goes in \`${namespace}\` with ${podsOf}${objectsBeforeHelm ? ' and the objects the next steps create' : ''}.`
-          : `${theApp()} goes in \`${namespace}\`.`,
+          ? `The ${podsOf} pods run in the namespace \`${namespace}\`, each with the Log10x Receiver in it.`
+          : `Creates the namespace \`${namespace}\` for the Reporter, a Log10x DaemonSet that reads each node's container logs and publishes metrics.`,
       commands: [`kubectl create namespace ${namespace} --dry-run=client -o yaml | kubectl apply -f -`],
     });
   }
@@ -974,8 +962,8 @@ function buildInstallSteps(opts: {
   // overlay mounts a Secret, so the step is left out.
   if (licenseStep) {
     steps.push({
-      title: 'Create license Secret',
-      rationale: `${theApp()} reads its license from this Secret, so the JWT stays out of the values file. To keep the JWT out of terminal history, write it to a file with \`umask 077\` and use \`--from-file=${licenseSecretKey}=<path>\` instead.`,
+      title: 'Store the Log10x license in a Secret',
+      rationale: `A Secret keeps the license of the Log10x ${appTitle} out of the values file. To keep the license JWT out of terminal history, write it to a file with \`umask 077\` and use \`--from-file=${licenseSecretKey}=<path>\` instead.`,
       commands: [
         `kubectl create secret generic ${licenseSecretName} \\
   -n ${namespace} \\
@@ -997,9 +985,10 @@ function buildInstallSteps(opts: {
   if (app === 'receiver' && opts.policyGit) {
     const g = opts.policyGit;
     steps.push({
-      title: 'Seed the policy files on the pulled branch',
+      title: 'Commit the Receiver policy files to Git',
       rationale:
-        `The Receiver pulls \`${POLICY_GIT_DIR}/*.csv\` from \`${g.repo}\` branch \`${g.branch}\` (GH_ENABLED). Its first pull stops on a missing folder and a sync refreshes only files that pull found, so this commits all four files (caps, actions, totals, config-generation), each with a no-op row, before the pod starts, and records the unit it counts in. Files already on the branch are kept. The budget run commits its rows to this branch directly. The Receiver reads GH_TOKEN from the Secret \`${g.tokenSecretName}\`.`,
+        'Commits the policy files the Log10x Receiver pulls from Git, because its first pull stops when their folder is missing. ' +
+        `The Receiver pulls \`${POLICY_GIT_DIR}/*.csv\` from \`${g.repo}\` branch \`${g.branch}\` (GH_ENABLED). A sync refreshes only files the first pull found, so the commit has all four files (caps, actions, totals, config-generation), each with a no-op row, before the pod starts, and records the unit it counts in. Files already on the branch are kept. The budget run commits its rows to this branch directly. The Receiver reads GH_TOKEN from the Secret \`${g.tokenSecretName}\`.`,
       commands: [renderPolicyGitSeedCommands(g, seedUnit)],
     });
   } else if (app === 'receiver') {
@@ -1011,8 +1000,8 @@ function buildInstallSteps(opts: {
     steps.push({
       title: RECEIVER_POLICY_STEP_TITLE,
       rationale:
-        `${theApp()} does not start without its policy ConfigMap, \`${POLICY_CONFIGMAP_NAME}\`. ` +
-        `This step creates it with a placeholder row that limits no service and lets the pods in \`${namespace}\` read it${seedEffect}.`,
+        `The Log10x Receiver needs a policy to start, and the placeholder policy limits no service${seedEffect}. ` +
+        `The ConfigMap \`${POLICY_CONFIGMAP_NAME}\` stores the policy, and a Role lets the pods in \`${namespace}\` read it.`,
       commands: [
         `cat <<'POLICY_EOF' | kubectl apply -f -\n${renderPolicyConfigMapManifest(namespace, seedUnit).trimEnd()}\nPOLICY_EOF`,
       ],
@@ -1070,7 +1059,7 @@ function buildInstallSteps(opts: {
     : [];
   const allFiles = [valuesPlanFile, ...extraFiles];
   steps.push({
-    title: extraFiles.length > 0 ? 'Write Helm values + kustomize overlay' : 'Write Helm values',
+    title: extraFiles.length > 0 ? 'Write the Helm values and kustomize files' : 'Write the Helm values file',
     rationale: valuesRationale({ spec, app, releaseName, destination, optimize, outputHost, splunkHecToken, splunk: opts.splunk, extraFiles: extraFiles.length > 0, steps }),
     files: allFiles,
     commands: [],
@@ -1101,17 +1090,17 @@ function buildInstallSteps(opts: {
     });
   } else {
     const ci = opts.splunk?.compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
-    const splunkSearchNote = `A search of \`${ci}\` without \`tx\` shows the compact events, and through \`tx\` the original ones.`;
     const splunkHecTest = app === 'receiver' && destination === 'splunk' && optimize && (spec.label === 'Fluent Bit' || spec.label === 'Fluentd');
     steps.push({
-      title: 'Install via Helm',
+      title: app === 'reporter' ? 'Install the Log10x Reporter' : `Install ${podsOf === 'Collector' ? 'the Collector' : podsOf} with the Receiver`,
       rationale: splunkHecTest
-        ? `Installs ${spec.label} as release \`${releaseName}\`: a DaemonSet that reads the container logs of every node and sends them compact to \`${ci}\`, and their templates to \`tenx_dml\`, which Splunk counts against the license while the test runs. ${splunkSearchNote}`
+        ? `Installs ${spec.label} as a DaemonSet that reads every node's container logs and sends them to Splunk as compact events. ` +
+          `The events go to \`${ci}\` and their templates to \`tenx_dml\`, which Splunk counts against the license while the test runs; ` +
+          `a search of \`${ci}\` without \`tx\` shows the compact events, and through \`tx\` the original ones.`
         : app === 'reporter'
-        ? `Installs the ${spec.chartRef} chart as release \`${releaseName}\` with the values above.`
-        : extraHelmFlags.length > 0
-          ? `Installs the ${spec.chartRef} chart as release \`${releaseName}\` with the values above; the post-renderer adds the Receiver to each ${podsOf} pod.`
-          : `Installs the ${spec.chartRef} chart as release \`${releaseName}\` with the values above, which ${spec.hasTenxSidecar ? `add the Receiver to each ${podsOf} pod` : `run the Receiver in each ${podsOf} pod`}.`,
+          ? `Installs the \`${spec.chartRef}\` chart as release \`${releaseName}\`, which runs the Reporter on each node.`
+          : `Installs the \`${spec.chartRef}\` chart as release \`${releaseName}\`, with the Receiver in each ${podsOf} pod.` +
+            (extraHelmFlags.length > 0 ? ' The kustomize post-renderer adds the Receiver.' : ''),
       commands: [
         ...extraInstallCmds,
         `helm upgrade --install ${releaseName} ${spec.chartRef} \\\n  -n ${namespace} --create-namespace \\\n  -f ${valuesFile}${helmFlagSuffix}`,
@@ -1120,10 +1109,10 @@ function buildInstallSteps(opts: {
   }
 
   steps.push({
-    title: 'Wait for rollout',
-    rationale: `Waits until the ${podsOf} pods of release \`${releaseName}\` are Ready.`,
+    title: `Wait for the ${podsOf} pods to be Ready`,
+    rationale: 'The checks of the plan read from running pods.',
     commands: [
-      '# The release runs one of these kinds; || true moves past the other two.',
+      '# The release runs a DaemonSet, a Deployment or a StatefulSet. The commands for the other two find nothing, which is expected.',
       `kubectl -n ${namespace} rollout status daemonset -l ${spec.selectorLabel(releaseName)} --timeout=5m || true`,
       `kubectl -n ${namespace} rollout status deployment -l ${spec.selectorLabel(releaseName)} --timeout=5m || true`,
       `kubectl -n ${namespace} rollout status statefulset -l ${spec.selectorLabel(releaseName)} --timeout=10m || true`,
@@ -1270,7 +1259,7 @@ function valuesRationale(o: {
   if (o.destination === 'splunk' && o.optimize) {
     const stepOf = (title: string): number => o.steps.findIndex((s) => s.title === title) + 1;
     if (label === 'Collector') {
-      const secret = stepOf('Store the HEC token in a Secret');
+      const secret = secretStep(HEC_TOKEN_SECRET);
       parts.push(
         `Template records go to \`tenx_dml\` and compact events to \`${o.splunk?.compactIndex ?? COMPACT_INDEX_PLACEHOLDER}\`` +
           (secret > 0 ? `, with the HEC token from the Secret of step ${secret}.` : '.')
@@ -1332,7 +1321,7 @@ function buildTeardownSteps(
       },
       {
         title: 'Verify the rollback',
-        rationale: 'The last revision reads `deployed` and `Rollback to` the recorded revision.',
+        rationale: `Confirms that release \`${releaseName}\` is back on the settings it had before the upgrade. The last revision reads \`deployed\` and \`Rollback to\` the recorded revision.`,
         commands: [`helm -n ${namespace} history ${releaseName} --max 1`],
       },
     ];
@@ -1370,7 +1359,7 @@ function buildTeardownSteps(
       ? {
           title: 'Roll back the Helm release',
           rationale:
-            `Returns \`${releaseName}\` to the revision the upgrade step recorded: the chart version and values it had before this plan, with no Receiver. ` +
+            `Returns \`${releaseName}\` to the revision the upgrade step recorded: the chart version and values it had before the plan, with no Receiver. ` +
             'Changes made to the release after the plan are reverted too.',
           commands: [
             rollbackCommand(releaseName, namespace),
@@ -1387,17 +1376,17 @@ function buildTeardownSteps(
   ];
   if (deletes.length > 0) {
     steps.push({
-      title: 'Delete what the plan created',
+      title: 'Delete the cluster objects the plan created',
       rationale: opts.upgradedExisting
-        ? `The rollback leaves what the plan created outside the release: ${list}. This step deletes them.`
+        ? `The rollback leaves the objects the plan created outside the release. The commands delete ${list}.`
         : madeHere.length > 0
-          ? `Helm leaves the release's volume claims and what the plan created outside the release: ${list}. This step deletes them.`
-          : "Helm leaves the release's volume claims. This step deletes them.",
+          ? `Helm leaves the release's volume claims and what the plan created outside the release. The commands delete the claims, ${list}.`
+          : "Helm leaves the release's volume claims after the uninstall, so the command deletes them.",
       commands: deletes,
     });
   }
   steps.push({
-    title: opts.upgradedExisting ? 'Verify the Receiver is gone' : 'Verify nothing remains',
+    title: opts.upgradedExisting ? 'Verify the Receiver is gone' : 'Verify the release and its objects are gone',
     rationale: opts.upgradedExisting
       ? `Each command prints nothing once the ${opts.podsOf} pods run without the Receiver and what the plan created is deleted.`
       : 'Each command prints nothing, or `No resources found`, once nothing remains.',

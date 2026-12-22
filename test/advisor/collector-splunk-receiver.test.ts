@@ -254,7 +254,7 @@ test('otel-collector to Splunk: the Collector reads the HEC token from the Secre
   const titles = plan.install.map((s) => s.title);
   const prepare = titles.indexOf('Prepare Splunk');
   const secret = titles.indexOf('Store the HEC token');
-  const write = titles.indexOf('Write Helm values');
+  const write = titles.indexOf('Write the Helm values file');
   assert.ok(prepare >= 0 && secret > prepare && write > secret, titles.join(' | '));
   assert.match(plan.install[prepare].rationale, /`tenx_dml`/);
   assert.match(plan.install[prepare].rationale, /`k8s_compact`/);
@@ -338,9 +338,9 @@ test('Receiver plans: teardown deletes the policy ConfigMap, Role and RoleBindin
   ];
   const named = 'configmap/log10x-action-intent role/log10x-policy-reader rolebinding/log10x-policy-reader';
   for (const plan of [await collectorPlan(), await collectorPlan({ destination: 'mock', optimize: false })]) {
-    const cmds = plan.teardown.find((s) => s.title === 'Delete what the plan created')!.commands;
+    const cmds = plan.teardown.find((s) => s.title === 'Delete the cluster objects the plan created')!.commands;
     for (const c of deletes) assert.ok(cmds.includes(c), cmds.join('\n'));
-    const check = plan.teardown.find((s) => s.title === 'Verify nothing remains')!.commands;
+    const check = plan.teardown.find((s) => s.title === 'Verify the release and its objects are gone')!.commands;
     assert.ok(check.some((c) => c.includes(named) && c.endsWith('--ignore-not-found')), check.join('\n'));
   }
   const reporter = await collectorPlan({ app: 'reporter', destination: undefined, optimize: false });
@@ -465,7 +465,7 @@ test('otel-collector to Splunk: a step sets the contrib image, and a new release
   assert.deepEqual(v.presets, { logsCollection: { enabled: true } });
   const titles = fresh.install.map((s) => s.title);
   const image = titles.indexOf('Set the Collector image');
-  assert.ok(image >= 0 && image < titles.indexOf('Write Helm values'), titles.join(' | '));
+  assert.ok(image >= 0 && image < titles.indexOf('Write the Helm values file'), titles.join(' | '));
   assert.match(fresh.install[image].rationale, /`image\.repository: otel\/opentelemetry-collector-contrib`/);
   assert.match(fresh.install[image].rationale, /`mode: daemonset`/);
 
@@ -495,7 +495,7 @@ test('otel-collector to Splunk: a result probe shows one compact event beside it
   ]);
   assert.equal(probe!.expectOutput, 'measured');
   assert.doesNotMatch(probe!.question, /What did the test save|curl asks/);
-  assert.equal(probe!.question, 'How much smaller is the last hour of events in Splunk, and how many bytes did Splunk count against the license?');
+  assert.equal(probe!.question, 'How much smaller is the last hour of events in Splunk? The last row reads `measured`, and `events_smaller_pct` gives the answer in percent. `license_bytes` is what Splunk counted against the license.');
   const comment = probe!.commands.filter((l) => l.startsWith('# ')).join('\n');
   for (const column of ['original_chars', 'compact_chars', 'template_chars', 'license_bytes', 'events_smaller_pct', 'smaller_pct_with_templates']) {
     assert.match(comment, new RegExp(column), column);
@@ -521,13 +521,13 @@ test('otel-collector to Splunk: reader-facing text glosses its terms and names e
   assert.doesNotMatch(text, /sidecar|\bshell\b|OTel Collector/i);
   assert.doesNotMatch(text, /\bTenx\b/);
   const prepare = mine.find((s) => s.title === 'Prepare Splunk')!.rationale;
-  assert.match(prepare, /The Log10x Receiver, which this plan adds to each OpenTelemetry Collector pod,/);
+  assert.match(prepare, /The Log10x Receiver, which the plan adds to each OpenTelemetry Collector pod,/);
   assert.match(prepare, /template record/);
   assert.match(prepare, /as a compact event, its own values/);
   const app = mine.find((s) => s.title === 'Install the Log10x App')!.rationale;
-  assert.match(app, /Install the Log10x App from Splunkbase/);
+  assert.match(app, /^The Log10x App from Splunkbase rebuilds the original events/);
   const expanded = plan.verify.find((p) => p.name === 'splunk-expanded')!.question;
-  assert.match(expanded, /`tx` search macro, which rebuilds/);
+  assert.match(expanded, /`tx` search macro .+\? .+ The Log10x App's macro rebuilds/);
   const values = planFiles(plan).find((f) => f.path.endsWith('-values.yaml'))!.contents;
   assert.doesNotMatch(values.split('\n').filter((l) => l.trim().startsWith('#')).join('\n'), /log10x sidecar|the sidecar\b|\bLog10x (listens|answers|returns|is unreachable)/);
 });
@@ -560,7 +560,7 @@ test('otel-collector to Splunk: teardown names what stays on the Splunk side', a
 
 test('otel-collector to Splunk: every verify question is a question, and every probe has an expected output', async () => {
   for (const p of (await collectorPlan()).verify) {
-    assert.match(p.question, /\?$/, p.name);
+    assert.match(p.question, /^[^?]+\?( [A-Z][^?]+\.)?$/, p.name);
     assert.ok(p.expectOutput, p.name);
   }
 });

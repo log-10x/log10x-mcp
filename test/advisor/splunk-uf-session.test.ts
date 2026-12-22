@@ -325,7 +325,7 @@ test('per-host plan: every verify probe states its pass, and one checks the raw 
 test('per-host plan: the raw monitor stops before the containers start, and the check covers folder and wildcard stanzas', async () => {
   const plan = await perHostPlan();
   const md = String(plan.markdown);
-  const stop = md.indexOf('### 3. Stop the forwarder reading the log');
+  const stop = md.indexOf('### 3. Stop the forwarder from reading the log');
   const start = md.indexOf('### 4. Start Fluent Bit and the Receiver');
   assert.ok(stop > 0 && start > stop, 'step order');
   assert.doesNotMatch(md, /grep -F '\/srv\/shop\/logs\/shop\.log'/);

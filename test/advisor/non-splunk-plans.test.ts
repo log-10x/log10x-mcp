@@ -64,7 +64,7 @@ for (const destination of Object.keys(HOSTS) as Array<keyof typeof HOSTS>) {
       if (destination !== 'mock') assert.ok(text.includes(HOSTS[destination]!), 'the values name the destination');
       assert.doesNotMatch(text, /your-elasticsearch-host|:latest\b|\$\{(?:DD_SITE|AWS_REGION|POD_NAME)\b/);
 
-      const values = p.install.findIndex((s) => s.title.startsWith('Write Helm values'));
+      const values = p.install.findIndex((s) => s.title.startsWith('Write the Helm values'));
       const mounted = new Set([...text.matchAll(/(?:secretName|secretKeyRef:\s+name): (\S+)/g)].map((m) => m[1]));
       for (const name of mounted) {
         const made = p.install.findIndex((s) => s.commands.some((c) => c.includes(`create secret generic ${name}`)));

@@ -530,7 +530,7 @@ for (const fw of wizardSupportedReceivers) {
     // Seed runs before the pod (re)starts: precede the helm install/upgrade.
     const seedIdx = plan.install.indexOf(seed!);
     const helmIdx = plan.install.findIndex(
-      (s) => /install via helm|upgrade the existing/i.test(s.title)
+      (s) => /^Install .+ with the Receiver$|^Upgrade the /.test(s.title)
     );
     assert.ok(helmIdx >= 0, 'helm install/upgrade step present');
     assert.ok(seedIdx < helmIdx, 'seed step precedes the helm install/upgrade step');
@@ -566,7 +566,7 @@ for (const fw of ['fluentbit', 'otel-collector'] as ForwarderKind[]) {
     });
     const values = findValuesContents(plan);
     assert.match(values, /secretName: log10x-license/);
-    const secretStep = plan.install.find((s) => s.title === 'Create license Secret');
+    const secretStep = plan.install.find((s) => s.title === 'Store the Log10x license in a Secret');
     assert.ok(secretStep, 'the Secret the values mount must be created by the plan');
     assert.match(secretStep!.commands!.join('\n'), /demo\.jwt\.value/);
   });
@@ -613,7 +613,7 @@ for (const fw of wizardSupportedReceivers) {
     assert.ok(!/secretMounts:(?! \[\])/.test(emitted), `${fw}: no secretMounts on the builtin path`);
     assert.ok(!emitted.includes('log10x-license'), `${fw}: no licence Secret named on the builtin path`);
     assert.ok(
-      !plan.install.some((s) => s.title === 'Create license Secret'),
+      !plan.install.some((s) => s.title === 'Store the Log10x license in a Secret'),
       `${fw}: no step creates a licence Secret on the builtin path`
     );
     assert.ok(
@@ -678,7 +678,7 @@ for (const fw of ['fluentbit', 'otel-collector'] as ForwarderKind[]) {
     assert.match(values, /name: TENX_LICENSE_FILE/);
     assert.match(values, /name: tenx-license/);
     assert.match(values, /secretName: log10x-license/);
-    const secretStep = plan.install.find((s) => s.title === 'Create license Secret');
+    const secretStep = plan.install.find((s) => s.title === 'Store the Log10x license in a Secret');
     assert.ok(secretStep, 'the Secret the values mount must be created by the plan');
     assert.match(secretStep!.commands!.join('\n'), /pasted\.jwt\.value/);
   });
@@ -694,7 +694,7 @@ for (const fw of ['fluentbit', 'otel-collector'] as ForwarderKind[]) {
       destination: 'mock',
     });
     assert.equal(plan.licenseKind, 'user-scoped');
-    assert.ok(plan.install.some((s) => s.title === 'Create license Secret'));
+    assert.ok(plan.install.some((s) => s.title === 'Store the Log10x license in a Secret'));
     assert.match(findValuesContents(plan), /name: TENX_LICENSE_FILE/);
   });
 }
@@ -731,7 +731,7 @@ test('reporter (standalone): a builtin plan sets no licence value, so chart 1.2.
   assert.ok(!/^log10xLicenseJwt:/m.test(values), `no log10xLicenseJwt value: ${values}`);
   assert.ok(!/^licenseSecret:/m.test(values), `no licenseSecret block: ${values}`);
   assert.match(values, /built-in Free tier \(up to 10 nodes,/);
-  assert.ok(!plan.install.some((s) => s.title === 'Create license Secret'));
+  assert.ok(!plan.install.some((s) => s.title === 'Store the Log10x license in a Secret'));
 });
 
 test('reporter (standalone): a pasted JWT is still inlined for the chart to store', async () => {

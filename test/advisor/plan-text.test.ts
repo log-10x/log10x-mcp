@@ -87,8 +87,8 @@ for (const fw of SPLUNK_FORWARDERS) {
     for (const t of readerText(plan)) {
       assert.doesNotMatch(t, /Reporter/, t);
     }
-    const ns = plan.install.find((s) => s.title === 'Create target namespace');
-    assert.match(ns?.rationale ?? '', /^The Log10x Receiver, which this plan adds to each .+ pod, goes in `logging`/);
+    const ns = plan.install.find((s) => s.title === 'Create the Kubernetes namespace');
+    assert.match(ns?.rationale ?? '', /^The .+ pods run in the namespace `logging`, each with the Log10x Receiver in it\./);
   });
 
   test(`${fw} to Splunk: reader text carries no tool wording or name variants`, async () => {
@@ -104,8 +104,8 @@ for (const fw of SPLUNK_FORWARDERS) {
     const plan = await splunkPlan(fw);
     const seed = plan.install.find((s) => s.title === RECEIVER_POLICY_STEP_TITLE);
     assert.ok(seed);
-    assert.match(seed!.rationale, /does not start without its policy ConfigMap, `log10x-action-intent`/);
-    assert.match(seed!.rationale, /a placeholder row that limits no service and lets the pods in `logging` read it, so every event passes and is compacted\./);
+    assert.match(seed!.rationale, /^The Log10x Receiver needs a policy to start, and the placeholder policy limits no service, so every event passes and is compacted\./);
+    assert.match(seed!.rationale, /The ConfigMap `log10x-action-intent` stores the policy, and a Role lets the pods in `logging` read it\./);
     assert.doesNotMatch(seed!.commands.join('\n'), /log10x_configure_engine/);
     assert.match(seed!.commands.join('\n'), /tenx-seed,1::install seed\n/);
   });
@@ -114,12 +114,12 @@ for (const fw of SPLUNK_FORWARDERS) {
     const plan = await splunkPlan(fw);
     const all = plan.teardown.flatMap((s) => s.commands).join('\n');
     assert.doesNotMatch(all, /-credentials/);
-    const del = plan.teardown.find((s) => s.title === 'Delete what the plan created')!;
+    const del = plan.teardown.find((s) => s.title === 'Delete the cluster objects the plan created')!;
     assert.ok(del.commands.includes('kubectl -n logging delete configmap log10x-action-intent --ignore-not-found'));
     assert.ok(del.commands.includes('kubectl -n logging delete role,rolebinding log10x-policy-reader --ignore-not-found'));
     const alias = plan.install[0].commands[0].split(' ')[3];
     assert.ok(del.commands.includes(`helm repo remove ${alias}`), del.commands.join('\n'));
-    const check = plan.teardown.find((s) => s.title === 'Verify nothing remains')!.commands;
+    const check = plan.teardown.find((s) => s.title === 'Verify the release and its objects are gone')!.commands;
     assert.ok(check.some((c) => c.includes('configmap/log10x-action-intent role/log10x-policy-reader rolebinding/log10x-policy-reader') && c.endsWith('--ignore-not-found')));
     assert.ok(check.includes(`helm repo list 2>/dev/null | awk '$1 == "${alias}"'`));
     const created = plan.install.flatMap((s) => s.commands).flatMap((c) => [...c.matchAll(/kubectl create secret generic (\S+)/g)].map((m) => m[1]));
@@ -138,7 +138,7 @@ for (const fw of SPLUNK_FORWARDERS) {
 
 test('otel-collector to Splunk: teardown deletes the HEC token Secret its install creates', async () => {
   const plan = await splunkPlan('otel-collector');
-  const del = plan.teardown.find((s) => s.title === 'Delete what the plan created')!;
+  const del = plan.teardown.find((s) => s.title === 'Delete the cluster objects the plan created')!;
   assert.ok(del.commands.includes('kubectl -n logging delete secret splunk-hec-token --ignore-not-found'), del.commands.join('\n'));
 });
 
@@ -147,7 +147,7 @@ test('a license Secret the install creates is deleted in teardown, and none is d
     snapshot: snapshot(), app: 'receiver', forwarder: 'fluentbit', releaseName: 'tenx-lab', namespace: 'logging',
     destination: 'mock', licenseJwt: 'eyJ.test.jwt', isDemoLicense: false, backends: [],
   });
-  const del = withJwt.teardown.find((s) => s.title === 'Delete what the plan created')!;
+  const del = withJwt.teardown.find((s) => s.title === 'Delete the cluster objects the plan created')!;
   assert.ok(del.commands.includes('kubectl -n logging delete secret log10x-license --ignore-not-found'), del.commands.join('\n'));
   const builtin = await buildReporterPlan({
     snapshot: snapshot(), app: 'receiver', forwarder: 'fluentbit', releaseName: 'tenx-lab', namespace: 'logging', destination: 'mock', builtinLicense: true, backends: [],
@@ -165,7 +165,7 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
     const plan = await splunkPlan(fw);
     const titles = plan.install.map((s) => s.title);
     const prep = titles.indexOf('Prepare Splunk');
-    const values = titles.findIndex((t) => t.startsWith('Write Helm values'));
+    const values = titles.findIndex((t) => t.startsWith('Write the Helm values'));
     assert.ok(prep >= 0 && prep < values, titles.join(' | '));
     const cmds = plan.install[prep].commands;
     const text = cmds.join('\n');
@@ -195,10 +195,10 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
 
   test(`${fw} to Splunk: the install step says what reaches Splunk and how to see it`, async () => {
     const plan = await splunkPlan(fw);
-    const install = plan.install.find((s) => s.title === 'Install via Helm')!;
+    const install = plan.install.find((s) => s.title === `Install ${fw === 'fluentbit' ? 'Fluent Bit' : 'Fluentd'} with the Receiver`)!;
     assert.match(install.rationale, /`app_compact`/);
     assert.match(install.rationale, /counts? against the (Splunk )?license while the test runs/);
-    assert.match(install.rationale, /A search of `app_compact` without `tx` shows the compact events, and through `tx` the original ones\.$/);
+    assert.match(install.rationale, /a search of `app_compact` without `tx` shows the compact events, and through `tx` the original ones\.$/);
   });
 
   for (const mode of ['fresh', 'upgrade'] as const) {
@@ -215,7 +215,7 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
       assert.ok(v.expectOutput, v.name);
       assert.doesNotThrow(() => new RegExp(v.expectOutput!), v.name);
       assert.doesNotMatch(v.question, /condition met|prints/, v.question);
-      assert.match(v.question, /^[^?]+\?$/, v.question);
+      assert.match(v.question, /^[^?]+\?( [A-Z][^?]+\.)?$/, v.question);
       for (const c of v.commands) {
         assert.doesNotMatch(c, /\| head -\d+$/, c);
         assert.doesNotMatch(c, /\\\\/, `no doubled backslash in ${c}`);
@@ -241,7 +241,7 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
   test(`${fw} to Splunk: the result probe pins the searches and keeps its question to one sentence`, async () => {
     const plan = await splunkPlan(fw);
     const result = plan.verify.find((v) => v.name === 'splunk-result')!;
-    assert.equal(result.question, 'How much smaller is the last hour of events in Splunk, and how many bytes did Splunk count against the license?');
+    assert.equal(result.question, 'How much smaller is the last hour of events in Splunk? The last row reads `measured`, and `events_smaller_pct` gives the answer in percent. `license_bytes` is what Splunk counted against the license.');
     assert.ok(result.commands.some((c) => /^# Expected: one row whose verdict reads measured, with compact_chars, .+ beside original_chars, /.test(c)));
     assert.ok(result.commands.some((c) => /^# A short run counts every template record in full, .+ can be below zero/.test(c)));
     const re = new RegExp(result.expectOutput!);
@@ -280,7 +280,7 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
       snapshot: snapshot(), app: 'receiver', forwarder: fw, releaseName: 'tenx-lab', namespace: 'logging',
       ...SPLUNK_OPTS, splunk: { hecUrl: 'https://splunk.example.com:8088/services/collector', compactIndex: 'zz_idx' },
     });
-    const values = plan.install.find((s) => s.title.startsWith('Write Helm values'))!.files![0].contents;
+    const values = plan.install.find((s) => s.title.startsWith('Write the Helm values'))!.files![0].contents;
     assert.match(values, fw === 'fluentbit' ? /^ {8}event_index {7}zz_idx$/m : /^ +index zz_idx$/m);
     assert.ok(plan.install.find((s) => s.title === 'Prepare Splunk')!.commands.join('\n').includes('index=zz_idx (sourcetype::tenx_encoded OR tenx_sourcetype::*)'));
     assert.ok(plan.verify.find((v) => v.name === 'splunk-result')!.commands.every((c) => !c.startsWith('curl') || c.includes('index=zz_idx')));
@@ -293,7 +293,7 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
     const plan = await buildReporterPlan({
       snapshot: snapshot(), app: 'receiver', forwarder: fw, releaseName: 'tenx-lab', namespace: 'logging', ...SPLUNK_OPTS, splunk: undefined,
     });
-    const values = plan.install.find((s) => s.title.startsWith('Write Helm values'))!.files![0].contents;
+    const values = plan.install.find((s) => s.title.startsWith('Write the Helm values'))!.files![0].contents;
     assert.equal(values.match(fw === 'fluentbit' ? /event_index/g : /^ +index /gm)?.length, 1, 'only the template output names an index');
     assert.match(plan.install.find((s) => s.title === 'Prepare Splunk')!.commands.join('\n'), /default index <compact index>\./);
   });
@@ -328,7 +328,7 @@ test('a token passed in full leaves no replace instruction for it in the values 
     snapshot: snapshot(), app: 'receiver', forwarder: 'fluentbit', releaseName: 'tenx-lab', namespace: 'logging',
     destination: 'splunk', optimize: true, builtinLicense: true, splunkHecToken: '11111111-2222-3333-4444-555555555555', outputHost: 'hec.corp.internal', backends: [],
   });
-  const values = plan.install.find((s) => s.title === 'Write Helm values');
+  const values = plan.install.find((s) => s.title === 'Write the Helm values file');
   assert.doesNotMatch(values?.rationale ?? '', /replace/);
   assert.match(values?.rationale ?? '', /In both Splunk outputs, for a lab HEC/);
 });
@@ -341,7 +341,7 @@ test('a non-Splunk destination has its own delivery probe and no Splunk step', a
   assert.ok(!plan.install.some((s) => s.title === 'Prepare Splunk'));
   assert.ok(!plan.teardown.some((s) => s.title === 'Remove the Splunk side'));
   assert.equal(plan.verify[plan.verify.length - 1].name, 'destination-delivery');
-  assert.match(plan.install.find((s) => s.title === 'Write Helm values')!.rationale, /send the events it returns to Elasticsearch\./);
+  assert.match(plan.install.find((s) => s.title === 'Write the Helm values file')!.rationale, /send the events it returns to Elasticsearch\./);
 });
 
 test('every text the plan shows uses one name per thing, and events are sent', async () => {
@@ -368,8 +368,8 @@ test('the Reporter plan names the Reporter and deletes no Secret it did not crea
   const plan = await buildReporterPlan({
     snapshot: snapshot(), app: 'reporter', forwarder: 'fluentbit', releaseName: 'tenx-reporter', namespace: 'logging', builtinLicense: true, backends: [],
   });
-  const ns = plan.install.find((s) => s.title === 'Create target namespace');
-  assert.match(ns?.rationale ?? '', /^The Reporter, a Log10x DaemonSet/);
+  const ns = plan.install.find((s) => s.title === 'Create the Kubernetes namespace');
+  assert.match(ns?.rationale ?? '', /^Creates the namespace `logging` for the Reporter, a Log10x DaemonSet/);
   for (const t of readerText(plan)) {
     assert.doesNotMatch(t, /sidecar/, t);
   }
@@ -387,7 +387,7 @@ test('the teardown of an upgrade rolls the release back and uninstalls nothing',
   assert.doesNotMatch(teardown, /uninstall|delete pvc/);
   assert.ok(!plan.teardown.flatMap((s) => s.commands).some((c) => c.startsWith('helm repo remove')));
   const seed = plan.install.find((s) => s.title === RECEIVER_POLICY_STEP_TITLE);
-  assert.match(seed!.rationale, /^The Log10x Receiver, which this plan adds to each Fluent Bit pod, does not start/);
+  assert.match(seed!.rationale, /^The Log10x Receiver needs a policy to start/);
 });
 
 test('advise_install: a Fluent Bit Receiver with log_destination splunk gets the Splunk compact plan', async () => {
@@ -421,7 +421,7 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
       const plan = await buildReporterPlan({
         snapshot: snapshot(), app: 'receiver', forwarder: fw, releaseName: 'tenx-lab', namespace: 'logging', destination, optimize: true, builtinLicense: true, backends: [],
       });
-      for (const v of plan.verify) assert.match(v.question, /^[^?]+\?$/, v.question);
+      for (const v of plan.verify) assert.match(v.question, /^[^?]+\?( [A-Z][^?]+\.)?$/, v.question);
     });
   }
 }
@@ -603,7 +603,7 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
     const titles = plan.install.map((s) => s.title);
     const check = plan.install[titles.indexOf('Prepare Splunk')].commands.find((c) => c.startsWith('curl -k https://localhost:8088/'))!;
     assert.match(check, /-H "Authorization: Splunk <HEC token>" -d '\{"event":"token check","sourcetype":"hec_token_check","index":"app_compact"\}'$/);
-    assert.ok(titles.indexOf('Prepare Splunk') < titles.indexOf('Install via Helm'));
+    assert.ok(titles.indexOf('Prepare Splunk') < titles.indexOf(`Install ${fw === 'fluentbit' ? 'Fluent Bit' : 'Fluentd'} with the Receiver`));
   });
 }
 

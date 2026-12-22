@@ -183,6 +183,7 @@ export function criblPlanSteps(opts: CriblPlanOptions = {}, product: CriblProduc
     {
       title: 'Prepare Splunk',
       rationale:
+        'Splunk needs two indexes, an HEC token that may write to both and the Log10x App before Cribl sends compact events to it. ' +
         `Create the index \`tenx_dml\` for template records and the compact index \`${compactIndex}\`, ` +
         `and allow both on the HEC token of the Splunk HEC Destination \`${destination}\`. ` +
         `Install the Log10x App and set it up as its page shows: ${SPLUNK_APP_SETUP_URL}`,
@@ -191,6 +192,7 @@ export function criblPlanSteps(opts: CriblPlanOptions = {}, product: CriblProduc
     {
       title: `Add the Log10x objects to the ${group} on the Leader`,
       rationale:
+        'The Log10x Routes and Pipelines pass the chosen events through the Receiver and send the compact events it returns to Splunk. ' +
         'Add the Source `from_tenx`, the Destination `to_tenx`, the Pipelines `to_tenx` and `from_tenx` and the two Routes ' +
         `under Data and Processing, or merge them into the ${group}'s files of the same names, then Commit and Deploy. ` +
         'Place both Routes above your existing Routes, `from_tenx` first, so each chosen event reaches Splunk once, compact. ' +

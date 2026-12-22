@@ -68,7 +68,7 @@ test('heavy forwarder: step 2 makes the folder, then stops below version 1.4.5 b
   const step = splunkUfRecipe(HF).install[1];
   assert.deepEqual(step.commands, []);
   const [first, second] = step.commandGroups!;
-  assert.deepEqual(step.commandGroups!.map((g) => g.label), ['On the heavy forwarder, or another machine with Splunk', 'On the heavy forwarder']);
+  assert.deepEqual(step.commandGroups!.map((g) => g.label), ['Get the package, on the heavy forwarder or another machine with Splunk', 'Install the package on the heavy forwarder']);
   assert.match(first.commands[0], /^# .*this host needs it beside the app on the search head\.$/);
   assert.match(first.commands[1], /as the user Splunk runs as/);
   const build = { commands: first.commands.filter((c) => !c.startsWith('#') && c !== 'mkdir -p /tmp/tenx-app') };
@@ -308,7 +308,7 @@ test('both plans: the commands introduce the Receiver, set the macro and explain
     assert.equal(head.label, 'Search head, or the standalone instance');
     const text = head.commands.join('\n');
     assert.match(text, /tenx-events macro to:\n#    index=shop_compact \(sourcetype::tenx_encoded OR tenx_sourcetype::\*\)\n#    The app's tx macro, dashboards and Field Replay read only/, placement);
-    assert.ok(parts.verify.some((p) => p.question.includes("Log10x App's `tx` search macro, which rebuilds the original events")), placement);
+    assert.ok(parts.verify.some((p) => /^Does the `tx` search macro return the original events\? .+ The Log10x App's macro rebuilds the original events from the compact ones\./.test(p.question)), placement);
     const all = JSON.stringify(parts);
     assert.doesNotMatch(all, /Splunk app\b|\bshell\b|\bsidecar\b/, placement);
   }
