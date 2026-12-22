@@ -70,8 +70,14 @@ import {
 } from './splunk-hec-plan.js';
 import { criblPlanSteps, fieldProfileModule, type CriblPlanOptions, type CriblProduct } from './cribl.js';
 import {
+  COLLECTOR_CONTRIB_IMAGE,
+  COLLECTOR_SPLUNK_EXPORTER,
   COLLECTOR_SPLUNK_FORWARDER_OPTIONS,
+  COLLECTOR_SPLUNK_QUEUE_DIR,
+  COLLECTOR_SPLUNK_QUEUE_STORAGE,
+  COLLECTOR_SPLUNK_QUEUE_VOLUME,
   collectorSplunkExporter,
+  collectorSplunkQueueExtension,
   collectorSplunkPlanSteps,
   collectorSplunkProcessor,
   collectorSplunkTokenEnv,
@@ -314,11 +320,13 @@ export interface ForwarderSpec {
   postInstallSteps?: (opts: { cribl?: CriblPlanOptions; releaseName: string; namespace: string }) => import('./types.js').PlanStep[];
   /** Optional: steps before the values are written, such as Splunk and the HEC token Secret. */
   preInstallSteps?: (opts: {
+    releaseName: string;
     namespace: string;
     destination: OutputDestination;
     outputHost?: string;
     awsRegion?: string;
     optimize?: boolean;
+    installMode?: 'upgrade-existing' | 'fresh-release';
     splunk?: SplunkHecOptions;
   }) => import('./types.js').PlanStep[];
   /** Verify probes — commands that, collectively, prove data is flowing. */
@@ -2476,7 +2484,7 @@ ${indent(destSink, 4)}
     },
     podsOf: 'Collector',
     integrationMode:
-      'Sidecar (`log10x/edge-10x`) injected into the user\'s existing OpenTelemetry Collector pod via the upstream `open-telemetry/opentelemetry-collector` chart\'s `extraContainers` + `extraVolumes` hooks. The chart\'s `config:` is deep-merged: we add an `otlp/tenx` exporter (sends to the Receiver at 127.0.0.1:4319, since the chart\'s own `otlp` receiver holds 4317 on the pod IP), an `otlp/tenx` receiver (return path on 0.0.0.0:24225), the `filelog` operators (the container parser, then `recombine` to join multi-line events), rewire the `logs` pipeline through `otlp/tenx`, and add a `logs/from-tenx` pipeline that ships the returning events to the user\'s real destinations. Both directions are OTLP/gRPC over loopback. Compacting for Splunk, a `transform/splunk` processor on that pipeline and the `splunk_hec` exporter send template records to `tenx_dml` and compact events to the compact index, where the Log10x App expands them.',
+      'Receiver sidecar (`log10x/edge-10x`) added to the user\'s existing OpenTelemetry Collector pod via the upstream `open-telemetry/opentelemetry-collector` chart\'s `extraContainers` + `extraVolumes` hooks. The chart\'s `config:` is deep-merged: we add an `otlp/tenx` exporter (sends to the Receiver at 127.0.0.1:4319, since the chart\'s own `otlp` receiver holds 4317 on the pod IP), an `otlp/tenx` receiver (return path on 127.0.0.1:24225), the `filelog` operators (the container parser, then `recombine` to join multi-line events), rewire the `logs` pipeline through `otlp/tenx`, and add a `logs/from-tenx` pipeline that ships the returning events to the user\'s real destinations. Both directions are OTLP/gRPC over loopback. Compacting for Splunk, a `transform/splunk` processor on that pipeline and a `splunk_hec/tenx` exporter of its own send template records to `tenx_dml` and compact events to the compact index, where the Log10x App expands them.',
     helmRepo: 'https://open-telemetry.github.io/opentelemetry-helm-charts',
     helmRepoAlias: 'open-telemetry',
     chartRef: 'open-telemetry/opentelemetry-collector',
@@ -2486,8 +2494,23 @@ ${indent(destSink, 4)}
     hasTenxSidecar: true,
     selectorStyle: 'k8s-recommended',
     selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, splunk, awsRegion }) => {
+    renderValues: ({ destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, splunk, installMode, awsRegion }) => {
       const splunkCompact = destination === 'splunk' && optimize === true;
+      const fresh = installMode !== 'upgrade-existing';
+      const imageBlock = fresh || splunkCompact
+        ? `${fresh ? `# The chart has no default mode or image. The log collection preset adds the
+# filelog receiver, which reads every container's log file on the node.
+mode: daemonset
+presets:
+  logsCollection:
+    enabled: true
+` : ''}${splunkCompact ? `# The contrib image carries the transform processor and the splunk_hec
+# exporter that the return pipeline runs.
+` : ''}image:
+  repository: ${COLLECTOR_CONTRIB_IMAGE}
+
+`
+        : '';
       const sidecar = renderLog10xSidecar({
         engineOptions,
         engineEnv,
@@ -2503,7 +2526,12 @@ ${indent(destSink, 4)}
           ['otelCollectorInputPort', OTEL_SIDECAR_ENGINE_PORT],
           ...(splunkCompact ? COLLECTOR_SPLUNK_FORWARDER_OPTIONS : []),
         ],
-        ...(splunkCompact ? { trailingModules: collectorSplunkTrailingModules(splunk) } : {}),
+        ...(splunkCompact
+          ? {
+              trailingModules: collectorSplunkTrailingModules(splunk),
+              podVolumes: `  - name: ${COLLECTOR_SPLUNK_QUEUE_VOLUME}\n    emptyDir: {}`,
+            }
+          : {}),
         airgapped,
         licenseSecretName: licenseSecretName ?? 'log10x-license',
         licenseSecretKey: licenseSecretKey ?? 'license-jwt',
@@ -2512,21 +2540,31 @@ ${indent(destSink, 4)}
       // OTel destination exporter declaration + the exporter name(s) the
       // from-tenx pipeline references.
       const { exporterName, exporterBlock } = splunkCompact
-        ? { exporterName: 'splunk_hec', exporterBlock: collectorSplunkExporter(splunk) }
+        ? { exporterName: COLLECTOR_SPLUNK_EXPORTER, exporterBlock: collectorSplunkExporter(splunk) }
         : renderOtelDestinationExporter(destination, outputHost, awsRegion);
       const tokenEnv = splunkCompact
         ? `
 
 # The HEC token, from the Secret the plan creates. Helm replaces lists whole,
 # so add any extraEnvs your values already set.
-${collectorSplunkTokenEnv()}`
+${collectorSplunkTokenEnv()}
+
+# The Splunk exporter's queue, on the pod's emptyDir. Helm replaces lists
+# whole, so add any extraVolumeMounts your values already set.
+extraVolumeMounts:
+  - name: ${COLLECTOR_SPLUNK_QUEUE_VOLUME}
+    mountPath: ${COLLECTOR_SPLUNK_QUEUE_DIR}`
         : '';
       const processors = splunkCompact
         ? `
   # Prepares the returning events for the Log10x App: template records to the
-  # tenx_dml index as tenx_dml_raw_json, and tenx_time=sender on compact events.
+  # tenx_dml index as tenx_dml_raw_json, and tenx_time=sender and the original
+  # sourcetype as tenx_sourcetype on compact events.
   processors:
-${indent(collectorSplunkProcessor(), 4)}
+${indent(collectorSplunkProcessor(splunk), 4)}
+
+  extensions:
+${indent(collectorSplunkQueueExtension(), 4)}
 `
         : destination === 'datadog'
           ? `
@@ -2539,37 +2577,37 @@ ${indent(COLLECTOR_DATADOG_PROCESSORS, 4)}
           : '';
       const fromTenx = splunkCompact
         ? `      # New egress pipeline. No enrichment here: transform/splunk only sets
-      # what the Log10x App reads.
+      # what the Log10x App reads. A refusal from memory_limiter makes the
+      # Receiver send the request again.
       logs/from-tenx:
         receivers: [otlp/tenx]
-        processors: [transform/splunk]
+        processors: [memory_limiter, transform/splunk]
         exporters: [${exporterName}]`
         : `      # New egress pipeline. ${destination === 'datadog' ? 'No enrichment here: the processors only set what\n      # Datadog groups logs by.' : 'Processor-free so enrichment runs exactly once.'}
       logs/from-tenx:
         receivers: [otlp/tenx]${destination === 'datadog' ? '\n        processors: [transform/datadog, groupbyattrs/datadog]' : ''}
         exporters: [${exporterName}]`;
-      return `# Receiver overlay for the OpenTelemetry Collector (upstream open-telemetry/opentelemetry-collector chart).
+      return `# Log10x Receiver overlay for the OpenTelemetry Collector (upstream open-telemetry/opentelemetry-collector chart).
 # Layer on top of your existing values:
 #   helm upgrade --install <release> open-telemetry/opentelemetry-collector \\
 #     -f your-existing-otel-values.yaml \\
-#     -f my-receiver.yaml --namespace <namespace>${splunkCompact ? `
-# The Collector image must carry the transform processor and the splunk_hec
-# exporter, as otelcol-contrib does.` : ''}
+#     -f my-receiver.yaml --namespace <namespace>
 
-${sidecar}${tokenEnv}
+${imageBlock}${sidecar}${tokenEnv}
 
 # config: is deep-merged with chart defaults and your existing values.
 # We add: an otlp/tenx exporter (sends to the Receiver), an otlp/tenx
-# receiver (return path), the filelog operators that join multi-line
+# receiver (takes the events back), the filelog operators that join multi-line
 # events, rewire the logs pipeline through the Receiver, and add a
 # logs/from-tenx pipeline that ships returning events to your real
 # destinations.
 config:
   receivers:
+    # The Receiver returns events over loopback, from its container in this pod.
     otlp/tenx:
       protocols:
         grpc:
-          endpoint: 0.0.0.0:24225
+          endpoint: 127.0.0.1:24225
 
     # Helm replaces this list wholesale, so it stands in for the operators
     # your filelog receiver runs today (the chart's logsCollection preset runs
@@ -2594,30 +2632,30 @@ config:
           max_log_size: 512KiB
 
   exporters:
-    # Log10x listens on ${OTEL_SIDECAR_ENGINE_PORT}: the chart's own otlp receiver holds 4317 on
+    # The Receiver listens on ${OTEL_SIDECAR_ENGINE_PORT}: the chart's own otlp receiver holds 4317 on
     # the pod IP, which the two containers share.
     otlp/tenx:
       endpoint: 127.0.0.1:${OTEL_SIDECAR_ENGINE_PORT}
       tls:
         insecure: true
-      # Log10x answers an export once its lines are written back and
+      # The Receiver answers an export once its lines are written back and
       # acknowledged, which can take its group flush timeout (5 s) plus its
       # output flush interval (1 s). Below that, an export still being
       # processed times out and is sent again.
       timeout: 30s
-      # Retry for as long as Log10x is unreachable or refuses a request (it
+      # Retry for as long as the Receiver is unreachable or refuses a request (it
       # refuses with UNAVAILABLE when its queue is full).
       retry_on_failure:
         enabled: true
         max_elapsed_time: 0
       sending_queue:
         enabled: true
-        # One sender keeps records in the order they were read; the engine
+        # One sender keeps records in the order they were read; the Receiver
         # groups multi-line events from consecutive records.
         num_consumers: 1
         # A full queue backs the receivers up instead of dropping a batch.
         block_on_overflow: true
-        # Requests to Log10x stay under the gRPC message limit the Receiver
+        # Requests to the Receiver stay under the gRPC message limit it
         # accepts.
         batch:
           flush_timeout: 1s
@@ -2625,7 +2663,10 @@ config:
           min_size: 1048576
           max_size: 2097152
 ${exporterBlock ? `${indent(exporterBlock, 4)}\n` : ''}${processors}
-  service:
+  service:${splunkCompact ? `
+    # Helm replaces this list whole: keep health_check, which the chart needs,
+    # and any other extension your values list.
+    extensions: [health_check, ${COLLECTOR_SPLUNK_QUEUE_STORAGE}]` : ''}
     pipelines:
       # Replace your existing logs pipeline (Helm merges these lists
       # wholesale; spell out everything you need).
@@ -2639,12 +2680,13 @@ ${exporterBlock ? `${indent(exporterBlock, 4)}\n` : ''}${processors}
 ${fromTenx}
 `;
     },
-    preInstallSteps: ({ namespace, destination, outputHost, awsRegion, optimize, splunk }) =>
+    preInstallSteps: ({ releaseName, namespace, destination, outputHost, awsRegion, optimize, installMode, splunk }) =>
       destination === 'splunk' && optimize === true
-        ? collectorSplunkPlanSteps(namespace, splunk)
+        ? collectorSplunkPlanSteps(namespace, splunk, { installMode, selector: k8sRecommendedSelector(releaseName) })
         : logOutputSteps({ destination, outputHost, awsRegion, namespace, forwarderLabel: 'The Collector' }),
-    verifyProbes: ({ releaseName, namespace, destination, optimize }) => {
+    verifyProbes: ({ releaseName, namespace, destination, optimize, splunk }) => {
       const sel = k8sRecommendedSelector(releaseName);
+      const collectorMetrics = `for p in $(kubectl -n ${namespace} get pod -l ${sel} -o jsonpath='{.items[*].metadata.name}'); do kubectl get --raw "/api/v1/namespaces/${namespace}/pods/$p:8888/proxy/metrics"; done`;
       const probes: Array<{
         name: string;
         question: string;
@@ -2654,7 +2696,7 @@ ${fromTenx}
       }> = [
         {
           name: 'pods-ready',
-          question: 'Are all Collector pods Ready, with the Receiver?',
+          question: 'Are all OpenTelemetry Collector pods Ready?',
           commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=5m`],
           expectOutput: 'condition met',
           timeoutSec: 300,
@@ -2693,14 +2735,64 @@ ${fromTenx}
         });
       }
       if (optimize && destination === 'splunk') {
-        probes.push({
-          name: 'splunk-hec-errors',
-          question: 'Does the splunk_hec exporter send without errors? (no output expected)',
-          commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c opentelemetry-collector --tail=500 | grep -E 'splunk_hec' | grep -iE 'error|drop' | head -10`,
-          ],
-          timeoutSec: 120,
-        });
+        const ci = splunk?.compactIndex ?? '<compact index>';
+        probes.push(
+          {
+            name: 'splunk-hec-sent',
+            question: `Has any record reached Splunk through the Collector's ${COLLECTOR_SPLUNK_EXPORTER} exporter?`,
+            commands: [
+              `${collectorMetrics} | grep '^otelcol_exporter_sent_log_records' | grep 'exporter="${COLLECTOR_SPLUNK_EXPORTER}"' | awk '$NF > 0'`,
+            ],
+            expectOutput: COLLECTOR_SPLUNK_EXPORTER,
+            timeoutSec: 120,
+          },
+          {
+            name: 'splunk-hec-failed',
+            question: `Has Splunk refused none of the records ${COLLECTOR_SPLUNK_EXPORTER} sent?`,
+            commands: [
+              '# Splunk refuses template records here when the token does not allow tenx_dml.',
+              `${collectorMetrics} | awk '/exporter="splunk_hec\\/tenx"/ { seen = 1 } /^otelcol_exporter_send_failed_log_records/ && /exporter="splunk_hec\\/tenx"/ && $NF > 0 { failed = 1 } END { print (seen ? (failed ? "failed records" : "no failed records") : "no exporter metrics") }'`,
+            ],
+            expectOutput: 'no failed records',
+            timeoutSec: 120,
+          },
+          {
+            name: 'splunk-expanded',
+            question: 'Does the Log10x App\'s `tx` search macro, which rebuilds the original events from compact events, expand every compact event?',
+            commands: [
+              '# The app loads new template records every five minutes, so this reads the events of the last hour that are at least ten minutes old: run it ten minutes after the first events.',
+              '# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; curl asks for the password.',
+              `curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search earliest=-60m latest=-10m \`tx\` index=${ci} | head 1000 | stats count as events, count(tenx_expand_refused) as refused | eval verdict=if(events>0 AND refused==0, "all expanded", refused." of ".events." refused") | fields verdict'`,
+            ],
+            expectOutput: 'all expanded',
+            timeoutSec: 120,
+          },
+          {
+            name: 'splunk-hec-errors',
+            question: `Is the Collector's recent log free of ${COLLECTOR_SPLUNK_EXPORTER} error lines, which would give the reason for a refusal?`,
+            commands: [
+              `kubectl -n ${namespace} logs -l ${sel} -c opentelemetry-collector --tail=500 | awk '/splunk_hec\\/tenx/ && /\\terror\\t|"level":"error"/ { bad = 1; print } END { print (NR ? (bad ? "errors above" : "no errors") : "no log lines") }'`,
+            ],
+            expectOutput: 'no errors',
+            timeoutSec: 120,
+          },
+          // Last, so the plan ends on the result of the test.
+          {
+            name: 'splunk-result',
+            question: 'How much smaller is the last hour of events in Splunk, and how many bytes did Splunk count against the license?',
+            commands: [
+              '# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; each of the two searches asks for the password.',
+              '# The first shows the newest compact event beside the newest event `tx` rebuilds. The second prints one row for the last hour.',
+              '# events and original_chars: the events of the last hour after tx rebuilds them. compact_chars: the same events as indexed.',
+              '# template_chars: the template records, sent once per pattern. license_bytes: what Splunk counted against the license for both indexes.',
+              '# events_smaller_pct and smaller_pct_with_templates: how much smaller the compact events are, without and with the template records.',
+              `curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search index=${ci} earliest=-60m | head 1 | eval compact=_raw | table _time compact | appendcols [search earliest=-60m \`tx\` index=${ci} | head 1 | eval expanded=_raw | table expanded]' && \\
+curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search earliest=-60m \`tx\` index=${ci} | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=${ci} earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=${ci} OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, "measured", "no figure")'`,
+            ],
+            expectOutput: 'measured',
+            timeoutSec: 120,
+          },
+        );
       }
       return probes;
     },

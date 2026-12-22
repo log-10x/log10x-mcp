@@ -78,8 +78,8 @@ import {
   defaultSecretNameFor,
 } from '../lib/advisor/reporter-forwarders.js';
 import { SPLUNK_FIELD_PROFILES, type CriblPlanOptions, type SplunkFieldProfile } from '../lib/advisor/cribl.js';
-import type { CollectorSplunkOptions } from '../lib/advisor/collector-splunk.js';
-import type { SplunkHecOptions } from '../lib/advisor/splunk-hec-plan.js';
+import { COLLECTOR_SPLUNK_REFUSED_PROFILES, type CollectorSplunkOptions } from '../lib/advisor/collector-splunk.js';
+import { splunkHecProfileProblem, type SplunkHecOptions } from '../lib/advisor/splunk-hec-plan.js';
 import {
   SPLUNK_UF_HOST_OS,
   SPLUNK_UF_PLACEMENTS,
@@ -88,8 +88,7 @@ import {
   splunkIndexProblem,
   splunkSourcetypeProblem,
   splunkUfPlacementUrl,
-  splunkUfPlanParts,
-  SPLUNK_UF_PLACEMENTS_WITH_PLAN,
+  splunkUfRecipe,
   type SplunkUfHostOs,
   type SplunkUfPlacement,
 } from '../lib/advisor/splunk-uf.js';
@@ -245,21 +244,23 @@ export const adviseInstallSchema = {
         .describe('The HTTP Event Collector endpoint, such as `https://splunk.example.com:8088/services/collector`.'),
       compact_index: z
         .string()
-        .regex(/^[a-z0-9_][a-z0-9_-]*$/, 'a Splunk index name')
+        .regex(/^[a-z0-9][a-z0-9_-]*$/, 'a Splunk index name')
+        .refine((name) => !name.includes('kvstore'), 'Splunk refuses index names that contain kvstore')
+        .refine((name) => name !== 'tenx_dml', 'tenx_dml holds the template records')
         .optional()
-        .describe('The Splunk index for the compact events.'),
+        .describe('The Splunk index for the compact events, other than `tenx_dml`.'),
       sourcetype: z
         .string()
         .min(1)
         .optional()
-        .describe('The sourcetype these events carry in Splunk today, which the Log10x App applies after expanding them. Fluent Bit and Fluentd only.'),
+        .describe('The sourcetype these events carry in Splunk today, which the Log10x App applies after expanding them. On the Collector, an event with a `com.splunk.sourcetype` attribute keeps that one.'),
       field_profile: z
         .enum(SPLUNK_FIELD_PROFILES)
         .optional()
-        .describe('The field profile for the sources: the fields their Splunk add-on reads, kept as indexed fields.'),
+        .describe('The field profile for the sources: the fields their Splunk add-on reads, kept as indexed fields. `kubernetes-json` reads pod metadata that these plans keep out of the line, so it is refused here.'),
     })
     .optional()
-    .describe('Receiver with `forwarder: "otel-collector"`, `"fluentbit"` or `"fluentd"` and `log_destination: "splunk"`: the values the plan fills into the forwarder\'s Splunk HEC output and the engine arguments. Each one left out stays a placeholder in the plan.'),
+    .describe('Receiver with `forwarder: "otel-collector"`, `"fluentbit"` or `"fluentd"` and `log_destination: "splunk"`: the values the plan fills into the forwarder\'s Splunk HEC output, the Collector\'s processor and the engine arguments. Each one left out stays a placeholder in the plan.'),
   fleet_default: z
     .object({
       action: z
@@ -371,7 +372,7 @@ export const adviseInstallSchema = {
         .describe('heavy-forwarder: minutes a read file stays before the clean-up jobs delete it. Default 1440.'),
     })
     .optional()
-    .describe('With `forwarder: "splunk-uf"`: the placement, the host OS and the Splunk values the plan fills in. For per-host, the wizard asks for the log path, the index and the sourcetype it still needs. Refused with another forwarder.'),
+    .describe('With `forwarder: "splunk-uf"`: the placement, the host OS and the Splunk values the plan fills in. On Linux the wizard asks for the values the placement still needs: the log path, the index and the sourcetype for per-host; the sourcetype and its index for heavy-forwarder. Refused with another forwarder.'),
   k8s_team_label: z
     .string()
     .optional()
@@ -531,6 +532,14 @@ const QUESTION_META: Record<QuestionId, { headline: string; answer_field: string
   'splunk-uf-sourcetype': {
     headline: 'Splunk Universal Forwarder, Q5: the sourcetype the log\'s events have when sent raw.',
     answer_field: 'splunk_uf.sourcetype',
+  },
+  'splunk-uf-hf-sourcetype': {
+    headline: 'Splunk Universal Forwarder, Q3: the sourcetype the heavy forwarder routes to the Receiver.',
+    answer_field: 'splunk_uf.sourcetype',
+  },
+  'splunk-uf-hf-index': {
+    headline: 'Splunk Universal Forwarder, Q4: the index the Universal Forwarders give that sourcetype.',
+    answer_field: 'splunk_uf.compact_index',
   },
 };
 
@@ -959,9 +968,9 @@ function hostEstateSnapshot(): DiscoverySnapshot {
 }
 
 /**
- * The Splunk Universal Forwarder path: the placement, then the host OS for a
- * placement in SPLUNK_UF_PLACEMENTS_WITH_PLAN, then the host-side plan of the
- * docs recipe or the docs link for that placement.
+ * The Splunk Universal Forwarder path: the placement, then the host OS, then on
+ * Linux the values the placement needs and the host-side plan of the docs
+ * recipe; on Windows the docs link of the placement.
  */
 function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): StructuredOutput {
   if (args.app === 'reporter') {
@@ -980,9 +989,11 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
       ].join('\n'),
     });
   }
-  const prior = getWizardSession(snapshotId)?.splunkUf ?? {};
+  const session = getWizardSession(snapshotId)?.splunkUf ?? {};
   const a = args.splunk_uf ?? {};
-  const problems: Record<PerHostValue['key'], string | undefined> = {
+  // The host OS and the values mean different things in each placement, so a new placement starts from the placement alone.
+  const prior = a.placement && session.placement && a.placement !== session.placement ? {} : session;
+  const problems: Record<SplunkUfValue['key'], string | undefined> = {
     logPath: a.log_path !== undefined ? perHostLogPathProblem(a.log_path) : undefined,
     compactIndex: a.compact_index !== undefined ? splunkIndexProblem(a.compact_index) : undefined,
     sourcetype: a.sourcetype !== undefined ? splunkSourcetypeProblem(a.sourcetype) : undefined,
@@ -998,10 +1009,11 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
   };
   const uf: NonNullable<WizardSession['splunkUf']> = { ...prior };
   for (const [k, v] of Object.entries(given)) if (v !== undefined) (uf as Record<string, unknown>)[k] = v;
-  for (const v of PER_HOST_VALUES) if (problems[v.key]) delete uf[v.key];
+  for (const k of ['logPath', 'compactIndex', 'sourcetype'] as const) if (problems[k]) delete uf[k];
   updateWizardSession(snapshotId, { splunkUf: uf });
-  const refused = PER_HOST_VALUES.find((v) => problems[v.key]);
-  if (refused) return perHostValueQuestion(snapshotId, refused, problems[refused.key]);
+  const values = uf.placement === 'heavy-forwarder' ? HEAVY_FORWARDER_VALUES : PER_HOST_VALUES;
+  const refused = values.find((v) => problems[v.key]);
+  if (refused) return splunkUfValueQuestion(snapshotId, refused, problems[refused.key]);
 
   if (!uf.placement) {
     return wizardReturn({
@@ -1041,7 +1053,7 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
       },
     });
   }
-  if (!uf.hostOs && SPLUNK_UF_PLACEMENTS_WITH_PLAN.has(uf.placement)) {
+  if (!uf.hostOs) {
     const where = uf.placement === 'per-host' ? 'the application hosts' : 'the heavy forwarder\'s host';
     return wizardReturn({
       mode: 'next_question',
@@ -1066,16 +1078,16 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
     });
   }
 
-  const missing = PER_HOST_VALUES.find((v) => !uf[v.key]);
-  if (uf.placement === 'per-host' && uf.hostOs === 'linux' && missing) {
-    return perHostValueQuestion(snapshotId, missing);
+  const missing = values.find((v) => !uf[v.key]);
+  if (uf.hostOs === 'linux' && missing) {
+    return splunkUfValueQuestion(snapshotId, missing);
   }
 
   const placement = uf.placement;
   const url = splunkUfPlacementUrl(placement);
   const parts =
     uf.hostOs === 'linux'
-      ? splunkUfPlanParts({
+      ? splunkUfRecipe({
           placement,
           compactIndex: uf.compactIndex,
           sourcetype: uf.sourcetype,
@@ -1085,10 +1097,8 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
         })
       : undefined;
   const blockers: string[] = [];
-  if (uf.hostOs === 'windows') {
+  if (!parts) {
     blockers.push(`The wizard writes the plan for Linux hosts. For Windows hosts, follow the docs page: ${url}`);
-  } else if (!parts) {
-    blockers.push(`The wizard links the docs page for the ${placement} placement and writes no files: ${url}`);
   }
   const plan: AdvisePlan = {
     app: 'receiver',
@@ -1117,7 +1127,7 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
   });
 }
 
-interface PerHostValue {
+interface SplunkUfValue {
   key: 'logPath' | 'compactIndex' | 'sourcetype';
   id: QuestionId;
   field: string;
@@ -1126,7 +1136,7 @@ interface PerHostValue {
   example: string;
 }
 
-const PER_HOST_VALUES: PerHostValue[] = [
+const PER_HOST_VALUES: SplunkUfValue[] = [
   {
     key: 'logPath',
     id: 'splunk-uf-log-path',
@@ -1153,8 +1163,27 @@ const PER_HOST_VALUES: PerHostValue[] = [
   },
 ];
 
-/** A per-host value asked as a question, with the reason the value given was refused. */
-function perHostValueQuestion(snapshotId: string, q: PerHostValue, problem?: string): StructuredOutput {
+const HEAVY_FORWARDER_VALUES: SplunkUfValue[] = [
+  {
+    key: 'sourcetype',
+    id: 'splunk-uf-hf-sourcetype',
+    field: 'sourcetype',
+    heading: 'the sourcetype to route',
+    text: 'Which sourcetype does the heavy forwarder route to the Receiver?',
+    example: 'XmlWinEventLog',
+  },
+  {
+    key: 'compactIndex',
+    id: 'splunk-uf-hf-index',
+    field: 'compact_index',
+    heading: 'the index of the sourcetype',
+    text: 'Which index do the Universal Forwarders give that sourcetype? The route takes the events of that index, and the compact events stay in it.',
+    example: 'wineventlog',
+  },
+];
+
+/** A value the placement's plan needs, asked as a question, with the reason the value given was refused. */
+function splunkUfValueQuestion(snapshotId: string, q: SplunkUfValue, problem?: string): StructuredOutput {
   return wizardReturn({
     mode: 'next_question',
     ok: false,
@@ -2175,7 +2204,9 @@ type QuestionId =
   | 'splunk-uf-host-os'
   | 'splunk-uf-log-path'
   | 'splunk-uf-compact-index'
-  | 'splunk-uf-sourcetype';
+  | 'splunk-uf-sourcetype'
+  | 'splunk-uf-hf-sourcetype'
+  | 'splunk-uf-hf-index';
 
 /**
  * Structured rendering of the wizard's next question. The agent uses
@@ -2946,6 +2977,27 @@ async function renderInstallPlan(
       plan.notes.push(
         'The fleet default routes lines above a limit to Flex or S3, which the Receiver does; the Reporter only reports. Re-run with `app: "receiver"` for that step.'
       );
+    }
+  }
+  // A refused profile or sourcetype leaves the session, so the next call plans without it.
+  const profile = session.splunk?.fieldProfile as SplunkFieldProfile | undefined;
+  const refusedProfile = Boolean(profile && (hecSplunk ? splunkHecProfileProblem(profile) : COLLECTOR_SPLUNK_REFUSED_PROFILES[profile]));
+  const refusedSourcetype = Boolean(session.splunk?.sourcetype && splunkSourcetypeProblem(session.splunk.sourcetype));
+  if ((collectorSplunk || hecSplunk) && (refusedProfile || refusedSourcetype)) {
+    const kept = { ...session.splunk! };
+    if (refusedProfile) delete kept.fieldProfile;
+    if (refusedSourcetype) delete kept.sourcetype;
+    if (Object.keys(kept).length > 0) updateWizardSession(session.snapshotId, { splunk: kept });
+    else updateWizardSession(session.snapshotId, {}, ['splunk']);
+  }
+  if (session.splunk && !collectorSplunk && !hecSplunk) {
+    const msg = 'The `splunk` values apply with `log_destination: "splunk"` to an OpenTelemetry Collector, Fluent Bit or Fluentd Receiver, which this plan is not.';
+    if (app === 'receiver' && sessionForwarder === 'otel-collector' && session.logDestination === undefined) {
+      plan.blockers.push(`${msg} Re-run with \`log_destination: "splunk"\`, or leave \`splunk\` out.`);
+      plan.install = [];
+      plan.gitopsExplainer = undefined;
+    } else {
+      plan.notes.push(msg);
     }
   }
   if (splunkLogs && !criblSplunk && !collectorSplunk && !hecSplunk) {
