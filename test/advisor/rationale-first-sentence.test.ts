@@ -27,11 +27,12 @@ function snapshot(existing?: ForwarderKind): DiscoverySnapshot {
   } as unknown as DiscoverySnapshot;
 }
 
-/** The sentence the homepage prints: backticks removed, cut at the first full stop before a capital letter. */
+/** The homepage's own cut: a sentence ends at ".", "!" or "?" before whitespace and a capital letter, or with the text. */
+const FIRST_SENTENCE = /^(.+?[.!?])(\s+(?=[A-Z])|$)/;
+
+/** The sentence the homepage prints, or nothing when the rule finds none. */
 function firstSentence(rationale: string): string {
-  const text = rationale.replace(/`/g, '').trim();
-  const cut = /\.(?=\s*[A-Z])/.exec(text);
-  return cut ? text.slice(0, cut.index + 1) : text;
+  return FIRST_SENTENCE.exec(rationale.replace(/`/g, ''))?.[1] ?? '';
 }
 
 async function everyPlan(): Promise<Array<{ name: string; steps: PlanStep[] }>> {
