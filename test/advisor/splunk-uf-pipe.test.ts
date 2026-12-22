@@ -163,13 +163,14 @@ test('pipe: the teardown removes the add-on, its checkpoint folder and the Recei
   }
 });
 
-test('pipe: the last removal block is Fluent Bit, by distribution, and each block says when to skip it', () => {
+test('pipe: the last removal step is one block that takes Fluent Bit off with the package manager of the host', () => {
   for (const opts of [OWN, SAMPLE]) {
     const last = plan(opts).teardown.at(-1)!;
     assert.equal(last.title, 'Remove Fluent Bit');
-    assert.deepEqual(last.commandGroups!.map((g) => g.label), ['Debian or Ubuntu', 'Red Hat family or Amazon Linux']);
-    for (const g of last.commandGroups!) assert.equal(g.commands[0], '# Skip this block if Fluent Bit was on the host before the install.');
-    assert.doesNotMatch(commands(plan(opts).teardown).join('\n'), /fluent-bit$/m);
+    assert.equal(last.commandGroups, undefined);
+    assert.equal(last.commands.length, 2);
+    assert.equal(last.commands[0], '# Skip this block if Fluent Bit was on the host before the install.');
+    assert.match(last.commands[1], /^if command -v apt-get .*; then apt-get purge .*; elif command -v dnf .*; then dnf remove .*; elif command -v yum .*; then yum remove .*; fi$/);
   }
 });
 
@@ -193,7 +194,8 @@ test('hand edit: before and after are the commands around the comments that desc
     assert.match(stop.handEdit!.before[1], /btool inputs list/);
     assert.deepEqual(stop.handEdit!.after, [stop.commands.at(-1)]);
     assert.match(stop.handEdit!.instruction, /^Set `disabled = 1` in the forwarder's own monitor stanza for `\/var\/log\/shop\/shop\.log`\.$/);
-    assert.equal(back.commands[0], `# ${back.handEdit!.instruction}`);
+    assert.equal(back.commands[0], `# ${back.handEdit!.instruction.replace(/`/g, '')}`);
+    for (const marked of [LOG, 'disabled = 1']) assert.ok(back.handEdit!.instruction.includes(`\`${marked}\``), marked);
     const sample = plan({ ...SAMPLE, route });
     assert.ok([...sample.install, ...sample.teardown].every((s) => s.handEdit === undefined));
   }

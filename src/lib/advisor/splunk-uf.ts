@@ -284,15 +284,16 @@ function stopMonitorEdit(log: string, pattern: string, around: Pick<HandEdit, 'b
   };
 }
 
+/** The edit that turns the monitor on again, as the comment that opens the removal. */
 const undoMonitorEdit = (log: string): string =>
   `In the forwarder's own monitor of ${log}, undo the change that stopped it: remove disabled = 1, or the pattern added to blacklist.`;
 
-/** The edit that turns the monitor on again, with the commands that follow it. */
+/** The same edit as data, with the commands that follow it. */
 function returnMonitorEdit(log: string, after: string[], afterLabel: string): HandEdit {
   return {
     before: [],
     beforeLabel: '',
-    instruction: undoMonitorEdit(log),
+    instruction: `In the forwarder's own monitor of \`${log}\`, undo the change that stopped it: remove \`disabled = 1\`, or the pattern added to \`blacklist\`.`,
     more: 'The stanza is the one the install changed. The forwarder reads the log again after its restart.',
     after,
     afterLabel,
@@ -795,26 +796,17 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     'docker rm -f tenx-receiver',
     `rm -rf ${[PIPE_CHECKPOINT, PIPE_SOCKET_FOLDER, PIPE_TMPFILES, ...more].join(' ')}`,
   ];
-  const skipFluentBit = '# Skip this block if Fluent Bit was on the host before the install.';
   const removeFluentBit: PlanStep = {
     title: 'Remove Fluent Bit',
     rationale:
       'Removes the Fluent Bit package the plan installed, with its settings and its apt or yum source. ' +
       'Skip it if Fluent Bit was on the host before the install, or if anything else on the host uses it.',
-    commands: [],
-    commandGroups: [
-      {
-        label: 'Debian or Ubuntu',
-        commands: [
-          skipFluentBit,
-          'apt-get purge -y fluent-bit',
-          'rm -rf /etc/fluent-bit /etc/apt/sources.list.d/fluent-bit.list /usr/share/keyrings/fluentbit-keyring.gpg',
-        ],
-      },
-      {
-        label: 'Red Hat family or Amazon Linux',
-        commands: [skipFluentBit, 'yum remove -y fluent-bit', 'rm -rf /etc/fluent-bit /etc/yum.repos.d/fluent-bit.repo'],
-      },
+    commands: [
+      '# Skip this block if Fluent Bit was on the host before the install.',
+      'if command -v apt-get >/dev/null; then apt-get purge -y fluent-bit && rm -rf /etc/fluent-bit /etc/apt/sources.list.d/fluent-bit.list /usr/share/keyrings/fluentbit-keyring.gpg; ' +
+        'elif command -v dnf >/dev/null; then dnf remove -y fluent-bit && rm -rf /etc/fluent-bit /etc/yum.repos.d/fluent-bit.repo; ' +
+        'elif command -v yum >/dev/null; then yum remove -y fluent-bit && rm -rf /etc/fluent-bit /etc/yum.repos.d/fluent-bit.repo; ' +
+        'else echo "Remove the package fluent-bit with the package manager of the host."; fi',
     ],
   };
   const teardown: PlanStep[] = sample
