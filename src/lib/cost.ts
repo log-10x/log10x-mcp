@@ -636,7 +636,7 @@ export const COST_MODEL_BY_DESTINATION: Record<SiemId, DestinationCostModel> = {
     storage_per_gb_month: 0.1,
     billing_basis: 'uncompressed-ingest',
     compact_mode: 'envelope',
-    compact_requires: 'the 10x Splunk app installed (its tx macro and dashboard hook expand compact events at search time)',
+    compact_requires: 'the Log10x App installed on Splunk (its `tx` macro and dashboard hook expand compact events at search time)',
     // Measured once, in Splunk's own licence meter (Splunk 10.4.3): 20,000
     // Kubernetes records of the OpenTelemetry demo capture through a Fluent Bit
     // Receiver, the compact message as the event and the Kubernetes metadata as
@@ -666,7 +666,7 @@ export const COST_MODEL_BY_DESTINATION: Record<SiemId, DestinationCostModel> = {
     // reaches the full text through the app's tx macro, written in front of the search;
     // classic dashboards go through its hook, alerts through Compile Alert.
     compact_readback:
-      'on Splunk each event expands exactly up to 256 KB with the current 10x app (a longer one comes back cut), ' +
+      'on Splunk each event expands exactly up to 256 KB with the current Log10x App (a longer one comes back cut), ' +
       "and a search-bar query needs the app's tx macro in front of its search terms to see the full text",
     small_event_floor_bytes: 100,
   },
@@ -713,7 +713,7 @@ export const COST_MODEL_BY_DESTINATION: Record<SiemId, DestinationCostModel> = {
     // Ask the deployment and the version before pricing compact.
     compact_mode: 'index-pruned',
     compact_requires:
-      'the l1es plugin installed on your nodes, which auto-expands compacted events at query time (self-managed Elasticsearch 8.17.0; OpenSearch 2.19.0)',
+      'the l1es plugin installed on your nodes, which expands compact events at query time (self-managed Elasticsearch 8.17.0; OpenSearch 2.19.0)',
     tier_down_requires:
       'frozen searchable snapshots: an Enterprise licence, self-managed or on Elastic Cloud Hosted; ' +
       'Kibana access with the Data View Management privilege and view_index_metadata on both indices, for the data view that searches them',
@@ -790,7 +790,7 @@ export const COST_MODEL_BY_DESTINATION: Record<SiemId, DestinationCostModel> = {
     // getAvailableActions. The ratio is the one Elasticsearch on-disk run.
     compact_mode: 'index-pruned',
     compact_requires:
-      'the l1es plugin installed on your nodes, which auto-expands compacted events at query time (self-managed OpenSearch 2.19.0)',
+      'the l1es plugin installed on your nodes, which expands compact events at query time (self-managed OpenSearch 2.19.0)',
     compact_ratio_low: ES_ON_DISK_RATIO,
     compact_ratio_expected: ES_ON_DISK_RATIO,
     compact_ratio_high: ES_ON_DISK_RATIO,

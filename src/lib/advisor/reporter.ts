@@ -10,7 +10,7 @@
  *   - `optimize`: compact events (reduction varies by destination and by the
  *     events themselves). The losslessness is not a property of the encoding
  *     alone: it holds only where the DESTINATION has the 10x expander installed
- *     to expand events again at read time, meaning the Splunk app or the l1es
+ *     to expand events again at read time, meaning the Log10x App or the l1es
  *     Elasticsearch/OpenSearch plugin. Destinations with no expander (Datadog,
  *     CloudWatch) cannot use the flag at all, and on ClickHouse the lever is
  *     offload rather than compaction. See `./compaction-support.ts`.
@@ -47,16 +47,22 @@ import {
   type ForwarderSpec,
 } from './reporter-forwarders.js';
 import type { CriblPlanOptions } from './cribl.js';
+import { COLLECTOR_SPLUNK_REFUSED_PROFILES, COLLECTOR_SPLUNK_RESTART_NOTE } from './collector-splunk.js';
 import {
-  COLLECTOR_SPLUNK_REFUSED_PROFILES,
-  COLLECTOR_SPLUNK_RESTART_NOTE,
-  HEC_TOKEN_SECRET,
-  collectorSplunkTeardownStep,
-  type CollectorSplunkOptions,
-} from './collector-splunk.js';
+  COMPACT_INDEX_PLACEHOLDER,
+  SPLUNK_HEC_NO_SOURCETYPE_NOTE,
+  hecTokenInValues,
+  isHecTokenPlaceholder,
+  splunkHecProfileProblem,
+  splunkTeardownStep,
+  type SplunkHecOptions,
+} from './splunk-hec-plan.js';
 import { splunkSourcetypeProblem } from './splunk-uf.js';
 
 export type AdvisorApp = 'reporter' | 'receiver';
+
+/** Title of the Receiver step that creates the policy ConfigMap. */
+export const RECEIVER_POLICY_STEP_TITLE = 'Create the Log10x Receiver policy ConfigMap';
 
 /** Receiver forwarders whose overlay renders the Splunk compact-mode outputs. */
 export const SPLUNK_COMPACT_FORWARDERS: ForwarderKind[] = ['fluentbit', 'fluentd', 'otel-collector', 'cribl-stream', 'cribl-edge'];
@@ -181,8 +187,8 @@ export interface ReporterAdviseArgs {
   airgapped?: boolean;
   /** Cribl Stream and Cribl Edge: the compact index, source filter, Splunk HEC Destination and field profile. */
   cribl?: CriblPlanOptions;
-  /** OTel Collector compacting for Splunk: the HEC URL, compact index and field profile. */
-  splunk?: CollectorSplunkOptions;
+  /** Collector compacting for Splunk: the HEC URL, compact index and field profile. */
+  splunk?: SplunkHecOptions;
   /** Skip install — for users who just want verify or teardown guidance. */
   skipInstall?: boolean;
   /** Skip teardown. */
@@ -270,7 +276,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   const compaction = compactionSupport(destination);
   if (effectiveOptimize && compaction.kind === 'unsupported') {
     blockers.push(
-      `optimize=true cannot be used with destination=${destination}. ${compaction.displayName} has no 10x expander, so compacted events would land there unreadable and stay that way, and compaction saves nothing on a destination billed this way. Drop \`optimize\`, or price tier_down/offload instead with \`log10x_estimate_savings\`.`
+      `optimize=true cannot be used with destination=${destination}. ${compaction.displayName} has no Log10x expander, so compacted events would land there unreadable and stay that way, and compaction saves nothing on a destination billed this way. Drop \`optimize\`, or price tier_down/offload instead with \`log10x_estimate_savings\`.`
     );
   }
   // Splunk compact mode needs the forwarder to send each template to its own
@@ -293,7 +299,13 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   // + tenx-kustomize/{kustomization,sidecar-patch,post-render.sh,
   // post-render.cmd} via the per-step `files[]` model and tells `helm
   // upgrade` to use `--post-renderer ./tenx-kustomize/post-render.sh`.
-  // No blocker.
+  // The overlay sets the chart's fileConfigs, so on an existing release it
+  // would replace the release's own sources, filters and outputs.
+  if (app === 'receiver' && forwarder === 'fluentd' && installMode === 'upgrade-existing' && !args.skipInstall) {
+    blockers.push(
+      `The Fluentd release \`${releaseName}\` in \`${namespace}\` has its own configuration, and this plan's values would replace its sources, filters and outputs. Pass a new \`release_name\` to install a second Fluentd with the Receiver beside it.`
+    );
+  }
   // No licence is a supported install: the engine runs its built-in
   // Free tier. The blocker only fires when the caller made no
   // licence choice at all.
@@ -322,6 +334,18 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   if (refusedProfile && !args.skipInstall) blockers.push(refusedProfile);
   const sourcetypeProblem = collectorSplunk && args.splunk?.sourcetype ? splunkSourcetypeProblem(args.splunk.sourcetype) : undefined;
   if (sourcetypeProblem && !args.skipInstall) blockers.push(sourcetypeProblem);
+
+  const hecCompact =
+    app === 'receiver' && (forwarder === 'fluentbit' || forwarder === 'fluentd') && destination === 'splunk' && effectiveOptimize;
+  if (hecCompact && !args.skipInstall) {
+    const { fieldProfile, sourcetype } = args.splunk ?? {};
+    for (const problem of [
+      fieldProfile ? splunkHecProfileProblem(fieldProfile) : undefined,
+      sourcetype ? splunkSourcetypeProblem(sourcetype) : undefined,
+    ]) {
+      if (problem) blockers.push(problem);
+    }
+  }
 
   const preflight = await runPreflight(
     snapshot,
@@ -363,7 +387,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
         name: 'destination-expander',
         status: 'fail',
         detail:
-          `${compaction.displayName} has no 10x expander, so compaction is not available on this destination: ` +
+          `${compaction.displayName} has no Log10x expander, so compaction is not available on this destination: ` +
           'compacted events would arrive unreadable. Reduce spend here with tier_down or offload instead ' +
           '(`log10x_estimate_savings`).',
       });
@@ -378,6 +402,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
 
   const notes: string[] = [];
   if (collectorSplunk) notes.push(COLLECTOR_SPLUNK_RESTART_NOTE);
+  if (hecCompact && !args.splunk?.sourcetype) notes.push(SPLUNK_HEC_NO_SOURCETYPE_NOTE);
   const appTitle = app === 'reporter' ? 'Reporter' : 'Receiver';
   if (snapshot.recommendations.alreadyInstalled[app]) {
     notes.push(
@@ -386,12 +411,23 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   }
   if (spec?.chartAvailability === 'upstream-fallback') {
     notes.push(
-      `The log10x-repackaged chart for **${spec.label}** is a work-in-progress. This plan installs upstream ${spec.label} + a hand-added Reporter sidecar via \`extraContainers\`. When the repackaged chart ships, switch to it.`
+      `The log10x-repackaged chart for **${spec.label}** is a work-in-progress. This plan installs upstream ${spec.label} with the ${appTitle} added through \`extraContainers\`. When the repackaged chart ships, switch to it.`
     );
   }
-  if (destination === 'mock') {
+  if (destination === 'mock' && app === 'receiver') {
     notes.push(
-      'Destination is `mock` (events written to forwarder stdout). Ideal for dogfooding or smoke tests; switch to `elasticsearch`, `splunk`, `datadog`, or `cloudwatch` for production.'
+      'The destination is `mock`: the forwarder writes each event to its own output for a test. For production, use `elasticsearch`, `splunk`, `datadog` or `cloudwatch`.'
+    );
+  }
+  // A new Fluent Bit or Fluentd DaemonSet tails the container logs of every node, which a
+  // forwarder already running there may send as well.
+  if (app === 'receiver' && installMode === 'fresh-release' && (forwarder === 'fluentbit' || forwarder === 'fluentd') && destination !== 'mock') {
+    const destName = { elasticsearch: 'Elasticsearch', splunk: 'Splunk', datadog: 'Datadog', cloudwatch: 'CloudWatch Logs' }[destination];
+    notes.push(
+      `If a forwarder already sends this cluster's container logs to ${destName}, each log arrives twice while both run.` +
+        (forwarder === 'fluentbit'
+          ? ' Where that forwarder is a Fluent Bit Helm release, build the plan for that release instead: it adds the Receiver to the release\'s pods and installs no second Fluent Bit.'
+          : '')
     );
   }
   // Filebeat's tenx integration is hardcoded in the log10x/filebeat-10x
@@ -404,7 +440,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   // output (elasticsearch, splunk, logstash, kafka, etc.) is also safe.
   if (app === 'receiver' && forwarder === 'filebeat') {
     notes.push(
-      "Filebeat constraint: **do not configure `output.console`** in `filebeat.yml`. Filebeat's tenx integration uses its stdout as the pipe to the 10x engine (baked into the `log10x/filebeat-10x` Dockerfile entrypoint: `filebeat 2>&1 | tenx-edge run …`). Any output that writes to stdout corrupts that pipe. Use `output.elasticsearch`, `output.file`, `output.logstash`, `output.kafka`, etc.: the mock destination used by this plan is `output.file` (safe by default)."
+      "Filebeat constraint: **do not configure `output.console`** in `filebeat.yml`. Filebeat's tenx integration uses its stdout as the pipe to the Receiver (baked into the `log10x/filebeat-10x` Dockerfile entrypoint: `filebeat 2>&1 | tenx-edge run …`). Any output that writes to stdout corrupts that pipe. Use `output.elasticsearch`, `output.file`, `output.logstash`, `output.kafka`, etc.: the mock destination used by this plan is `output.file` (safe by default)."
     );
   }
   if (app === 'reporter') {
@@ -412,9 +448,10 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
     // what mode.ts picked) over the snapshot's existingForwarder field,
     // which may name a DIFFERENT workload than the one the plan is for
     // when the cluster runs multiple forwarder DaemonSets.
-    const fwLabel = args.forwarder ?? snapshot.recommendations.existingForwarder ?? 'no forwarder';
+    const fwKind = args.forwarder ?? snapshot.recommendations.existingForwarder;
+    const fwLabel = fwKind && fwKind !== 'unknown' ? RECEIVER_FORWARDER_SPECS[fwKind]?.label ?? fwKind : 'forwarder';
     notes.push(
-      `This is the **standalone Reporter** install: a dedicated fluent-bit DaemonSet (\`log10x/reporter-10x\`) running alongside your existing ${fwLabel}. Zero touch to your forwarder; the chart bundles its own fluent-bit to tail /var/log/containers/*.log. Read-only: metrics only. For filtering/compaction install the Receiver as a sidecar in your existing forwarder.`
+      `This plan installs the standalone Reporter: a Log10x DaemonSet (\`log10x/reporter-10x\`) with its own Fluent Bit, which reads /var/log/containers/*.log beside the existing ${fwLabel} and leaves it unchanged. The Reporter publishes metrics only; to compact or limit events, install the Log10x Receiver in the forwarder.`
     );
   }
 
@@ -432,7 +469,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   // a second forwarder alongside the user's existing one.
   if (installMode === 'upgrade-existing' && detectedExisting) {
     notes.push(
-      `This plan UPGRADES your existing Helm release \`${detectedExisting.releaseName}\` in \`${detectedExisting.namespace}\` to inject the log10x sidecar. Your existing chart values are preserved via \`--reuse-values\`; the overlay layers on top. The wizard does NOT deploy a second ${forwarder}.`
+      `This plan upgrades the existing Helm release \`${detectedExisting.releaseName}\` in \`${detectedExisting.namespace}\` to add the Log10x Receiver to its pods. \`--reuse-values\` keeps the release's values and layers the plan's values on top; the plan deploys no second ${spec?.label ?? forwarder}.`
     );
   }
   if (spec && !args.skipVerify) {
@@ -448,11 +485,19 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
     // to the k8s-recommended selector when no spec (should never happen
     // once the forwarder is validated, but belt-and-braces).
     const selectorLabel = spec?.selectorLabel(releaseName) ?? `app.kubernetes.io/instance=${releaseName}`;
+    // What the install creates outside the release. A teardown-only plan
+    // reads it from the install steps the same arguments would give.
+    const installSteps =
+      install.length > 0 || !spec
+        ? install
+        : buildInstallSteps({ ...args, builtinLicense, spec, releaseName, namespace, destination, app, optimize: effectiveOptimize, readOnly: effectiveReadOnly, installMode });
     teardown.push(...buildTeardownSteps(releaseName, namespace, selectorLabel, {
-      policy: app === 'receiver' && !args.policyGit,
-      secrets: collectorSplunk ? [HEC_TOKEN_SECRET] : [],
+      app,
+      podsOf: app === 'receiver' ? spec?.podsOf ?? spec?.label ?? forwarder : 'Reporter',
+      upgradedExisting: installMode === 'upgrade-existing',
+      created: createdOutsideRelease(installSteps),
+      compactIndex: args.splunk?.compactIndex,
     }));
-    if (collectorSplunk) teardown.push(collectorSplunkTeardownStep(args.splunk));
   }
 
   // Derive the typed licenseKind from the known inputs. Surfaces on
@@ -573,17 +618,17 @@ export function buildCompactReceiverGitopsExplainer(opts: { optimize: boolean; e
   const filesSwitch = gitopsFilesSwitch(opts.engineVersion);
   return {
     headline:
-      'Compaction is a per-source switch: the chart `optimize` flag makes the sidecar emit `encode()` for every event it sees, smaller on a destination whose 10x expander is installed (see the prerequisite below; run log10x_measure_compaction for the ratio on the real stream). The compactReceiver cap file is the exception list under that switch: with compactReceiverDefault true, a CSV keyed by the pattern name lists the patterns to keep as full text. Wire GitOps once and edit the list as PRs; the engine hot-reloads the CSV without a pod restart.',
+      'Compaction is a per-source switch: the chart `optimize` flag makes the Receiver send every event it sees as a compact event, smaller on a destination whose Log10x expander is installed (see the prerequisite below; run log10x_measure_compaction for the ratio on the real stream). The compactReceiver cap file is the exception list under that switch: with compactReceiverDefault true, a CSV keyed by the pattern name lists the patterns to keep as full text. Wire GitOps once and edit the list as PRs; the Receiver reloads the CSV without a pod restart.',
     whenToEnable: [
       'You compact the source and want to keep specific patterns in full text (audit, compliance, debug).',
-      'You want decisions to evolve over time without redeploying the receiver.',
+      'You want decisions to evolve over time without redeploying the Receiver.',
       'You want the MCP to manage the cap-file via PRs (review-able, reversible).',
     ],
     whenToSkip: [
       opts.optimize
         ? 'The chart `optimize` feature flag is already set on this plan, which compacts every event of this source. Add GitOps only if you need to keep specific patterns in full text (audit/compliance).'
         : 'You will turn on the chart `optimize` feature flag later to compact every event of this source. Install the destination expander first (see the prerequisite below).',
-      'You will not be using the receiver app at all (this section is receiver-only).',
+      'You will not be using the Receiver at all (this section is for the Receiver only).',
     ],
     repoLayout: [
       { path: 'pipelines/run/receive/compact/compact-cap.csv', comment: 'the exception list: one row per pattern, keyed by the pattern name (message_pattern, the first column of log10x_top_patterns), boolean true|false value; in-place writes hot-reload (no restart)' },
@@ -591,12 +636,12 @@ export function buildCompactReceiverGitopsExplainer(opts: { optimize: boolean; e
     ],
     envVars: [
       filesSwitch === 'GH_FILES_ENABLED'
-        ? { name: 'GH_FILES_ENABLED', value: 'true', required: true, note: 'switch for the GitHub puller of the files `paths` lists (on this engine GH_ENABLED pulls the regulator policy folder `log10x/policy/` instead, which this repo does not carry)' }
+        ? { name: 'GH_FILES_ENABLED', value: 'true', required: true, note: 'switch for the GitHub puller of the files `paths` lists (on this Receiver version GH_ENABLED pulls the regulator policy folder `log10x/policy/` instead, which this repo does not carry)' }
         : { name: 'GH_ENABLED', value: 'true', required: true, note: 'master switch for the GitHub puller' },
       { name: 'GH_REPO', value: 'your-org/your-config-repo', required: true, note: 'owner/name of the GitOps config repo (forked from log-10x/config recommended)' },
       { name: 'GH_TOKEN', value: '<github PAT>', required: true, note: 'PAT with Contents: Read scope; store as a k8s Secret + reference via valueFrom' },
       { name: 'GH_BRANCH', value: 'main', required: false, note: 'branch to pull from' },
-      { name: 'GH_SYNC_INTERVAL', value: '30s', required: false, note: 'engine re-fetches the repo this often' },
+      { name: 'GH_SYNC_INTERVAL', value: '30s', required: false, note: 'the Receiver re-fetches the repo this often' },
       { name: 'compactReceiverLookupFile', value: 'pipelines/run/receive/compact/compact-cap.csv', required: true, note: 'must match the path inside your GitOps repo; one row per pattern, keyed by the pattern name (message_pattern), boolean true|false value' },
       { name: 'compactReceiverDefault', value: 'true', required: false, note: '`true`: a listed pattern with value false keeps its full text, every other pattern compacts (the exception list under the chart `optimize` flag). `false`: only listed patterns with value true compact.' },
     ],
@@ -608,8 +653,8 @@ export function buildCompactReceiverGitopsExplainer(opts: { optimize: boolean; e
     caveats: [
       EXPANDER_PREREQUISITE_GENERAL,
       'The `paths` glob in `pipelines/gitops/config.yaml` is `test/*.csv`, and it is a YAML list, which does not read environment variables, so `GH_PATH` does not change it. Fork the config repo and edit `paths` to cover `pipelines/run/receive/compact/*`.',
-      'Customers running multiple receiver pods all watching the same GitOps repo will see fan-out: a single PR triggers reload on every pod within a poll window. That is the intended behavior: kept here as a heads-up for capacity planning.',
-      'Hot-reload requires in-place writes (the gitops pattern). Do not source the cap-file via a Kubernetes ConfigMap mount: CM swaps the file via a symlink rename, which the engine\'s stat-based watcher will not see.',
+      'Customers running multiple Receiver pods all watching the same GitOps repo will see fan-out: a single PR triggers reload on every pod within a poll window. That is the intended behavior: kept here as a heads-up for capacity planning.',
+      'Hot-reload requires in-place writes (the gitops pattern). Do not source the cap-file via a Kubernetes ConfigMap mount: CM swaps the file via a symlink rename, which the Receiver\'s stat-based watcher will not see.',
     ],
   };
 }
@@ -657,7 +702,7 @@ async function runPreflight(
       status: 'ok',
       detail: existing
         ? `detected \`${existing}\`: Reporter runs in parallel, no conflict`
-        : 'no existing forwarder detected: Reporter bundles its own fluent-bit',
+        : 'no forwarder found in the cluster: the Reporter brings its own Fluent Bit',
     });
   } else {
     checks.push({
@@ -668,7 +713,7 @@ async function runPreflight(
         ? existing === forwarder
           ? `detected \`${existing}\` matches the target`
           : `detected \`${existing}\` in the cluster; this plan targets \`${forwarder}\`: safe to co-exist in different namespaces, but confirm that's what you want`
-        : 'no existing forwarder detected; the plan installs one from scratch',
+        : `no ${spec?.label ?? forwarder} release found in the cluster: the plan installs a new one`,
     });
   }
 
@@ -741,16 +786,16 @@ async function runPreflight(
           name: 'license',
           status: reportsToLog10x ? 'warn' : 'ok',
           detail:
-            'no licence configured: the engine runs its built-in Free tier (up to 10 nodes, no expiry, airgapped) and logs that it does at startup. Nothing to mint, store or mount. ' +
+            `no license configured: the ${app === 'reporter' ? 'Reporter' : 'Receiver'} runs on the built-in Free tier (up to 10 nodes, no expiry, airgapped) and logs that it does at startup. Nothing to mint, store or mount. ` +
             (reportsToLog10x
-              ? 'Because it runs airgapped, the engine sends nothing to log10x, so the `log10x` metrics backend receives no metrics on this licence; other backends are unaffected. To report to log10x, re-run the wizard with `license_source: "signin"` or `"paste"`; the plan then adds a step that creates the licence Secret.'
-              : 'To license it later, re-run the wizard with `license_source: "signin"` or `"paste"`; the plan then adds a step that creates the licence Secret.'),
+              ? 'Because it runs airgapped, it sends nothing to Log10x, so the `log10x` metrics backend receives no metrics on this license; other backends are unaffected. To report to Log10x, re-run the wizard with `license_source: "signin"` or `"paste"`; the plan then adds a step that creates the license Secret.'
+              : 'To license it later, re-run the wizard with `license_source: "signin"` or `"paste"`; the plan then adds a step that creates the license Secret.'),
         }
       : {
           name: 'license JWT',
           status: 'unknown',
           detail:
-            'the plan delivers the licence JWT you chose through a Kubernetes Secret. To run without one, re-run with `license_source: "builtin"`: the engine then runs its built-in Free tier (up to 10 nodes, no expiry, airgapped).',
+            `the plan delivers the license JWT through a Kubernetes Secret. To run without one, re-run with \`license_source: "builtin"\`: the ${app === 'reporter' ? 'Reporter' : 'Receiver'} then runs on the built-in Free tier (up to 10 nodes, no expiry, airgapped).`,
         }
   );
 
@@ -788,7 +833,7 @@ function buildInstallSteps(opts: {
   /** Receiver only: pull the policy files from git (GH_ENABLED) instead of the ConfigMap. */
   policyGit?: PolicyGitDelivery;
   cribl?: CriblPlanOptions;
-  splunk?: CollectorSplunkOptions;
+  splunk?: SplunkHecOptions;
 }): PlanStep[] {
   const {
     spec,
@@ -811,6 +856,19 @@ function buildInstallSteps(opts: {
   const licenseSecretName = 'log10x-license';
   const licenseSecretKey = 'license-jwt';
   const steps: PlanStep[] = [];
+  const appTitle = app === 'receiver' ? 'Receiver' : 'Reporter';
+  const podsOf = app === 'receiver' ? spec.podsOf ?? spec.label : 'Reporter';
+  // The first sentence that names the app says what it is.
+  let appGlossed = false;
+  const theApp = (): string => {
+    if (appGlossed) return `The ${appTitle}`;
+    appGlossed = true;
+    return app === 'receiver'
+      ? `The Log10x Receiver, which this plan adds to each ${podsOf} pod,`
+      : "The Reporter, a Log10x DaemonSet that reads each node's container logs and publishes metrics,";
+  };
+  const licenseStep = !builtinLicense && (isDemoLicense === false || (app === 'receiver' && !!opts.licenseJwt));
+  const objectsBeforeHelm = licenseStep || (app === 'receiver' && !opts.policyGit) || (spec.preInstallSteps?.({ releaseName, namespace, destination, optimize, splunk: opts.splunk }).length ?? 0) > 0;
 
   // The helm-repo step is only needed for fresh-release installs.
   // upgrade-existing means the user installed from this chart before,
@@ -832,7 +890,10 @@ function buildInstallSteps(opts: {
   if (installMode === 'fresh-release') {
     steps.push({
       title: 'Create target namespace',
-      rationale: `The Reporter installs into \`${namespace}\`. \`--create-namespace\` on helm install will also do this, but a separate step makes retries idempotent.`,
+      rationale:
+        app === 'receiver'
+          ? `${theApp()} goes in \`${namespace}\` with ${podsOf}${objectsBeforeHelm ? ' and the objects the next steps create' : ''}.`
+          : `${theApp()} goes in \`${namespace}\`.`,
       commands: [`kubectl create namespace ${namespace} --dry-run=client -o yaml | kubectl apply -f -`],
     });
   }
@@ -846,10 +907,10 @@ function buildInstallSteps(opts: {
   // demo plan without the step left the pod waiting on a Secret that never
   // existed. With no licence (builtin) there is nothing to store, and no
   // overlay mounts a Secret, so the step is left out.
-  if (!builtinLicense && (isDemoLicense === false || (app === 'receiver' && opts.licenseJwt))) {
+  if (licenseStep) {
     steps.push({
       title: 'Create license Secret',
-      rationale: `Your license JWT must not live in values.yaml. The chart's \`licenseSecret\` block points the engine at this Secret: create it once, replace the JWT later by re-applying. The \`--from-literal\` approach below puts the JWT on the command line; if shell-history exposure matters, write it to a file first with \`umask 077\` and use \`--from-file=${licenseSecretKey}=<path>\`.`,
+      rationale: `${theApp()} reads its license from this Secret, so the JWT stays out of the values file. To keep the JWT out of terminal history, write it to a file with \`umask 077\` and use \`--from-file=${licenseSecretKey}=<path>\` instead.`,
       commands: [
         `kubectl create secret generic ${licenseSecretName} \\
   -n ${namespace} \\
@@ -877,10 +938,16 @@ function buildInstallSteps(opts: {
       commands: [renderPolicyGitSeedCommands(g, seedUnit)],
     });
   } else if (app === 'receiver') {
+    const seedEffect = optimize
+      ? ', so every event passes and is compacted'
+      : readOnly
+        ? '; in read-only mode the Receiver writes no event back'
+        : ', so every event passes as it was read';
     steps.push({
-      title: 'Create the Log10x Receiver policy ConfigMap',
+      title: RECEIVER_POLICY_STEP_TITLE,
       rationale:
-        `The receiver reads its byte caps (caps.csv), per-service actions (actions.csv), service totals (totals.csv) and policy generation (config-generation.csv) from the \`${POLICY_CONFIGMAP_NAME}\` ConfigMap via the engine's kubernetes pull lane. This seeds it with a no-op policy so the pod boots policy-ready (a missing ConfigMap aborts the engine launch by design), and grants every ServiceAccount in \`${namespace}\` read access to this one ConfigMap. \`log10x_configure_engine\` writes the real policy here later.`,
+        `${theApp()} does not start without its policy ConfigMap, \`${POLICY_CONFIGMAP_NAME}\`. ` +
+        `This step creates it with a placeholder row that limits no service and lets the pods in \`${namespace}\` read it${seedEffect}.`,
       commands: [
         `cat <<'POLICY_EOF' | kubectl apply -f -\n${renderPolicyConfigMapManifest(namespace, seedUnit).trimEnd()}\nPOLICY_EOF`,
       ],
@@ -901,6 +968,7 @@ function buildInstallSteps(opts: {
       licenseSecretKey,
       builtinLicense,
       releaseName,
+      namespace,
       destination,
       outputHost,
       splunkHecToken,
@@ -930,15 +998,14 @@ function buildInstallSteps(opts: {
         licenseSecretName,
         licenseSecretKey,
         builtinLicense,
+        splunk: opts.splunk,
         ...(app === 'receiver' ? { engineOptions: opts.engineOptions, engineEnv: opts.engineEnv, policyGit: opts.policyGit } : {}),
       })
     : [];
   const allFiles = [valuesPlanFile, ...extraFiles];
   steps.push({
     title: extraFiles.length > 0 ? 'Write Helm values + kustomize overlay' : 'Write Helm values',
-    rationale: extraFiles.length > 0
-      ? `Tenx config + ${spec.label}-specific config, plus a kustomize post-renderer overlay (the upstream chart has no extraContainers hook: sidecar injected via Strategic Merge Patch on the rendered manifest).`
-      : `Tenx config + ${spec.label}-specific output destination (\`${destination}\`).`,
+    rationale: valuesRationale({ spec, app, releaseName, destination, optimize, outputHost, splunkHecToken, splunk: opts.splunk, extraFiles: extraFiles.length > 0, steps }),
     files: allFiles,
     commands: [],
   });
@@ -958,19 +1025,26 @@ function buildInstallSteps(opts: {
   // detected) deploys a fresh release.
   if (installMode === 'upgrade-existing') {
     steps.push({
-      title: `Upgrade the existing ${spec.label} release in-place`,
-      rationale: `Injects the log10x sidecar into the user's existing \`${releaseName}\` release in \`${namespace}\` via \`helm upgrade --reuse-values\` + our overlay${extraHelmFlags.length > 0 ? ' + the kustomize post-renderer' : ''}. The user's chart values are preserved; we layer the receiver overlay on top. NO second forwarder is deployed.`,
+      title: `Upgrade the ${spec.label} release`,
+      rationale: `Adds the Receiver to the pods of the existing release \`${releaseName}\` in \`${namespace}\`${extraHelmFlags.length > 0 ? ' through the kustomize post-renderer' : ''}. \`--reuse-values\` keeps the release's values and layers the values above on top, so no second ${spec.label} is deployed.`,
       commands: [
         ...extraInstallCmds,
         `helm upgrade ${releaseName} ${spec.chartRef} \\\n  -n ${namespace} \\\n  --reuse-values \\\n  -f ${valuesFile}${helmFlagSuffix}`,
       ],
     });
   } else {
+    const ci = opts.splunk?.compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
+    const splunkSearchNote = `A search of \`${ci}\` without \`tx\` shows the compact events, and through \`tx\` the original ones.`;
+    const splunkHecTest = app === 'receiver' && destination === 'splunk' && optimize && (spec.label === 'Fluent Bit' || spec.label === 'Fluentd');
     steps.push({
       title: 'Install via Helm',
-      rationale: extraHelmFlags.length > 0
-        ? `Deploys the ${spec.label} chart with the 10x Receiver sidecar injected via the kustomize post-renderer (\`--post-renderer\` flag).`
-        : `Deploys the ${spec.label} chart with the 10x ${app === 'receiver' ? 'Receiver' : 'Reporter'} sidecar enabled.`,
+      rationale: splunkHecTest
+        ? `Installs ${spec.label} as release \`${releaseName}\`: a DaemonSet that reads the container logs of every node and sends them compact to \`${ci}\`, and their templates to \`tenx_dml\`, which Splunk counts against the license while the test runs. ${splunkSearchNote}`
+        : app === 'reporter'
+        ? `Installs the ${spec.chartRef} chart as release \`${releaseName}\` with the values above.`
+        : extraHelmFlags.length > 0
+          ? `Installs the ${spec.chartRef} chart as release \`${releaseName}\` with the values above; the post-renderer adds the Receiver to each ${podsOf} pod.`
+          : `Installs the ${spec.chartRef} chart as release \`${releaseName}\` with the values above, which ${spec.hasTenxSidecar ? `add the Receiver to each ${podsOf} pod` : `run the Receiver in each ${podsOf} pod`}.`,
       commands: [
         ...extraInstallCmds,
         `helm upgrade --install ${releaseName} ${spec.chartRef} \\\n  -n ${namespace} --create-namespace \\\n  -f ${valuesFile}${helmFlagSuffix}`,
@@ -980,9 +1054,9 @@ function buildInstallSteps(opts: {
 
   steps.push({
     title: 'Wait for rollout',
-    rationale:
-      'Blocks until the workload reports Ready. Uses the chart\'s own label selector (legacy Helm for elastic charts, k8s-recommended elsewhere): a mismatched selector silently returns "No resources found" and exits 0.',
+    rationale: `Waits until the ${podsOf} pods of release \`${releaseName}\` are Ready.`,
     commands: [
+      '# The release runs one of these kinds; || true moves past the other two.',
       `kubectl -n ${namespace} rollout status daemonset -l ${spec.selectorLabel(releaseName)} --timeout=5m || true`,
       `kubectl -n ${namespace} rollout status deployment -l ${spec.selectorLabel(releaseName)} --timeout=5m || true`,
       `kubectl -n ${namespace} rollout status statefulset -l ${spec.selectorLabel(releaseName)} --timeout=10m || true`,
@@ -997,45 +1071,156 @@ function buildInstallSteps(opts: {
   return steps;
 }
 
+/** True when the host is a placeholder under example.com that the reader replaces. */
+function isExampleHost(host: string | undefined): boolean {
+  return host === undefined || /(^|\.)example\.com$/.test(host);
+}
+
+/** What a reader sees where the returned events go. */
+function destinationLabel(destination: OutputDestination): string {
+  switch (destination) {
+    case 'mock':
+      return 'a test output (`mock`)';
+    case 'elasticsearch':
+      return 'Elasticsearch';
+    case 'splunk':
+      return 'Splunk over HEC';
+    case 'datadog':
+      return 'Datadog';
+    case 'cloudwatch':
+      return 'CloudWatch Logs';
+  }
+}
+
+/** The values step's rationale: what the values do, and what the reader fills in. */
+function valuesRationale(o: {
+  spec: ForwarderSpec;
+  app: AdvisorApp;
+  releaseName: string;
+  destination: OutputDestination;
+  optimize?: boolean;
+  outputHost?: string;
+  splunkHecToken?: string;
+  splunk?: SplunkHecOptions;
+  extraFiles: boolean;
+  steps: PlanStep[];
+}): string {
+  if (o.app === 'reporter') {
+    return `The values name the Reporter runtime \`${o.releaseName}\` and set its license and metrics outputs.`;
+  }
+  const label = o.spec.podsOf ?? o.spec.label;
+  const dest = destinationLabel(o.destination);
+  if (/^Cribl/.test(label)) {
+    return `The values add the Receiver to each ${label} pod.`;
+  }
+  const parts: string[] = [];
+  if (o.extraFiles) {
+    parts.push(`The values pass every event through the Receiver, which the kustomize files add to each ${label} pod, and send the events it returns to ${dest}.`);
+  } else if (o.spec.hasTenxSidecar) {
+    parts.push(`The values add the Receiver to each ${label} pod, pass every event through it, and send the events it returns to ${dest}.`);
+  } else {
+    parts.push(`The values run the Receiver in each ${label} pod, pass every event through it, and send the events it returns to ${dest}.`);
+  }
+  if (o.destination === 'splunk' && o.optimize) {
+    const stepOf = (title: string): number => o.steps.findIndex((s) => s.title === title) + 1;
+    if (label === 'Collector') {
+      const secret = stepOf('Store the HEC token in a Secret');
+      parts.push(
+        `Template records go to \`tenx_dml\` and compact events to \`${o.splunk?.compactIndex ?? COMPACT_INDEX_PLACEHOLDER}\`` +
+          (secret > 0 ? `, with the HEC token from the Secret of step ${secret}.` : '.')
+      );
+    } else {
+      const prep = stepOf('Prepare Splunk');
+      const fills: string[] = [];
+      if (isExampleHost(o.outputHost)) fills.push(`\`${o.outputHost ?? 'splunk-hec.example.com'}\` with the HEC host`);
+      if (isHecTokenPlaceholder(o.splunkHecToken)) fills.push(`\`${hecTokenInValues(o.splunkHecToken)}\` with the token${prep > 0 ? ` of step ${prep}` : ''}`);
+      const tls = label === 'Fluentd' ? '`tls_verify_mode none`' : '`TLS.Verify Off`';
+      parts.push(`In both Splunk outputs, ${fills.length > 0 ? `replace ${fills.join(' and ')}, and ` : ''}for a lab HEC with Splunk's self-signed certificate set ${tls}.`);
+    }
+  }
+  return parts.join(' ');
+}
+
+/** What the install steps create outside the Helm release, read from their commands. */
+function createdOutsideRelease(install: PlanStep[]): {
+  policy: boolean;
+  secrets: string[];
+  helmRepoAlias?: string;
+  splunk: boolean;
+} {
+  const commands = install.flatMap((st) => st.commands);
+  const secrets = [...new Set(commands.flatMap((c) => [...c.matchAll(/kubectl create secret generic (\S+)/g)].map((m) => m[1])))];
+  const repo = commands.map((c) => /^helm repo add (\S+)/.exec(c)?.[1]).find((a) => a !== undefined);
+  return {
+    policy: install.some((st) => st.title === RECEIVER_POLICY_STEP_TITLE),
+    secrets,
+    helmRepoAlias: repo,
+    splunk: install.some((st) => st.title === 'Prepare Splunk'),
+  };
+}
+
 function buildTeardownSteps(
   releaseName: string,
   namespace: string,
   selectorLabel: string,
-  created: { policy: boolean; secrets: string[] }
+  opts: {
+    app: AdvisorApp;
+    podsOf: string;
+    upgradedExisting: boolean;
+    created: ReturnType<typeof createdOutsideRelease>;
+    compactIndex?: string;
+  }
 ): PlanStep[] {
-  const policyDeletes = created.policy
-    ? [
-        `kubectl -n ${namespace} delete configmap ${POLICY_CONFIGMAP_NAME} --ignore-not-found`,
-        `kubectl -n ${namespace} delete role,rolebinding log10x-policy-reader --ignore-not-found`,
-      ]
-    : [];
-  const named = [
-    ...(created.policy ? [`configmap/${POLICY_CONFIGMAP_NAME}`, 'role/log10x-policy-reader', 'rolebinding/log10x-policy-reader'] : []),
-    ...created.secrets.map((n) => `secret/${n}`),
-  ];
-  return [
+  const { created } = opts;
+  const uninstall =
+    opts.app === 'reporter'
+      ? `Removes the release \`${releaseName}\`: the Reporter pods and the ServiceAccount and ConfigMaps the chart created.`
+      : opts.upgradedExisting
+        ? `Removes the release \`${releaseName}\` that this plan upgraded. ${opts.podsOf} goes with it, since the Receiver runs in the release's own ${opts.podsOf} pods.`
+        : `Removes the release \`${releaseName}\`: the ${opts.podsOf} pods with the Receiver in them, and the ServiceAccount and ConfigMaps the chart created.`;
+  const deletes = [`kubectl -n ${namespace} delete pvc -l ${selectorLabel} --ignore-not-found`];
+  const named: string[] = [];
+  if (created.policy) {
+    deletes.push(`kubectl -n ${namespace} delete configmap ${POLICY_CONFIGMAP_NAME} --ignore-not-found`);
+    deletes.push(`kubectl -n ${namespace} delete role,rolebinding log10x-policy-reader --ignore-not-found`);
+    named.push(`configmap/${POLICY_CONFIGMAP_NAME}`, 'role/log10x-policy-reader', 'rolebinding/log10x-policy-reader');
+  }
+  if (created.secrets.length > 0) {
+    deletes.push(`kubectl -n ${namespace} delete secret ${created.secrets.join(' ')} --ignore-not-found`);
+    named.push(...created.secrets.map((n) => `secret/${n}`));
+  }
+  if (created.helmRepoAlias) deletes.push(`helm repo remove ${created.helmRepoAlias}`);
+  const madeHere = [
+    created.policy ? 'the policy ConfigMap with its Role and RoleBinding' : '',
+    created.secrets.length > 0 ? `the Secret${created.secrets.length > 1 ? 's' : ''} ${created.secrets.map((n) => `\`${n}\``).join(' and ')}` : '',
+    created.helmRepoAlias ? `the Helm repo \`${created.helmRepoAlias}\`` : '',
+  ].filter((x) => x !== '');
+  const verify = [`kubectl -n ${namespace} get all,configmap,secret,pvc -l ${selectorLabel}`];
+  if (named.length > 0) verify.push(`kubectl -n ${namespace} get ${named.join(' ')} --ignore-not-found`);
+  if (created.helmRepoAlias) verify.push(`helm repo list 2>/dev/null | awk '$1 == "${created.helmRepoAlias}"'`);
+  const steps: PlanStep[] = [
     {
       title: 'Uninstall the Helm release',
-      rationale: 'Removes the forwarder DaemonSet/Deployment/StatefulSet, its ServiceAccount, ConfigMaps, and the 10x Reporter sidecar.',
-      commands: [`helm -n ${namespace} uninstall ${releaseName}`],
+      rationale: uninstall,
+      commands: [
+        `helm -n ${namespace} uninstall ${releaseName}`,
+        `# Waits until the pods are gone.\nkubectl -n ${namespace} wait --for=delete pod -l ${selectorLabel} --timeout=180s`,
+      ],
     },
     {
       title: 'Delete what the plan created',
-      rationale: `Helm leaves the release's volume claims and what the plan created outside the release${created.policy ? ', such as the policy ConfigMap with its Role and RoleBinding' : ''}. This step deletes them.`,
-      commands: [
-        `kubectl -n ${namespace} delete pvc -l ${selectorLabel} --ignore-not-found`,
-        `kubectl -n ${namespace} delete secret reporter-credentials --ignore-not-found`,
-        ...policyDeletes,
-        ...created.secrets.map((name) => `kubectl -n ${namespace} delete secret ${name} --ignore-not-found`),
-      ],
+      rationale:
+        madeHere.length > 0
+          ? `Helm leaves the release's volume claims and what the plan created outside the release: ${madeHere.length > 1 ? `${madeHere.slice(0, -1).join(', ')} and ${madeHere[madeHere.length - 1]}` : madeHere[0]}. This step deletes them.`
+          : "Helm leaves the release's volume claims. This step deletes them.",
+      commands: deletes,
     },
     {
       title: 'Verify nothing remains',
       rationale: 'Each command prints nothing, or `No resources found`, once nothing remains.',
-      commands: [
-        `kubectl -n ${namespace} get all,configmap,secret,pvc -l ${selectorLabel}`,
-        ...(named.length > 0 ? [`kubectl -n ${namespace} get ${named.join(' ')} --ignore-not-found`] : []),
-      ],
+      commands: verify,
     },
   ];
+  if (created.splunk) steps.push(splunkTeardownStep(opts.compactIndex));
+  return steps;
 }

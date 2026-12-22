@@ -16,7 +16,7 @@ import type { AdvisePlan, PlanFile } from '../../src/lib/advisor/types.js';
 import type { DiscoverySnapshot } from '../../src/lib/discovery/types.js';
 import { SNAPSHOT_SCHEMA_VERSION } from '../../src/lib/discovery/types.js';
 
-function snapshot(id: string, opts: { existingRelease?: boolean; forwarder?: 'otel-collector' | 'fluentbit' } = {}): DiscoverySnapshot {
+function snapshot(id: string, opts: { existingRelease?: boolean; forwarder?: 'otel-collector' | 'fluentbit' | 'vector' } = {}): DiscoverySnapshot {
   const kind = opts.forwarder ?? 'otel-collector';
   return {
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
@@ -447,13 +447,12 @@ test('advise_install: an OTel Collector with no log destination keeps the mock p
   assert.doesNotMatch(md, /receiverOptimize/);
 });
 
-test('advise_install: log_destination splunk on another forwarder is refused with the setup page', async () => {
-  const md = await wizard('snap-fb-splunk', snapshot('snap-fb-splunk', { existingRelease: true, forwarder: 'fluentbit' }), {
-    forwarder: 'fluentbit',
+test('advise_install: log_destination splunk on another forwarder is refused', async () => {
+  const md = await wizard('snap-vector-splunk', snapshot('snap-vector-splunk', { existingRelease: true, forwarder: 'vector' }), {
+    forwarder: 'vector',
     log_destination: 'splunk',
   });
-  assert.match(md, /log_destination splunk plans the Receiver for the OpenTelemetry Collector, Cribl Stream and Cribl Edge, not fluentbit/);
-  assert.match(md, /For Fluent Bit and Fluentd, the Log10x App setup page gives the outputs/);
+  assert.match(md, /log_destination splunk plans the Receiver for Fluent Bit, Fluentd, the OpenTelemetry Collector, Cribl Stream and Cribl Edge, not vector/);
   assert.doesNotMatch(md, /helm upgrade otel/);
 });
 

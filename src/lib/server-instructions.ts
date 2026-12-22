@@ -61,7 +61,7 @@ and mutes or per-pattern sample rows keyed on an old name or hash no longer matc
 When new patterns cluster at an engine upgrade, tell the user they are the same statements under new
 names and offer to re-derive the per-pattern rules from the new names.
 
-VOCABULARY: the compact action minifies events: it replaces each event's repeated structure with a template-plus-values encoding so it lands smaller with every field in the encoding, and the destination's expander rebuilds it at read time. Never call it lossless or fully searchable without the destination's terms: on Splunk each event expands exactly up to 256 KB with the current 10x app (a longer one comes back cut) and a search-bar query needs the app's tx macro in front of its search terms to see the full text; on Elasticsearch match, match_phrase and multi_match queries (so Kibana and KQL) see the full text and other query types see the encoded form. Timestamps keep their instant: one written in UTC (Z, +0000) or with no zone comes back exactly, and one with any other offset or zone name (-0700, PDT, GMT) can come back written in another zone. When describing it, say "compact" or "minify", never "compress" or "compression": 10x does not do binary or gzip compression, and that word misleads. (Vendor billing terms are different and fine to use as-is, e.g. a destination that bills on "compressed ingest", or Datadog's "compressed GB" rehydration price, refer to the vendor's own compression, not ours.)
+VOCABULARY: the compact action minifies events: it replaces each event's repeated structure with a template-plus-values encoding so it lands smaller with every field in the encoding, and the destination's expander rebuilds it at read time. Never call it lossless or fully searchable without the destination's terms: on Splunk each event expands exactly up to 256 KB with the current Log10x App (a longer one comes back cut) and a search-bar query needs the app's tx macro in front of its search terms to see the full text; on Elasticsearch match, match_phrase and multi_match queries (so Kibana and KQL) see the full text and other query types see the encoded form. Timestamps keep their instant: one written in UTC (Z, +0000) or with no zone comes back exactly, and one with any other offset or zone name (-0700, PDT, GMT) can come back written in another zone. When describing it, say "compact" or "minify", never "compress" or "compression": 10x does not do binary or gzip compression, and that word misleads. (Vendor billing terms are different and fine to use as-is, e.g. a destination that bills on "compressed ingest", or Datadog's "compressed GB" rehydration price, refer to the vendor's own compression, not ours.)
 
 NON-LOSSY FIRST: the value proposition is cutting cost WITHOUT losing data. Whenever you list the Receiver actions, LEAD with the keep-everything levers and present the lossy ones as opt-ins the user explicitly chooses. Order: (1) compact/minify, keeps everything, where the destination supports it (Splunk, self-hosted Elasticsearch/OpenSearch; a no-op on managed backends like Datadog, CloudWatch, Coralogix, and on ClickHouse, where measurement put it at about 7% of table bytes. ClickHouse: offload is the lever, the bill is compute, and every ClickHouse dollar this server prints is modeled); (2) tier_down, keeps everything, a cheaper tier in the same destination, still queryable, where it applies (Datadog Flex, CloudWatch IA, Azure Monitor Basic/Auxiliary Logs, Coralogix Monitoring); (3) offload, keeps everything, routes to the customer's own S3, recoverable on demand, the one lever that applies on every destination; then (4) sample, lossy, keep 1 in N; (5) drop, lossy, discard. NEVER lead with drop or sample. When you enumerate the actions to a prospect, say which keep everything and which are lossy opt-ins. Do not offer compact as a saving on a destination where it is a no-op; lead with that destination's cheaper tier where it has one (on Datadog that is Flex, because the moved events stay searchable in Datadog), and with offload where it has none.
 
@@ -148,6 +148,11 @@ Cost investigation:
   Collector                                                      → log10x_advise_install
   with \`forwarder: "otel-collector"\` and \`log_destination: "splunk"\` (Cribl Stream and
   Cribl Edge Receivers compact for Splunk by default)
+- Splunk: "compact our Kubernetes logs for Splunk with Fluent
+  Bit"                                                           → log10x_advise_install
+  with \`forwarder: "fluentbit"\` and \`log_destination: "splunk"\`
+- Splunk: "compact our Kubernetes logs for Splunk with Fluentd"    → log10x_advise_install
+  with \`forwarder: "fluentd"\` and \`log_destination: "splunk"\`
 
 Offloaded cohort: RAW EVENTS the Receiver held back from the SIEM (the overflow bucket):
 - "show me what's being offloaded for <pattern>", "sample the held-back events",
@@ -422,7 +427,7 @@ $1.90/GB"), pass it as \`effective_ingest_per_gb\` on the next call and offer to
 DEPLOYMENT DECIDES THE LEVERS: on Elasticsearch, OpenSearch, and Splunk the available levers depend
 on how the customer runs the platform, not on the vendor name. Compaction needs OUR expander to be
 installable, meaning the l1es plugin (self-managed Elasticsearch/OpenSearch, version-pinned) or the
-10x Splunk app, so a managed or serverless platform can carry the bytes but has nowhere to expand
+Log10x App for Splunk, so a managed or serverless platform can carry the bytes but has nowhere to expand
 them, and compact is not offered there. ClickHouse is refused because compaction measured about 7%
 of table bytes, which is not the ClickHouse bill, and offload is the lever there. When the user names Elasticsearch or
 OpenSearch, ASK whether they run it themselves before pricing compaction, and pass

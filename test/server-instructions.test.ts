@@ -140,3 +140,9 @@ test('instructions state what compact keeps of a zoned timestamp', async () => {
   assert.match(SERVER_INSTRUCTIONS, /Timestamps keep their instant/);
   assert.match(SERVER_INSTRUCTIONS, /any other offset or zone name \(-0700, PDT, GMT\) can come back written in another zone/);
 });
+
+test('the instructions route Kubernetes compaction for Splunk to the install wizard per forwarder', () => {
+  assert.match(SERVER_INSTRUCTIONS, /"compact our Kubernetes logs" with the OpenTelemetry\n\s+Collector\s+→ log10x_advise_install\n\s+with `forwarder: "otel-collector"` and `log_destination: "splunk"`/);
+  assert.match(SERVER_INSTRUCTIONS, /"compact our Kubernetes logs for Splunk with Fluent\n\s+Bit"\s+→ log10x_advise_install\n\s+with `forwarder: "fluentbit"` and `log_destination: "splunk"`/);
+  assert.match(SERVER_INSTRUCTIONS, /"compact our Kubernetes logs for Splunk with Fluentd"\s+→ log10x_advise_install\n\s+with `forwarder: "fluentd"` and `log_destination: "splunk"`/);
+});

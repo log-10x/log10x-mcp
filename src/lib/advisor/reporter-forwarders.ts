@@ -49,6 +49,11 @@ import type {
   BackendCredentialConfig,
 } from '../discovery/types.js';
 import { EDGE_MANIFEST_IMAGE } from '../runtime-image.js';
+import {
+  SPLUNK_HEC_FORWARDER_OPTIONS,
+  splunkHecTrailingModules,
+  type SplunkHecOptions,
+} from './splunk-hec-plan.js';
 import { criblPlanSteps, fieldProfileModule, type CriblPlanOptions, type CriblProduct } from './cribl.js';
 import {
   COLLECTOR_CONTRIB_IMAGE,
@@ -63,8 +68,9 @@ import {
   collectorSplunkProcessor,
   collectorSplunkTokenEnv,
   collectorSplunkTrailingModules,
-  type CollectorSplunkOptions,
 } from './collector-splunk.js';
+import { splunkHecPrepareStep, splunkResultProbe } from './splunk-hec-plan.js';
+import type { VerifyProbe } from './types.js';
 
 export type OutputDestination = 'mock' | 'elasticsearch' | 'splunk' | 'datadog' | 'cloudwatch';
 
@@ -74,6 +80,8 @@ export type SelectorStyle = 'k8s-recommended' | 'legacy-helm';
 export interface ForwarderSpec {
   /** Display name. */
   label: string;
+  /** The name in running text, after the first mention, when it is shorter than the label. */
+  podsOf?: string;
   /** One-sentence architecture summary. */
   integrationMode: string;
   /** Helm repo URL. */
@@ -89,7 +97,7 @@ export interface ForwarderSpec {
   /**
    * Container name that verify probes MUST target — the one running the
    * 10x engine. For the sidecar forwarders (Fluent Bit, Fluentd,
-   * Logstash, Vector, OTel Collector) this is the separate `log10x`
+   * Logstash, Vector, OpenTelemetry Collector) this is the separate `log10x`
    * sidecar container injected from `log10x/edge-10x`. For Filebeat —
    * the only embedded forwarder, image-swapped to `log10x/filebeat-10x`
    * — the engine runs as a child process *inside* the `filebeat`
@@ -99,7 +107,7 @@ export interface ForwarderSpec {
   /**
    * True when this forwarder uses sidecar mode (a separate 10x
    * container in the pod running `log10x/edge-10x`): Fluent Bit,
-   * Fluentd, Logstash, Vector, OTel Collector, and the standalone
+   * Fluentd, Logstash, Vector, OpenTelemetry Collector, and the standalone
    * reporter-10x chart (fluent-bit tails, the `tenx` container runs the
    * engine). False only for Filebeat, which is embedded via an image
    * swap to `log10x/filebeat-10x`.
@@ -159,6 +167,8 @@ export interface ForwarderSpec {
      */
     builtinLicense?: boolean;
     releaseName: string;
+    /** The namespace of the release, which names its own log files. */
+    namespace?: string;
     destination: OutputDestination;
     outputHost?: string;
     splunkHecToken?: string;
@@ -229,8 +239,8 @@ export interface ForwarderSpec {
     policyGit?: PolicyGitDelivery;
     /** Cribl Stream and Cribl Edge only: the Splunk values the plan carries. */
     cribl?: CriblPlanOptions;
-    /** OTel Collector compacting for Splunk: the HEC URL, compact index and field profile. */
-    splunk?: CollectorSplunkOptions;
+    /** Collector compacting for Splunk: the HEC URL, compact index and field profile. */
+    splunk?: SplunkHecOptions;
   }) => string;
   /**
    * Optional: extra files to emit alongside the values.yaml. Used by
@@ -265,6 +275,8 @@ export interface ForwarderSpec {
     engineEnv?: Array<[string, string]>;
     /** Receiver only: pull the policy files from git instead of the ConfigMap. */
     policyGit?: PolicyGitDelivery;
+    /** Compacting for Splunk: the field profile is the engine's last argument. */
+    splunk?: SplunkHecOptions;
   }) => import('./types.js').PlanFile[];
   /**
    * Optional: extra command-line flags appended to the
@@ -291,7 +303,7 @@ export interface ForwarderSpec {
     destination: OutputDestination;
     optimize?: boolean;
     installMode?: 'upgrade-existing' | 'fresh-release';
-    splunk?: CollectorSplunkOptions;
+    splunk?: SplunkHecOptions;
   }) => import('./types.js').PlanStep[];
   /** Verify probes — commands that, collectively, prove data is flowing. */
   verifyProbes: (opts: {
@@ -302,7 +314,8 @@ export interface ForwarderSpec {
     optimize?: boolean;
     /** True when the install enabled read-only mode (no return loop). */
     readOnly?: boolean;
-    splunk?: CollectorSplunkOptions;
+    /** Splunk options; the compact index names what the Splunk result probe reads. */
+    splunk?: SplunkHecOptions;
   }) => Array<{
     name: string;
     question: string;
@@ -687,13 +700,13 @@ metadata:
 data:
   caps.csv: |
     container,cap
-    tenx-seed,1::install seed; replaced by log10x_configure_engine
+    tenx-seed,1::install seed
   actions.csv: |
     container,action
-    tenx-seed,pass::install seed; replaced by log10x_configure_engine
+    tenx-seed,pass::install seed
   totals.csv: |
     container,total
-    tenx-seed,1::install seed; replaced by the budget run
+    tenx-seed,1::install seed
   config-generation.csv: |
     key,value
     generation,seed
@@ -763,7 +776,7 @@ interface Log10xSidecarOptions {
   /** When true, append `receiverOptimize true` to the engine args. */
   optimize?: boolean;
   /**
-   * When true, append the three options the 10x Splunk app needs to expand every
+   * When true, append the three options the Log10x App needs to expand every
    * event exactly: no back-references, timestamps read in UTC, one timestamp slot.
    */
   splunkAppOptions?: boolean;
@@ -932,6 +945,33 @@ const CRIBL_CHARTS: Record<CriblProduct, {
   },
 };
 
+/**
+ * One line per pod of the release with the ready state of its `log10x`
+ * container; a pod without the container prints `ready=` and nothing after.
+ */
+function receiverSidecarReadyCommand(namespace: string, sel: string): string {
+  return `kubectl -n ${namespace} get pod -l ${sel} -o jsonpath='{range .items[*]}{.metadata.name}{" log10x ready="}{.status.containerStatuses[?(@.name=="log10x")].ready}{"\\n"}{end}'`;
+}
+
+/** The pods-ready and sidecar probes of a forwarder that carries the Receiver. */
+function sidecarPodProbes(label: string, namespace: string, sel: string): VerifyProbe[] {
+  return [
+    {
+      name: 'pods-ready',
+      question: `Are the ${label} pods Ready?`,
+      commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=5m`],
+      expectOutput: 'condition met',
+      timeoutSec: 300,
+    },
+    {
+      name: 'sidecar-alive',
+      question: `Does each ${label} pod run the Receiver?`,
+      commands: [receiverSidecarReadyCommand(namespace, sel)],
+      expectOutput: 'log10x ready=true',
+    },
+  ];
+}
+
 function criblForwarderSpec(product: CriblProduct): ForwarderSpec {
   const c = CRIBL_CHARTS[product];
   return {
@@ -969,14 +1009,14 @@ function criblForwarderSpec(product: CriblProduct): ForwarderSpec {
       return [
         {
           name: 'pods-ready',
-          question: `Are all ${c.pod} pods Ready (with the log10x sidecar)?`,
+          question: `Are all ${c.pod} pods Ready, each with the Receiver? The command prints \`condition met\` for each pod.`,
           commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=5m`],
           expectOutput: 'condition met',
           timeoutSec: 300,
         },
         {
           name: 'sidecar-present',
-          question: `Does every ${c.pod} pod run the log10x container beside the ${c.pod} container?`,
+          question: `Does every ${c.pod} pod run the Receiver beside the ${c.pod} container?`,
           commands: [
             `kubectl -n ${namespace} get pods -l ${sel} -o jsonpath='{range .items[*]}{.metadata.name}{": "}{.spec.containers[*].name}{"\\n"}{end}'`,
           ],
@@ -984,7 +1024,7 @@ function criblForwarderSpec(product: CriblProduct): ForwarderSpec {
         },
         {
           name: 'sidecar-alive',
-          question: 'Is the log10x sidecar running and processing events?',
+          question: 'Is the Receiver running? The command prints recent lines of its log.',
           commands: [
             `kubectl -n ${namespace} logs -l ${sel} -c log10x --tail=400 | grep -E 'tenx|pattern|receiver|template' | head -20`,
           ],
@@ -1008,7 +1048,8 @@ export const RECEIVER_FORWARDER_SPECS: Record<Exclude<ForwarderKind, 'unknown'>,
     hasTenxSidecar: true,
     selectorStyle: 'k8s-recommended',
     selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ destination, outputHost, splunkHecToken, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit }) => {
+    renderValues: ({ namespace, destination, outputHost, splunkHecToken, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, splunk }) => {
+      const splunkCompact = destination === 'splunk' && optimize === true;
       const sidecar = renderLog10xSidecar({
         engineOptions,
         engineEnv,
@@ -1023,29 +1064,27 @@ export const RECEIVER_FORWARDER_SPECS: Record<Exclude<ForwarderKind, 'unknown'>,
         licenseSecretName: licenseSecretName ?? 'log10x-license',
         licenseSecretKey: licenseSecretKey ?? 'license-jwt',
         builtinLicense,
+        ...(splunkCompact ? { forwarderOptions: SPLUNK_HEC_FORWARDER_OPTIONS, trailingModules: splunkHecTrailingModules(splunk) } : {}),
       });
-      const destOutput = renderFluentBitDestinationOutput(destination, outputHost, splunkHecToken, optimize);
-      const destFilters = renderFluentBitDestinationFilters(destination, optimize);
+      const destOutput = renderFluentBitDestinationOutput(destination, outputHost, splunkHecToken, optimize, splunk);
+      const destFilters = renderFluentBitDestinationFilters(destination, optimize, splunk);
       // Splunk compact mode compacts the `log` value, so a JSON log line stays
       // in `log` instead of being merged into the record and removed.
-      const mergeLog = destination === 'splunk' && optimize
+      const mergeLog = splunkCompact
         ? '        Merge_Log Off'
         : '        Merge_Log On\n        Keep_Log Off';
       return `# Receiver overlay for Fluent Bit (upstream fluent/fluent-bit chart).
 # Layer on top of your existing values:
 #   helm upgrade --install <release> fluent/fluent-bit \\
 #     -f your-existing-fluent-bit-values.yaml \\
-#     -f my-receiver.yaml --namespace <namespace>
+#     -f <release>-values.yaml --namespace <namespace>
 
 ${sidecar}
 
-# Replace the chart's default config with the sidecar bypass pattern.
-# Inputs: tail your sources + receive processed events back from the
-# sidecar on :24225 with Tag_Prefix tenx. (so filters and the ingest
-# handoff Match kube.* and skip the returning tenx.*).
-# Filters: enrichment (kubernetes metadata) on kube.* only.
-# Outputs: handoff to the sidecar on 127.0.0.1:24224 + destination
-# for the returning tenx.* events.
+# Replaces the chart's default config so each event passes through the
+# Receiver once: Fluent Bit tails the container logs as kube.*,
+# sends them to the Receiver on 127.0.0.1:24224, takes them back on :24225
+# as tenx.*, and sends tenx.* to the destination.
 config:
   service: |
     [SERVICE]
@@ -1054,24 +1093,34 @@ config:
         Log_Level {{ .Values.logLevel }}
         Parsers_File /fluent-bit/etc/parsers.conf
         Parsers_File /fluent-bit/etc/conf/custom_parsers.conf
+        Parsers_File /fluent-bit/etc/conf/${FLUENT_BIT_TIME_PARSERS_FILE}
         HTTP_Server On
         HTTP_Listen 0.0.0.0
         HTTP_Port {{ .Values.metricsPort }}
         Health_Check On
 
+  # Reads back the time the container runtime gave each line.
+  extraFiles:
+    ${FLUENT_BIT_TIME_PARSERS_FILE}: |
+      [PARSER]
+          Name ${RECORD_TIME_FIELD}
+          Format regex
+          Regex ^(?<time>.+)$
+          Time_Key time
+          Time_Format %Y-%m-%dT%H:%M:%S.%L%z
+
   inputs: |
     [INPUT]
         Name tail
         Path /var/log/containers/*.log
-        Exclude_Path ${FORWARDER_EXCLUDE_GLOBS}
-        multiline.parser docker, cri
+        # The logs of these pods themselves, which would feed back.
+        Exclude_Path ${ownLogGlobs('fluent-bit', namespace).join(',')}
+${splunkCompact ? '        Path_Key source\n' : ''}        multiline.parser docker, cri
         Tag kube.*
         Mem_Buf_Limit 5MB
         Skip_Long_Lines On
 
-    # Egress: returning events from the 10x sidecar. Tag_Prefix tenx.
-    # prevents enrichment filters and the sidecar-handoff output from
-    # re-firing (they Match kube.* only).
+    # Events back from the Receiver, tagged tenx.*.
     [INPUT]
         Name forward
         Listen 0.0.0.0
@@ -1079,15 +1128,42 @@ config:
         Tag_Prefix tenx.
 
   filters: |
+    # An event comes back with the time the Receiver read in its text or
+    # handled it, so the time of the container runtime travels in a field.
+    [FILTER]
+        Name modify
+        Match kube.*
+        Copy time ${RECORD_TIME_FIELD}
+
     [FILTER]
         Name kubernetes
         Match kube.*
 ${mergeLog}
         K8S-Logging.Parser On
         K8S-Logging.Exclude On
+
+    # An empty line is no event. A record with no log field is kept.
+    [FILTER]
+        Name grep
+        Match kube.*
+        Exclude log \\A[\\r\\n]*\\z
+
+    # The Receiver's connection notice has its own tag and no log field.
+    [FILTER]
+        Name grep
+        Match tenx.${RECEIVER_NOTICE_TAG}
+        Regex log .
+
+    # Gives each returned event its container runtime time and drops the field.
+    [FILTER]
+        Name parser
+        Match tenx.*
+        Key_Name ${RECORD_TIME_FIELD}
+        Parser ${RECORD_TIME_FIELD}
+        Reserve_Data On
 ${destFilters}
   outputs: |
-    # Hand off to the Log10x sidecar.
+    # Send every event to the Receiver.
     [OUTPUT]
         Name forward
         Match kube.*
@@ -1098,35 +1174,21 @@ ${destFilters}
 ${destOutput}
 `;
     },
-    verifyProbes: ({ releaseName, namespace, destination, optimize }) => {
+    preInstallSteps: ({ destination, optimize, splunk }) =>
+      destination === 'splunk' && optimize === true ? [splunkHecPrepareStep('Fluent Bit', splunk?.compactIndex)] : [],
+    verifyProbes: ({ releaseName, namespace, destination, optimize, splunk }) => {
       const sel = k8sRecommendedSelector(releaseName);
-      const probes: Array<{
-        name: string;
-        question: string;
-        commands: string[];
-        expectOutput?: string;
-        timeoutSec?: number;
-      }> = [
-        {
-          name: 'pods-ready',
-          question: 'Are all Fluent Bit pods Ready (with the log10x sidecar)?',
-          commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=5m`],
-          expectOutput: 'condition met',
-          timeoutSec: 300,
-        },
-        {
-          name: 'sidecar-alive',
-          question: 'Is the log10x sidecar running and processing events?',
-          commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c log10x --tail=400 | grep -E 'tenx|pattern|receiver|template' | head -20`,
-          ],
-        },
+      const probes: VerifyProbe[] = [
+        ...sidecarPodProbes('Fluent Bit', namespace, sel),
         {
           name: 'forwarder-handoff',
-          question: 'Is Fluent Bit forwarding kube.* events to the sidecar on 127.0.0.1:24224?',
+          question: 'Does Fluent Bit send its events to the Receiver?',
           commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c fluent-bit --tail=400 | grep -E '\\\\[OUTPUT\\\\].*forward|127\\\\.0\\\\.0\\\\.1:24224' | head -10`,
+            "# Fluent Bit counts the events each output has sent. forward.N is the output to the Receiver on 127.0.0.1:24224, read from each pod's metrics port (the chart's metricsPort, 2020).",
+            `for p in $(kubectl -n ${namespace} get pod -l ${sel} -o jsonpath='{.items[*].metadata.name}'); do echo "$p $(kubectl get --raw "/api/v1/namespaces/${namespace}/pods/$p:2020/proxy/api/v1/metrics/prometheus" | grep -E '^fluentbit_output_proc_records_total\\{name="forward\\.[0-9]+"\\}')"; done`,
           ],
+          expectOutput: 'forward\\.[0-9]+"\\} [1-9]',
+          timeoutSec: 120,
         },
       ];
       if (destination === 'mock') {
@@ -1140,11 +1202,15 @@ ${destOutput}
           timeoutSec: 120,
         });
       }
-      if (optimize) {
+      // Splunk outputs print no event to the Fluent Bit log, so Splunk shows the result.
+      if (optimize && destination === 'splunk') {
+        probes.push(splunkResultProbe(splunk?.compactIndex));
+      } else if (optimize) {
         probes.push({
           name: 'tenx-encoded-events',
-          question: 'Are events emitted in compact encoded form?',
+          question: 'Do the events come back compact?',
           commands: [
+            '# Each line this prints is a compact event, marked by `~`.',
             `kubectl -n ${namespace} logs -l ${sel} -c fluent-bit --tail=500 | grep -oE '"log":"~[^"]{5,20},[0-9]{10,}' | head -3`,
           ],
           expectOutput: '~',
@@ -1158,7 +1224,7 @@ ${destOutput}
   fluentd: {
     label: 'Fluentd',
     integrationMode:
-      'Sidecar (`log10x/edge-10x`) injected into the user\'s existing Fluentd pod via the upstream `fluent/fluentd` chart + a kustomize post-renderer (the upstream chart has no extraContainers hook, so the sidecar is patched onto the rendered Deployment manifest via Strategic Merge Patch). The wizard emits five files: values.yaml + tenx-kustomize/{kustomization.yaml, sidecar-patch.yaml, post-render.sh, post-render.cmd}, and the `helm upgrade` step uses `--post-renderer ./tenx-kustomize/post-render.sh`.',
+      'Sidecar (`log10x/edge-10x`) injected into the user\'s existing Fluentd pod via the upstream `fluent/fluentd` chart + a kustomize post-renderer (the upstream chart has no extraContainers hook, so the sidecar is patched onto the rendered manifest via Strategic Merge Patch). The wizard emits five files: values.yaml + tenx-kustomize/{kustomization.yaml, sidecar-patch.yaml, post-render.sh, post-render.cmd}, and the `helm upgrade` step uses `--post-renderer ./tenx-kustomize/post-render.sh`.',
     helmRepo: 'https://fluent.github.io/helm-charts',
     helmRepoAlias: 'fluent',
     chartRef: 'fluent/fluentd',
@@ -1168,40 +1234,94 @@ ${destOutput}
     hasTenxSidecar: true,
     selectorStyle: 'k8s-recommended',
     selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ destination, outputHost, splunkHecToken, optimize, installMode }) => {
-      const destOutput = renderFluentdDestinationOutput(destination, outputHost, splunkHecToken, optimize);
+    renderValues: ({ namespace, destination, outputHost, splunkHecToken, optimize, installMode, splunk }) => {
+      const destOutput = renderFluentdDestinationOutput(destination, outputHost, splunkHecToken, optimize, splunk);
       // Shared fileConfigs body — used by both modes. Routes through
       // the log10x sidecar via @INGEST → :24224 → :24225 → @OUTPUT.
+      const pathKey = destination === 'splunk' && optimize ? '\n      path_key source' : '';
       const fileConfigsBlock = `fileConfigs:
   01_sources.conf: |-
-    # Replace this dummy source with your real sources (tail, http,
-    # k8s, ...). Every source MUST route to @INGEST.
+    # Container logs of the node. A Deployment or StatefulSet of your own
+    # sources replaces this one; every source routes to @INGEST.
     <source>
-      @type dummy
-      @id in_dummy
-      tag k8s.demo
-      rate 1
-      dummy {"log":"hello from fluentd dummy plugin","level":"info"}
-      auto_increment_key seq
+      @type tail
+      @id in_tail_container_logs
+      path /var/log/containers/*.log${pathKey}
+      # The logs of these pods themselves, which would feed back.
+      exclude_path ${JSON.stringify(ownLogGlobs('fluentd', namespace))}
+      # The position file stays in the pod, so an uninstall leaves nothing
+      # on the node.
+      pos_file /fluentd/log/containers.log.pos
+      tag kubernetes.*
       @label @INGEST
+      <parse>
+        @type multi_format
+        <pattern>
+          format json
+          time_key time
+          time_type string
+          time_format "%Y-%m-%dT%H:%M:%S.%NZ"
+        </pattern>
+        <pattern>
+          format regexp
+          expression /^(?<time>[^ ]+) (?<stream>stdout|stderr) (?<logtag>[^ ]+) (?<log>.*)$/
+          time_format "%Y-%m-%dT%H:%M:%S.%N%z"
+        </pattern>
+      </parse>
+    </source>
+
+    # The chart's liveness and readiness probes read these metrics.
+    <source>
+      @type prometheus
+      bind 0.0.0.0
+      port 24231
+      metrics_path /metrics
     </source>
 
   02_filters.conf: |-
     <label @INGEST>
-      # Enrichment filters go here: k8s_metadata, parsers,
-      # record_transformer, etc. They fire exactly once per event;
-      # the return path skips this label.
+      # Enrichment filters go in this label. They run once per event;
+      # the return path skips it.
+
+      # Join the lines the container runtime split.
+      <filter kubernetes.**>
+        @type concat
+        key log
+        separator ""
+        partial_key logtag
+        partial_value P
+        stream_identity_key stream
+      </filter>
+
+      <filter kubernetes.**>
+        @type kubernetes_metadata
+        @id filter_kube_metadata
+        skip_labels true
+        skip_namespace_metadata true
+        skip_master_url true
+      </filter>
+
+${destination === 'splunk' ? `      # An empty line is no event, and HEC rejects a whole batch that contains
+      # an empty event.` : '      # An empty line is no event.'}
+      <filter **>
+        @type grep
+        <exclude>
+          key log
+          pattern /\\A[\\r\\n]*\\z/
+        </exclude>
+      </filter>
+
+      # An event comes back with the time the Receiver read in its text or
+      # handled it, so the time of the container runtime travels in a field.
       <filter **>
         @type record_transformer
-        enable_ruby false
+        enable_ruby true
         <record>
-          cluster "$\{ENV['CLUSTER_NAME'] || 'unset'\}"
+          ${RECORD_TIME_FIELD} \${time.strftime("%s.%N")}
         </record>
       </filter>
 
-      # Hand off to the Log10x sidecar. \`keepalive true\` matters for
-      # the sidecar topology: otherwise Fluentd opens a fresh TCP
-      # connection per chunk on the loopback path.
+      # Send every event to the Receiver.
       <match **>
         @type forward
         @id out_to_tenx
@@ -1222,9 +1342,9 @@ ${destOutput}
     </label>
 
   03_dispatch.conf: |-
-    # Forward source receiving processed events back from Log10x.
-    # Bind on 0.0.0.0 so kubelet's tcpSocket probe can reach it from
-    # the pod IP. The sidecar still connects via 127.0.0.1.
+    # Takes the events the Receiver returns. Binds on 0.0.0.0 so
+    # kubelet's tcpSocket probe reaches it from the pod IP; the Receiver
+    # Receiver connects through 127.0.0.1.
     <source>
       @type forward
       @id in_from_tenx
@@ -1234,11 +1354,21 @@ ${destOutput}
     </source>
 
   04_outputs.conf: |-
-    # @OUTPUT is the terminal label: replace with your real
-    # destinations (out_elasticsearch, out_splunk_hec, out_kafka2,
-    # out_s3, ...). Enrichment belongs in @INGEST, which runs once
-    # per event.
+    # @OUTPUT sends out the events the Receiver returns.
+    # Enrichment belongs in @INGEST, which runs once per event.
     <label @OUTPUT>
+      # The Receiver's connection notice has its own tag and is no event.
+      <match ${RECEIVER_NOTICE_TAG}>
+        @type null
+      </match>
+
+      # Gives each returned event its container runtime time and drops the field.
+      <filter **>
+        @type record_transformer
+        renew_time_key ${RECORD_TIME_FIELD}
+        remove_keys ${RECORD_TIME_FIELD}
+      </filter>
+
 ${indent(destOutput, 6)}
     </label>
 `;
@@ -1252,10 +1382,11 @@ ${indent(destOutput, 6)}
       // inherit defaults from).
       if (installMode === 'upgrade-existing') {
         return `# Receiver overlay for Fluentd: UPGRADE-EXISTING mode.
-# Overlays JUST the keys the receiver needs on top of your existing
+# Overlays JUST the keys the Receiver needs on top of your existing
 # fluent/fluentd Helm release. Your existing values (image, kind,
-# replicaCount, rbac, mounts, etc.) stay as-is via --reuse-values; we
-# only replace fileConfigs to wire the sidecar bypass.
+# replicaCount, rbac, mounts, etc.) stay as they are with --reuse-values;
+# only fileConfigs is replaced, so each event passes through the Receiver
+# once.
 #
 # Run with:
 #   chmod +x tenx-kustomize/post-render.sh
@@ -1266,7 +1397,7 @@ ${indent(destOutput, 6)}
 #     --post-renderer ./tenx-kustomize/post-render.sh
 
 # @INGEST runs your enrichment filters once and forwards events to the
-# 10x sidecar on :24224. @OUTPUT receives processed events back on
+# Receiver on :24224. @OUTPUT receives processed events back on
 # :24225 and writes them to your destinations. This block REPLACES
 # your existing fileConfigs: adapt the source/filter rules to your
 # inputs.
@@ -1274,8 +1405,8 @@ ${fileConfigsBlock}`;
       }
       return `# Receiver overlay for Fluentd (upstream fluent/fluentd chart).
 # Layered with a kustomize post-renderer (see tenx-kustomize/ files):
-# the upstream chart has no extraContainers hook, so the sidecar is
-# injected via a Strategic Merge Patch on the rendered manifest.
+# the upstream chart has no extraContainers hook, so a Strategic Merge
+# Patch adds the Receiver to the rendered manifest.
 #
 # Run with:
 #   chmod +x tenx-kustomize/post-render.sh
@@ -1284,23 +1415,32 @@ ${fileConfigsBlock}`;
 #     -f <release>-values.yaml \\
 #     --post-renderer ./tenx-kustomize/post-render.sh
 
-kind: Deployment            # or DaemonSet for host-log tailing
-replicaCount: 1
+kind: DaemonSet
 
-# Plain upstream image; the 10x sidecar is a separate container added
-# via the kustomize overlay.
+# The chart's default image, pinned. It carries the kubernetes_metadata,
+# concat, multi_format and prometheus plugins this config uses. The
+# Receiver is a separate container that the kustomize overlay adds.
 image:
-  repository: fluent/fluentd
-  tag: v1.18-debian-1
+  repository: fluent/fluentd-kubernetes-daemonset
+  tag: v1.19.3-debian-elasticsearch7-1.1
 
-# No host log mounts in this example (the source below uses the
-# \`dummy\` plugin). For real container-log tailing flip these to true
-# and switch \`kind\` to DaemonSet.
-mountVarLogDirectory: false
-mountDockerContainersDirectory: false
+# The node. The kubernetes_metadata filter watches its pods, and compact
+# events sent to Splunk carry it as their host.
+env:
+  - name: K8S_NODE_NAME
+    valueFrom:
+      fieldRef:
+        fieldPath: spec.nodeName
+
+# Fluentd loads its plugins before it answers the chart's liveness probe.
+livenessProbe:
+  initialDelaySeconds: 90
+
+mountVarLogDirectory: true
+mountDockerContainersDirectory: true
 
 rbac:
-  create: false
+  create: true
 serviceAccount:
   create: true
 service:
@@ -1309,11 +1449,12 @@ podSecurityPolicy:
   enabled: false
 
 # @INGEST runs your enrichment filters once and forwards events to
-# the 10x sidecar on :24224. @OUTPUT receives processed events back
+# the Receiver on :24224. @OUTPUT receives processed events back
 # on :24225 and writes them to your destinations.
 ${fileConfigsBlock}`;
     },
-    renderExtraFiles: ({ releaseName, destination, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, engineOptions, engineEnv, policyGit }) => {
+    renderExtraFiles: ({ releaseName, destination, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, engineOptions, engineEnv, policyGit, splunk }) => {
+      const splunkCompact = destination === 'splunk' && optimize === true;
       const deploymentName = `${releaseName}-fluentd`;
       // engine args for the sidecar — same convention as
       // renderLog10xSidecar but inline because the patch YAML lives
@@ -1337,7 +1478,9 @@ ${fileConfigsBlock}`;
         argLines.push(`                    - "${k}"`);
         argLines.push(`                    - "${v}"`);
       }
+      if (splunkCompact) argLines.push(...engineOptionArgLines('                    ', SPLUNK_HEC_FORWARDER_OPTIONS));
       argLines.push(...engineOptionArgLines('                    ', extraEngineOptions(destination, engineOptions)));
+      if (splunkCompact) argLines.push(...splunkHecTrailingModules(splunk).map((m) => `                    - ${yamlQuoted(m)}`));
       const envLines: string[] = builtinLicense
         ? []
         : [
@@ -1383,14 +1526,13 @@ resources:
   - helm-output.yaml          # populated by post-render.sh at install time
 patches:
   - path: sidecar-patch.yaml
-    target: { kind: Deployment, name: ${deploymentName} }
+    target: { kind: Deployment|DaemonSet, name: ${deploymentName} }
 `,
         },
         {
           path: 'tenx-kustomize/sidecar-patch.yaml',
           language: 'yaml',
-          contents: `# Adds the log10x sidecar container to the Fluentd pod. Kubernetes
-# restarts the container automatically if the 10x process exits.
+          contents: `# Adds the Receiver to the Fluentd pod.
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -1444,35 +1586,21 @@ bash "%~dp0post-render.sh"
     },
     extraInstallCommands: () => ['chmod +x tenx-kustomize/post-render.sh'],
     extraHelmFlags: () => ['--post-renderer ./tenx-kustomize/post-render.sh'],
-    verifyProbes: ({ releaseName, namespace, destination, optimize }) => {
+    preInstallSteps: ({ destination, optimize, splunk }) =>
+      destination === 'splunk' && optimize === true ? [splunkHecPrepareStep('Fluentd', splunk?.compactIndex)] : [],
+    verifyProbes: ({ releaseName, namespace, destination, optimize, splunk }) => {
       const sel = k8sRecommendedSelector(releaseName);
-      const probes: Array<{
-        name: string;
-        question: string;
-        commands: string[];
-        expectOutput?: string;
-        timeoutSec?: number;
-      }> = [
-        {
-          name: 'pods-ready',
-          question: 'Are all Fluentd pods Ready (with the log10x sidecar)?',
-          commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=5m`],
-          expectOutput: 'condition met',
-          timeoutSec: 300,
-        },
-        {
-          name: 'sidecar-alive',
-          question: 'Is the log10x sidecar running and processing events?',
-          commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c log10x --tail=400 | grep -E 'tenx|pattern|receiver|template' | head -20`,
-          ],
-        },
+      const probes: VerifyProbe[] = [
+        ...sidecarPodProbes('Fluentd', namespace, sel),
         {
           name: 'forwarder-handoff',
-          question: 'Is Fluentd forwarding @INGEST events to the sidecar on 127.0.0.1:24224?',
+          question: 'Does Fluentd send its events to the Receiver?',
           commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c fluentd --tail=400 | grep -E 'out_to_tenx|127\\\\.0\\\\.0\\\\.1:24224|@INGEST' | head -10`,
+            '# An open connection to 127.0.0.1:24224, 0100007F:5EA0 in /proc/net/tcp, is the output to the Receiver; `keepalive true` keeps it open.',
+            `for p in $(kubectl -n ${namespace} get pod -l ${sel} -o name); do kubectl -n ${namespace} exec "$p" -c fluentd -- cat /proc/net/tcp | grep -qE '^ *[0-9]+: [0-9A-F]{8}:[0-9A-F]{4} 0100007F:5EA0 01 ' && echo "$p connected to the Receiver" || echo "$p no connection to the Receiver"; done`,
           ],
+          expectOutput: 'connected to the Receiver',
+          timeoutSec: 120,
         },
       ];
       if (destination === 'mock') {
@@ -1485,11 +1613,15 @@ bash "%~dp0post-render.sh"
           timeoutSec: 120,
         });
       }
-      if (optimize) {
+      // Splunk outputs print no event to the Fluentd log, so Splunk shows the result.
+      if (optimize && destination === 'splunk') {
+        probes.push(splunkResultProbe(splunk?.compactIndex));
+      } else if (optimize) {
         probes.push({
           name: 'tenx-encoded-events',
-          question: 'Are events emitted in compact encoded form?',
+          question: 'Do the events come back compact?',
           commands: [
+            '# Each line this prints is a compact event, marked by `~`.',
             `kubectl -n ${namespace} logs -l ${sel} -c fluentd --tail=500 | grep -oE '~[A-Za-z0-9]{5,20},[0-9]{10,}' | head -3`,
           ],
           expectOutput: '~',
@@ -1593,7 +1725,7 @@ bash "%~dp0post-render.sh"
 # Layer on top of your existing values:
 #   helm upgrade --install <release> elastic/filebeat \\
 #     -f your-existing-filebeat-values.yaml \\
-#     -f my-receiver.yaml --namespace <namespace>
+#     -f <release>-values.yaml --namespace <namespace>
 #
 # IMPORTANT: the filebeatConfig.filebeat.yml block below REPLACES your
 # existing filebeat.yml wholesale (helm values for that field don't deep-
@@ -1602,7 +1734,7 @@ bash "%~dp0post-render.sh"
 # tenx-receive.js script processor or events will never reach the engine.
 
 # Image swap: log10x/filebeat-10x wraps the entrypoint in
-# \`filebeat ... 2>&1 | tenx run "$TENX_RUN_ARGS"\` so the 10x engine
+# \`filebeat ... 2>&1 | tenx run "$TENX_RUN_ARGS"\` so the Receiver
 # runs as a child of filebeat inside the same container.
 image: "log10x/filebeat-10x"
 imageTag: "latest"
@@ -1614,7 +1746,7 @@ ${envLines.join('\n')}${licenseVolumes}
 
   # filebeat.config.inputs loads the unix-socket input that receives
   # processed events back from the engine; the script processor on each
-  # filebeat.input tags + hands off to the engine via stdout.
+  # filebeat.input tags each event and sends it to the Receiver on stdout.
   #
   # output.console MUST NOT be used: it collides with the stdout pipe
   # that carries events to the in-container engine and corrupts the
@@ -1637,7 +1769,7 @@ ${envLines.join('\n')}${licenseVolumes}
             matchers:
             - logs_path:
                 logs_path: "/var/log/containers/"
-        # Hand every event off to Log10x via Filebeat's stdout.
+        # Send every event to the Receiver through Filebeat's stdout.
         # tenx-receive.js cancels the event locally so destinations
         # only ship the version that comes back on the unix socket.
         - script:
@@ -1671,7 +1803,7 @@ ${envLines.join('\n')}${licenseVolumes}
         },
         {
           name: 'engine-alive',
-          question: 'Is the in-container 10x engine initialized and reading from filebeat\'s stdout?',
+          question: 'Has the Receiver inside the Filebeat container started reading Filebeat\'s output?',
           commands: [
             `kubectl -n ${namespace} logs -l ${sel} -c filebeat --tail=400 | grep -iE 'tenx|10x|pattern' | head -20`,
           ],
@@ -1756,7 +1888,7 @@ secretMounts:
 # Layer on top of your existing values:
 #   helm upgrade --install <release> elastic/logstash \\
 #     -f your-existing-logstash-values.yaml \\
-#     -f my-receiver.yaml --namespace <namespace>
+#     -f <release>-values.yaml --namespace <namespace>
 
 # elastic/logstash quirk: extraContainers is a YAML pipe-string, not a list.
 extraContainers: |
@@ -1781,8 +1913,8 @@ extraVolumes: |
   - name: tenx-tmp
     emptyDir: {}${licenseSecretMounts}
 
-# Two-pipeline driver: ingest runs your filters and hands off to the
-# sidecar; destinations consumes returning events filter-free, so
+# Two-pipeline driver: ingest runs your filters and sends to the
+# Receiver; destinations consumes returning events filter-free, so
 # enrichment runs exactly once.
 logstashConfig:
   pipelines.yml: |
@@ -1839,14 +1971,14 @@ ${indent(destOutput, 6)}
       }> = [
         {
           name: 'pods-ready',
-          question: 'Are all Logstash pods Ready (with the log10x sidecar)?',
+          question: 'Are all Logstash pods Ready, each with the Receiver? The command prints `condition met` for each pod.',
           commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=10m`],
           expectOutput: 'condition met',
           timeoutSec: 600,
         },
         {
           name: 'sidecar-alive',
-          question: 'Is the log10x sidecar running and processing events?',
+          question: 'Is the Receiver running? The command prints recent lines of its log.',
           commands: [
             `kubectl -n ${namespace} logs -l ${sel} -c log10x --tail=400 | grep -E 'tenx|pattern|receiver|template' | head -20`,
           ],
@@ -1872,7 +2004,7 @@ ${indent(destOutput, 6)}
       if (optimize) {
         probes.push({
           name: 'tenx-encoded-events',
-          question: 'Are events emitted in compact encoded form?',
+          question: 'Do the events come back compact? Each line the command prints holds a compact event, marked by `~`.',
           commands: [
             `kubectl -n ${namespace} logs -l ${sel} -c logstash --tail=500 | grep -oE '~[A-Za-z0-9]{5,20},[0-9]{10,}' | head -3`,
           ],
@@ -1921,11 +2053,11 @@ ${indent(destOutput, 6)}
 # Layer on top of your existing values:
 #   helm upgrade --install <release> vector/vector \\
 #     -f your-existing-vector-values.yaml \\
-#     -f my-receiver.yaml --namespace <namespace>
+#     -f <release>-values.yaml --namespace <namespace>
 
 ${sidecar}
 
-# Replace the chart's default customConfig with the sidecar bypass.
+# Replace the chart's default customConfig with one that passes each event through the Receiver.
 # Sources feed the \`ingest\` transform; sinks consume \`tenx_out\` so
 # enrichment runs exactly once. Vector's DAG IS the bypass.
 customConfig:
@@ -1938,8 +2070,8 @@ customConfig:
     app_logs:
       type: kubernetes_logs
 
-    # Returning events from the 10x sidecar. Bind on 0.0.0.0 so kubelet's
-    # tcpSocket probe reaches the port from the pod IP; the sidecar still
+    # Events the Receiver returns. Bind on 0.0.0.0 so kubelet's
+    # tcpSocket probe reaches the port from the pod IP; the Receiver still
     # connects via 127.0.0.1 (same pod, same netns).
     tenx_out:
       type: fluent
@@ -1947,7 +2079,7 @@ customConfig:
       address: 0.0.0.0:9001
 
   transforms:
-    # Enrichment runs here exactly once before handoff. The return path
+    # Enrichment runs here, once, before events go to the Receiver. The return path
     # skips this transform via the DAG wiring below.
     ingest:
       type: remap
@@ -1957,7 +2089,7 @@ customConfig:
         .tag = .source_type
 
   sinks:
-    # Hand off to the Log10x sidecar.
+    # Send every event to the Receiver.
     tenx_in:
       type: socket
       inputs: [ingest]
@@ -1982,21 +2114,21 @@ ${indent(destSink, 4)}
       }> = [
         {
           name: 'pods-ready',
-          question: 'Are all Vector pods Ready (with the log10x sidecar)?',
+          question: 'Are all Vector pods Ready, each with the Receiver? The command prints `condition met` for each pod.',
           commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=5m`],
           expectOutput: 'condition met',
           timeoutSec: 300,
         },
         {
           name: 'sidecar-alive',
-          question: 'Is the log10x sidecar running and processing events?',
+          question: 'Is the Receiver running? The command prints recent lines of its log.',
           commands: [
             `kubectl -n ${namespace} logs -l ${sel} -c log10x --tail=400 | grep -E 'tenx|pattern|receiver|template' | head -20`,
           ],
         },
         {
           name: 'pipeline-wired',
-          question: 'Is the tenx_in sink reaching the sidecar and tenx_out receiving returns?',
+          question: 'Does the tenx_in sink reach the Receiver, and does tenx_out receive the events it returns?',
           commands: [
             `kubectl -n ${namespace} logs -l ${sel} -c vector --tail=400 | grep -E 'tenx_in|tenx_out|fluent' | head -10`,
           ],
@@ -2015,7 +2147,7 @@ ${indent(destSink, 4)}
       if (optimize) {
         probes.push({
           name: 'tenx-encoded-events',
-          question: 'Are events emitted in compact encoded form?',
+          question: 'Do the events come back compact? Each line the command prints holds a compact event, marked by `~`.',
           commands: [
             `kubectl -n ${namespace} logs -l ${sel} -c vector --tail=500 | grep -oE '~[A-Za-z0-9]{5,20},[0-9]{10,}' | head -3`,
           ],
@@ -2029,6 +2161,7 @@ ${indent(destSink, 4)}
 
   'otel-collector': {
     label: 'OpenTelemetry Collector',
+    podsOf: 'Collector',
     integrationMode:
       'Receiver sidecar (`log10x/edge-10x`) added to the user\'s existing OpenTelemetry Collector pod via the upstream `open-telemetry/opentelemetry-collector` chart\'s `extraContainers` + `extraVolumes` hooks. The chart\'s `config:` is deep-merged: we add an `otlp/tenx` exporter (sends to the Receiver at 127.0.0.1:4319, since the chart\'s own `otlp` receiver holds 4317 on the pod IP), an `otlp/tenx` receiver (return path on 127.0.0.1:24225), the `filelog` operators (the container parser, then `recombine` to join multi-line events), rewire the `logs` pipeline through `otlp/tenx`, and add a `logs/from-tenx` pipeline that ships the returning events to the user\'s real destinations. Both directions are OTLP/gRPC over loopback. Compacting for Splunk, a `transform/splunk` processor on that pipeline and a `splunk_hec/tenx` exporter of its own send template records to `tenx_dml` and compact events to the compact index, where the Log10x App expands them.',
     helmRepo: 'https://open-telemetry.github.io/opentelemetry-helm-charts',
@@ -2517,21 +2650,21 @@ runtimeName: "${releaseName}"${airgappedLine}${tenxBlock}`;
     return [
       {
         name: 'pods-ready',
-        question: 'Are all reporter-10x DaemonSet pods Ready?',
+        question: 'Are all Reporter pods Ready? The command prints `condition met` for each pod.',
         commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=5m`],
         expectOutput: 'condition met',
         timeoutSec: 300,
       },
       {
         name: 'processor-alive',
-        question: 'Is tenx-edge processing events (pattern fingerprinting)?',
+        question: 'Is the Reporter reading events? The command prints recent lines of its log.',
         commands: [
           `kubectl -n ${namespace} logs -l ${sel} -c tenx --tail=400 | grep -iE 'tenx|10x|pattern' | head -20`,
         ],
       },
       {
         name: 'metrics-publishing',
-        question: 'Is the Reporter publishing TenXSummary metrics to the log10x backend?',
+        question: 'Is the Reporter publishing TenXSummary metrics to the log10x backend? The command prints `Publishing TenXSummary`.',
         commands: [
           `kubectl -n ${namespace} logs -l ${sel} -c tenx --tail=400 | grep -F 'Publishing TenXSummary' | head -3`,
         ],
@@ -2544,6 +2677,15 @@ runtimeName: "${releaseName}"${airgappedLine}${tenxBlock}`;
 
 // ── Destination-specific sub-renderers ──
 // One place per forwarder for destination logic.
+
+/**
+ * The log files of a release's own containers, named
+ * `<pod>_<namespace>_<container>-<id>.log`. A pod of the reader's whose name
+ * contains the forwarder's is still read.
+ */
+function ownLogGlobs(container: string, namespace = '*'): string[] {
+  return [container, 'log10x'].map((c) => `/var/log/containers/*_${namespace}_${c}-*.log`);
+}
 
 // Exclude all known log-forwarder container logs from the tail input.
 // Without this, every forwarder on a node tails every OTHER forwarder's
@@ -2583,6 +2725,22 @@ export function destinationEngineOptions(destination?: OutputDestination): Array
   return destination === 'datadog' ? [['symbolMessageHashField', 'tenx_hash']] : [];
 }
 
+/** The record field that carries a line's container runtime time through the Receiver. */
+const RECORD_TIME_FIELD = 'tenx_record_time';
+
+/** The file Fluent Bit reads the parser of that field from. */
+const FLUENT_BIT_TIME_PARSERS_FILE = 'tenx_parsers.conf';
+
+/** The tag of the notice the Receiver sends when it connects to the forwarder. */
+const RECEIVER_NOTICE_TAG = 'tenx-stdout';
+
+/**
+ * The indexed field `tenx_time=sender` keeps the HEC time of a compact event.
+ * Without it the Log10x App sets `_time` from the timestamp in the event's text
+ * (its transforms.conf, [tenx-event-time]). Template records take the index time.
+ */
+const SPLUNK_TIME_FIELD = 'tenx_time';
+
 const SPLUNK_K8S_FIELDS = [
   'stream',
   'k8s_namespace_name',
@@ -2600,7 +2758,7 @@ const SPLUNK_K8S_FIELDS = [
  * name them as indexed fields. Returns lines indented for the `filters:` block,
  * or an empty string.
  */
-function renderFluentBitDestinationFilters(destination: OutputDestination, optimize?: boolean): string {
+function renderFluentBitDestinationFilters(destination: OutputDestination, optimize?: boolean, splunk?: SplunkHecOptions): string {
   if (destination !== 'splunk' || !optimize) return '';
   return `
     [FILTER]
@@ -2609,6 +2767,14 @@ function renderFluentBitDestinationFilters(destination: OutputDestination, optim
         Operation     lift
         Nested_under  kubernetes
         Add_prefix    k8s_
+
+    # ${splunk?.sourcetype ? 'tenx_sourcetype is the sourcetype of the raw events. ' : ''}tenx_time=sender keeps
+    # the event's time; without it the Log10x App reads one from its text.
+    [FILTER]
+        Name          modify
+        Match_Regex   ^tenx\\.(?!tenx-template).*
+        Add           ${SPLUNK_TIME_FIELD} sender${splunk?.sourcetype ? `
+        Add           tenx_sourcetype ${splunk.sourcetype}` : ''}
 `;
 }
 
@@ -2627,8 +2793,10 @@ function renderFluentBitDestinationOutput(
   destination: OutputDestination,
   outputHost?: string,
   splunkHecToken?: string,
-  optimize?: boolean
+  optimize?: boolean,
+  splunk?: SplunkHecOptions
 ): string {
+  const compactIndex = splunk?.compactIndex;
   if (destination === 'mock') {
     return `    # Destination for processed tenx.* events. Replace with your real
     # destination (es, splunk, kafka, s3, ...): this stdout block is
@@ -2648,31 +2816,45 @@ function renderFluentBitDestinationOutput(
   if (destination === 'splunk' && optimize) {
     const host = outputHost ?? 'splunk-hec.example.com';
     const token = splunkHecToken ?? 'REPLACE_WITH_HEC_TOKEN';
-    const fields = SPLUNK_K8S_FIELDS.map((f) => `        event_field       ${f} $${f}`).join('\n');
-    return `    # Templates, one record per new template, for the 10x Splunk app's KV Store.
-    # The HEC token must allow index tenx_dml.
+    const fields = [...(splunk?.sourcetype ? ['tenx_sourcetype'] : []), SPLUNK_TIME_FIELD, ...SPLUNK_K8S_FIELDS]
+      .map((f) => `        event_field       ${f} $${f}`)
+      .join('\n');
+    return `    # For a lab HEC with Splunk's default self-signed certificate, set
+    # TLS.Verify Off in both Splunk outputs. Production keeps On.
+    # Fluent Bit sends a batch again after a connection error, a 408, a 429 or a 5xx.
+    # It drops a batch HEC refuses with another 4xx, such as 403 for a bad token.
+
+    # Template records go to tenx_dml, where the Log10x App reads them.
     [OUTPUT]
         Name              splunk
         Match             tenx.tenx-template
         Host              ${host}
         Port              8088
         TLS               On
+        TLS.Verify        On
         Splunk_Token      ${token}
         event_index       tenx_dml
         event_sourcetype  tenx_dml_raw_json
+        Retry_Limit       False
 
-    # Compact events: the message as the Splunk event, the Kubernetes metadata
-    # as indexed fields.
+    # Compact events. host is the node, source the container's log file, and
+    # the Kubernetes metadata goes as indexed fields.${compactIndex ? '' : `
+    # They name no index, so they go to the HEC token's default index.`}
     [OUTPUT]
         Name              splunk
         Match_Regex       ^tenx\\.(?!tenx-template).*
         Host              ${host}
         Port              8088
         TLS               On
-        Splunk_Token      ${token}
+        TLS.Verify        On
+        Splunk_Token      ${token}${compactIndex ? `
+        event_index       ${compactIndex}` : ''}
         event_sourcetype  tenx_encoded
+        event_host        $k8s_host
+        event_source      $source
         event_key         $log
-${fields}`;
+${fields}
+        Retry_Limit       False`;
   }
   if (destination === 'splunk') {
     return `    [OUTPUT]
@@ -2765,12 +2947,31 @@ function renderFluentBitOutput(
  * (caller indents). Matches the per-destination shape of the other
  * forwarder dest renderers (renderFluentBitDestinationOutput, etc.).
  */
+/** The body of a Fluentd `<match>` that posts HEC event envelopes with the built-in http output. */
+function fluentdHecOutput(outputHost?: string, splunkHecToken?: string): string {
+  return `@type http
+  endpoint https://${outputHost ?? 'splunk-hec.example.com'}:8088/services/collector/event
+  headers {"Authorization":"Splunk ${splunkHecToken ?? 'REPLACE_WITH_HEC_TOKEN'}"}
+  content_type application/json
+  tls_verify_mode peer
+  retryable_response_codes 401,403,429,500,502,503,504
+  <format>
+    @type json
+  </format>
+  <buffer>
+    @type memory
+    flush_interval 1s
+  </buffer>`;
+}
+
 function renderFluentdDestinationOutput(
   destination: OutputDestination,
   outputHost?: string,
   splunkHecToken?: string,
   optimize?: boolean,
+  splunk?: SplunkHecOptions,
 ): string {
+  const compactIndex = splunk?.compactIndex;
   if (destination === 'mock') {
     return `<match **>
   @type stdout
@@ -2786,64 +2987,83 @@ function renderFluentdDestinationOutput(
 </match>`;
   }
   if (destination === 'splunk' && optimize) {
-    const host = outputHost ?? 'splunk-hec.example.com';
-    const token = splunkHecToken ?? 'REPLACE_WITH_HEC_TOKEN';
+    // The metadata filter keeps the container id beside the `kubernetes` map.
     const lifted = SPLUNK_K8S_FIELDS.filter((f) => f.startsWith('k8s_'))
-      .map((f) => `    ${f} \${record.dig("kubernetes", "${f.slice(4)}")}`)
+      .map((f) =>
+        f === 'k8s_docker_id'
+          ? `    ${f} \${record.dig("docker", "container_id")}`
+          : `    ${f} \${record.dig("kubernetes", "${f.slice(4)}")}`
+      )
       .join('\n');
-    const fields = SPLUNK_K8S_FIELDS.map((f) => `    ${f}`).join('\n');
-    return `# Templates, one record per new template, for the 10x Splunk app's KV Store.
-# The HEC token must allow index tenx_dml.
+    const fields = [...(splunk?.sourcetype ? ['tenx_sourcetype'] : []), SPLUNK_TIME_FIELD, ...SPLUNK_K8S_FIELDS].map((f) => `"${f}"`).join(', ');
+    const hec = fluentdHecOutput(outputHost, splunkHecToken);
+    return `# Both outputs post to Splunk's HTTP Event Collector (HEC) with Fluentd's
+# built-in http output. For a lab HEC with Splunk's default self-signed
+# certificate, set tls_verify_mode none in both. Production keeps peer.
+
+# Template records go to tenx_dml, where the Log10x App reads them.
+<filter tenx-template>
+  @type record_transformer
+  enable_ruby true
+  renew_record true
+  <record>
+    time \${time.to_f}
+    index tenx_dml
+    sourcetype tenx_dml_raw_json
+    event \${record}
+  </record>
+</filter>
 <match tenx-template>
-  @type splunk_hec
-  hec_host ${host}
-  hec_port 8088
-  hec_token ${token}
-  index tenx_dml
-  sourcetype tenx_dml_raw_json
+  ${hec}
 </match>
 
-# HEC rejects a whole batch that contains an empty event.
-<filter **>
-  @type grep
-  <exclude>
-    key log
-    pattern /\\A\\z/
-  </exclude>
-</filter>
-
-# Lift the Kubernetes metadata to top-level keys the output can name.
+# Lift the Kubernetes metadata to the names of the indexed fields${splunk?.sourcetype ? `, beside
+# the sourcetype of the raw events` : ''}. tenx_time=sender keeps the
+# event's time; without it the Log10x App reads one from its text.
 <filter **>
   @type record_transformer
   enable_ruby true
-  <record>
+  <record>${splunk?.sourcetype ? `
+    tenx_sourcetype ${splunk.sourcetype}` : ''}
+    ${SPLUNK_TIME_FIELD} sender
 ${lifted}
   </record>
 </filter>
 
-# Compact events: the message as the Splunk event, the Kubernetes metadata
-# as indexed fields.
+# Compact events. host is the node, source the container's log file, and
+# the Kubernetes metadata goes as indexed fields.${compactIndex ? '' : `
+# They name no index, so they go to the HEC token's default index.`}
+<filter **>
+  @type record_transformer
+  enable_ruby true
+  renew_record true
+  <record>
+    time \${time.to_f}${compactIndex ? `
+    index ${compactIndex}` : ''}
+    sourcetype tenx_encoded
+    host "#{ENV['K8S_NODE_NAME']}"
+    source \${record["source"]}
+    event \${record["log"]}
+    fields \${record.slice(${fields}).compact}
+  </record>
+</filter>
 <match **>
-  @type splunk_hec
-  hec_host ${host}
-  hec_port 8088
-  hec_token ${token}
-  sourcetype tenx_encoded
-  <fields>
-${fields}
-  </fields>
-  <format>
-    @type single_value
-    message_key log
-  </format>
+  ${hec}
 </match>`;
   }
   if (destination === 'splunk') {
-    return `<match **>
-  @type splunk_hec
-  hec_host ${outputHost ?? 'splunk-hec.example.com'}
-  hec_port 8088
-  hec_token ${splunkHecToken ?? 'REPLACE_WITH_HEC_TOKEN'}
+    return `# Posts to Splunk's HTTP Event Collector with Fluentd's built-in http output.
+<filter **>
+  @type record_transformer
+  enable_ruby true
+  renew_record true
+  <record>
+    time \${time.to_f}
+    event \${record}
+  </record>
+</filter>
+<match **>
+  ${fluentdHecOutput(outputHost, splunkHecToken)}
 </match>`;
   }
   if (destination === 'datadog') {

@@ -15,7 +15,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
-import { buildReporterPlan } from '../../src/lib/advisor/reporter.js';
+import { buildReporterPlan, RECEIVER_POLICY_STEP_TITLE } from '../../src/lib/advisor/reporter.js';
 import type { DiscoverySnapshot, ForwarderKind } from '../../src/lib/discovery/types.js';
 import { SNAPSHOT_SCHEMA_VERSION } from '../../src/lib/discovery/types.js';
 
@@ -517,7 +517,7 @@ for (const fw of wizardSupportedReceivers) {
       licenseJwt: 'test',
       destination: 'mock',
     });
-    const seed = plan.install.find((s) => s.title === 'Create the Log10x Receiver policy ConfigMap');
+    const seed = plan.install.find((s) => s.title === RECEIVER_POLICY_STEP_TITLE);
     assert.ok(seed, 'seed step present on receiver installs');
     const cmd = (seed!.commands ?? []).join('\n');
     // One no-op row per file — header-only and zero-byte files fail the
@@ -544,7 +544,7 @@ test('reporter (standalone) plan has no policy seed step and no pull env', async
     licenseJwt: 'test',
   });
   assert.ok(
-    !plan.install.find((s) => s.title === 'Create the Log10x Receiver policy ConfigMap'),
+    !plan.install.find((s) => s.title === RECEIVER_POLICY_STEP_TITLE),
     'reporter (report-mode, no regulator) needs no policy ConfigMap'
   );
 });
@@ -774,7 +774,7 @@ test('receiver/fluentbit to Splunk in compact mode routes templates and events s
   for (const arg of ['"varMaxRecurIndexes"', '"timestampZone"', '"UTC"', '"timestampMaxPerObject"']) {
     assert.ok(content.includes(arg), `sidecar args carry the Splunk app option ${arg}`);
   }
-  assert.ok(!/Match\s+tenx\.\*\s*\n/.test(content), 'no catch-all tenx.* output in compact mode');
+  assert.ok(!/Match\s+tenx\.\*\s*\n/.test(content.slice(content.indexOf('  outputs: |'))), 'no catch-all tenx.* output in compact mode');
   assert.ok(/Merge_Log Off/.test(content) && !/Keep_Log Off/.test(content), 'JSON log lines stay in log for compaction');
 });
 
@@ -828,10 +828,10 @@ test('receiver/fluentd to Splunk in compact mode routes templates and events sep
   const values = findValuesContents(plan);
   assert.ok(values.includes('<match tenx-template>'), 'templates match their own tag');
   assert.ok(values.includes('index tenx_dml'), 'templates go to the tenx_dml index');
-  assert.ok(values.includes('message_key log'), 'the compact message is the Splunk event');
+  assert.ok(values.includes('event ${record["log"]}'), 'the compact message is the Splunk event');
   assert.ok(values.includes('k8s_pod_name ${record.dig("kubernetes", "pod_name")}'), 'metadata lifted for the fields');
-  assert.ok(/<fields>[\s\S]*k8s_pod_name[\s\S]*<\/fields>/.test(values), 'metadata travels as indexed fields');
-  assert.ok(values.includes('pattern /\\A\\z/'), 'empty messages are dropped before the events output');
+  assert.match(values, /fields \$\{record\.slice\([^)]*"k8s_pod_name"[^)]*\)\.compact\}/, 'metadata travels as indexed fields');
+  assert.ok(values.includes('pattern /\\A[\\r\\n]*\\z/'), 'empty messages are dropped before the handoff');
   const patch = plan.install.flatMap((s) => s.files ?? (s.file ? [s.file] : [])).find((f) => f.path.endsWith('sidecar-patch.yaml'));
   assert.ok(patch, 'the kustomize sidecar patch is emitted');
   for (const arg of ['"varMaxRecurIndexes"', '"timestampZone"', '"timestampMaxPerObject"']) {
