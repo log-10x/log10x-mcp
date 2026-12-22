@@ -48,7 +48,21 @@ import type {
   MetricsBackendKind,
   BackendCredentialConfig,
 } from '../discovery/types.js';
-import { EDGE_MANIFEST_IMAGE } from '../runtime-image.js';
+import { EDGE_MANIFEST_IMAGE, FILEBEAT_MANIFEST_IMAGE } from '../runtime-image.js';
+import {
+  DEFAULT_AWS_REGION,
+  LOG_OUTPUT_DIR,
+  accessEnvLines,
+  accessMountLines,
+  accessValuesBlocks,
+  accessVolumeLines,
+  cloudwatchLogGroup,
+  datadogEndpoint,
+  elasticsearchEndpoint,
+  logOutputAccess,
+  logOutputSteps,
+  type LogOutputAccess,
+} from './log-destinations.js';
 import {
   SPLUNK_HEC_FORWARDER_OPTIONS,
   splunkHecTrailingModules,
@@ -76,6 +90,12 @@ export interface ForwarderSpec {
   label: string;
   /** The name in running text, after the first mention, when it is shorter than the label. */
   podsOf?: string;
+  /**
+   * What an upgrade of an existing release does to the release's own config:
+   * the parts the plan's values replace, and what follows for its events.
+   * `needs` names a setting of the plan that an old version does not have.
+   */
+  upgrade: { replaces: string; effect: string; needs?: Array<{ setting: string; text: string }> };
   /** One-sentence architecture summary. */
   integrationMode: string;
   /** Helm repo URL. */
@@ -165,6 +185,8 @@ export interface ForwarderSpec {
     namespace?: string;
     destination: OutputDestination;
     outputHost?: string;
+    /** CloudWatch Logs: the region of the log group. */
+    awsRegion?: string;
     splunkHecToken?: string;
     /** Placeholder emitted into `tenx.gitToken`. Defaults to the public-repo no-op string. */
     gitToken?: string;
@@ -289,11 +311,13 @@ export interface ForwarderSpec {
    * Optional: steps after the rollout, for configuration that lives outside
    * the cluster (the Cribl objects on the Leader, the Splunk indexes).
    */
-  postInstallSteps?: (opts: { cribl?: CriblPlanOptions }) => import('./types.js').PlanStep[];
+  postInstallSteps?: (opts: { cribl?: CriblPlanOptions; releaseName: string; namespace: string }) => import('./types.js').PlanStep[];
   /** Optional: steps before the values are written, such as Splunk and the HEC token Secret. */
   preInstallSteps?: (opts: {
     namespace: string;
     destination: OutputDestination;
+    outputHost?: string;
+    awsRegion?: string;
     optimize?: boolean;
     splunk?: SplunkHecOptions;
   }) => import('./types.js').PlanStep[];
@@ -762,6 +786,12 @@ function extraEngineOptions(
   return (options ?? []).filter(([k]) => !own.has(k));
 }
 
+/**
+ * The destination gets the events the forwarder would send without the
+ * Receiver, with the same boundaries: joining lines is the forwarder's job.
+ */
+const KEEP_EVENT_BOUNDARIES = SPLUNK_HEC_FORWARDER_OPTIONS;
+
 interface Log10xSidecarOptions {
   /** Forwarder kind used in the engine's `@run/input/forwarder/<kind>` arg. */
   forwarderKind: 'fluentbit' | 'fluentd' | 'otel-collector' | 'vector' | 'logstash';
@@ -794,6 +824,10 @@ interface Log10xSidecarOptions {
   forwarderOptions?: Array<[string, string]>;
   /** Modules loaded last, such as a field profile, so their values win. */
   trailingModules?: string[];
+  /** More pod volumes, as `extraVolumes` list items. */
+  podVolumes?: string;
+  /** Values blocks for the forwarder container, after the pod volumes. */
+  forwarderBlocks?: string;
 }
 
 /** The engine container's args and env lines, each list item at six spaces. */
@@ -818,7 +852,9 @@ function log10xSidecarArgsAndEnv(opts: Log10xSidecarOptions): { argLines: string
     argLines.push(`      - "${k}"`);
     argLines.push(`      - "${v}"`);
   }
-  argLines.push(...engineOptionArgLines('      ', opts.forwarderOptions));
+  const forwarderOptions = opts.forwarderOptions ?? [];
+  argLines.push(...engineOptionArgLines('      ', forwarderOptions));
+  if (!forwarderOptions.some(([k]) => k === 'groupJoinLines')) argLines.push(...engineOptionArgLines('      ', KEEP_EVENT_BOUNDARIES));
   argLines.push(...engineOptionArgLines('      ', extraEngineOptions(opts.destination, opts.engineOptions)));
   for (const m of opts.trailingModules ?? []) argLines.push(`      - ${yamlQuoted(m)}`);
   const envLines: string[] = opts.builtinLicense
@@ -885,7 +921,7 @@ extraVolumes:
       secretName: ${opts.licenseSecretName}
       items:
         - key: ${opts.licenseSecretKey}
-          path: license.jwt`);
+          path: license.jwt`) + (opts.podVolumes ? `\n${opts.podVolumes}` : '');
   return `extraContainers:
   - name: log10x
     image: ${EDGE_MANIFEST_IMAGE}
@@ -901,10 +937,32 @@ ${argLines.join('\n')}
 ${envLines.join('\n')}${mountBlock}
     resources:
       requests: { cpu: 100m, memory: 256Mi }
-      limits:   { cpu: 500m, memory: 512Mi }${volumeBlock}`;
+      limits:   { cpu: 500m, memory: 512Mi }${volumeBlock}${opts.forwarderBlocks ?? ''}`;
 }
 
 // ── The spec map ──
+
+const DESTINATION_NAMES: Record<Exclude<OutputDestination, 'mock'>, string> = {
+  elasticsearch: 'Elasticsearch',
+  splunk: 'Splunk',
+  datadog: 'Datadog',
+  cloudwatch: 'CloudWatch Logs',
+};
+
+/** Fluent Bit names an output's metrics after its plugin. */
+const FLUENT_BIT_OUTPUTS = { elasticsearch: 'es', datadog: 'datadog', cloudwatch: 'cloudwatch_logs' } as const;
+
+/** The `@id` of the Fluentd output to the destination, which its metrics carry. */
+const FLUENTD_DESTINATION_ID = 'out_destination';
+
+/** Where Filebeat's test output writes, in the container. */
+const FILEBEAT_MOCK_DIR = '/tmp/tenx-mock';
+
+/** Vector's own metrics, which the verify probes read. */
+const VECTOR_METRICS_PORT = 9598;
+
+/** The Beats port in the Logstash container; the Receiver listens on 5044 in the pod. */
+const LOGSTASH_BEATS_PORT = 5046;
 
 /** The Collector sidecar's engine port, clear of the chart's otlp receiver on 4317. */
 const OTEL_SIDECAR_ENGINE_PORT = '4319';
@@ -962,10 +1020,76 @@ function sidecarPodProbes(label: string, namespace: string, sel: string): Verify
   ];
 }
 
+/** The pod volumes and forwarder container blocks a destination needs, for the shared sidecar overlay. */
+function logOutputBlocks(
+  access: LogOutputAccess,
+  keys: { env: string; mounts: string },
+  extraEnv: string[] = [],
+): Pick<Log10xSidecarOptions, 'podVolumes' | 'forwarderBlocks'> {
+  const volumes = accessVolumeLines(access, '  ');
+  return {
+    ...(volumes.length > 0 ? { podVolumes: volumes.join('\n') } : {}),
+    forwarderBlocks: accessValuesBlocks(access, keys, extraEnv),
+  };
+}
+
+/** A `K8S_NODE_NAME` env entry for the forwarder container. */
+const NODE_NAME_ENV = ['  - name: K8S_NODE_NAME', '    valueFrom:', '      fieldRef:', '        fieldPath: spec.nodeName'];
+
+/** One line per pod of the release: the pod's name and what `filter` prints of an HTTP path the pod serves. */
+function podHttpCommand(namespace: string, sel: string, port: number, path: string, filter: string): string {
+  return `for p in $(kubectl -n ${namespace} get pod -l ${sel} -o jsonpath='{.items[*].metadata.name}'); do echo "$p $(kubectl get --raw "/api/v1/namespaces/${namespace}/pods/$p:${port}/proxy${path}" | ${filter})"; done`;
+}
+
+/** The Collector's own count of the log records an exporter has sent, per pod. */
+function collectorSentRecords(namespace: string, sel: string, exporter: string): string {
+  return podHttpCommand(namespace, sel, 8888, '/metrics', `grep -E '^otelcol_exporter_sent_log_records(_total)?\\{.*exporter="${exporter}"'`);
+}
+
+/** Counts the lines of a container's log that match `pattern`; 0 is a failed check. */
+function countLogLines(namespace: string, sel: string, container: string, pattern: string): string {
+  return `kubectl -n ${namespace} logs -l ${sel} -c ${container} --tail=500 | grep -cE '${pattern}'`;
+}
+
+/** The mock probes: returned events in the forwarder's own log and, when compacting, how many are compact. */
+function mockProbes(o: {
+  namespace: string;
+  sel: string;
+  container: string;
+  output: string;
+  eventPattern: string;
+  compactPattern: string;
+  optimize?: boolean;
+}): VerifyProbe[] {
+  const probes: VerifyProbe[] = [
+    {
+      name: 'tenx-mock-events',
+      question: `Does ${o.output} print the events the Receiver returns?`,
+      commands: ['# The number of events in the last log lines:', countLogLines(o.namespace, o.sel, o.container, o.eventPattern)],
+      expectOutput: '^[1-9]',
+      timeoutSec: 120,
+    },
+  ];
+  if (o.optimize) {
+    probes.push({
+      name: 'tenx-encoded-events',
+      question: 'Do the events come back compact?',
+      commands: ['# The number of events that start with `~`, the mark of a compact event:', countLogLines(o.namespace, o.sel, o.container, o.compactPattern)],
+      expectOutput: '^[1-9]',
+      timeoutSec: 120,
+    });
+  }
+  return probes;
+}
+
 function criblForwarderSpec(product: CriblProduct): ForwarderSpec {
   const c = CRIBL_CHARTS[product];
   return {
     label: c.label,
+    upgrade: {
+      replaces: "the release's extraContainers",
+      effect: `Its sources, routes and destinations stay, since the Leader holds them.`,
+    },
     integrationMode: c.integrationMode,
     helmRepo: 'https://criblio.github.io/helm-charts',
     helmRepoAlias: 'cribl',
@@ -1014,10 +1138,9 @@ function criblForwarderSpec(product: CriblProduct): ForwarderSpec {
         },
         {
           name: 'sidecar-alive',
-          question: 'Is the Receiver running? The command prints recent lines of its log.',
-          commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c log10x --tail=400 | grep -E 'tenx|pattern|receiver|template' | head -20`,
-          ],
+          question: 'Is the Receiver running?',
+          commands: [receiverSidecarReadyCommand(namespace, sel)],
+          expectOutput: 'log10x ready=true',
         },
       ];
     },
@@ -1027,6 +1150,10 @@ function criblForwarderSpec(product: CriblProduct): ForwarderSpec {
 export const RECEIVER_FORWARDER_SPECS: Record<Exclude<ForwarderKind, 'unknown'>, ForwarderSpec> = {
   'fluentbit': {
     label: 'Fluent Bit',
+    upgrade: {
+      replaces: "the service settings, inputs, filters and outputs of the release's config",
+      effect: 'Its events stop reaching the outputs it has now, and go to the output of the plan.',
+    },
     integrationMode:
       'Sidecar (`log10x/edge-10x`) injected into the user\'s existing Fluent Bit pod via the upstream `fluent/fluent-bit` chart\'s `extraContainers` + `extraVolumes` hooks. The chart\'s `config:` is replaced to wire the sidecar bypass: events flow `[INPUT] tail → [OUTPUT] forward → sidecar → [INPUT] forward (Tag_Prefix tenx.) → [OUTPUT] (destination)`. Filters Match kube.* only so enrichment runs once.',
     helmRepo: 'https://fluent.github.io/helm-charts',
@@ -1038,7 +1165,7 @@ export const RECEIVER_FORWARDER_SPECS: Record<Exclude<ForwarderKind, 'unknown'>,
     hasTenxSidecar: true,
     selectorStyle: 'k8s-recommended',
     selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ namespace, destination, outputHost, splunkHecToken, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, splunk }) => {
+    renderValues: ({ namespace, destination, outputHost, awsRegion, splunkHecToken, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, splunk }) => {
       const splunkCompact = destination === 'splunk' && optimize === true;
       const sidecar = renderLog10xSidecar({
         engineOptions,
@@ -1054,9 +1181,14 @@ export const RECEIVER_FORWARDER_SPECS: Record<Exclude<ForwarderKind, 'unknown'>,
         licenseSecretName: licenseSecretName ?? 'log10x-license',
         licenseSecretKey: licenseSecretKey ?? 'license-jwt',
         builtinLicense,
-        ...(splunkCompact ? { forwarderOptions: SPLUNK_HEC_FORWARDER_OPTIONS, trailingModules: splunkHecTrailingModules(splunk) } : {}),
+        ...logOutputBlocks(
+          logOutputAccess(destination, outputHost),
+          { env: 'env', mounts: 'extraVolumeMounts' },
+          destination === 'cloudwatch' ? NODE_NAME_ENV : [],
+        ),
+        ...(splunkCompact ? { trailingModules: splunkHecTrailingModules(splunk) } : {}),
       });
-      const destOutput = renderFluentBitDestinationOutput(destination, outputHost, splunkHecToken, optimize, splunk);
+      const destOutput = renderFluentBitDestinationOutput(destination, outputHost, splunkHecToken, optimize, splunk, awsRegion);
       const destFilters = renderFluentBitDestinationFilters(destination, optimize, splunk);
       // Splunk compact mode compacts the `log` value, so a JSON log line stays
       // in `log` instead of being merged into the record and removed.
@@ -1071,7 +1203,8 @@ export const RECEIVER_FORWARDER_SPECS: Record<Exclude<ForwarderKind, 'unknown'>,
 
 ${sidecar}
 
-# Replaces the chart's default config so each event passes through the
+# Replaces the service settings, inputs, filters and outputs of the release's
+# config, or of the chart's default one, so each event passes through the
 # Receiver once: Fluent Bit tails the container logs as kube.*,
 # sends them to the Receiver on 127.0.0.1:24224, takes them back on :24225
 # as tenx.*, and sends tenx.* to the destination.
@@ -1087,7 +1220,12 @@ config:
         HTTP_Server On
         HTTP_Listen 0.0.0.0
         HTTP_Port {{ .Values.metricsPort }}
-        Health_Check On
+        Health_Check On${destination === 'mock' ? '' : `
+        # Events wait on the pod's disk while ${DESTINATION_NAMES[destination]} is away. Each output
+        # keeps up to 1 GB, then drops its oldest events. A retry comes within about 30 s.
+        storage.path /fluent-bit/buffer
+        storage.max_chunks_up 32
+        scheduler.cap 30`}
 
   # Reads back the time the container runtime gave each line.
   extraFiles:
@@ -1115,7 +1253,8 @@ ${splunkCompact ? '        Path_Key source\n' : ''}        multiline.parser dock
         Name forward
         Listen 0.0.0.0
         Port 24225
-        Tag_Prefix tenx.
+        Tag_Prefix tenx.${destination === 'mock' ? '' : `
+        storage.type filesystem`}
 
   filters: |
     # An event comes back with the time the Receiver read in its text or
@@ -1164,8 +1303,10 @@ ${destFilters}
 ${destOutput}
 `;
     },
-    preInstallSteps: ({ destination, optimize, splunk }) =>
-      destination === 'splunk' && optimize === true ? [splunkHecPrepareStep('Fluent Bit', splunk?.compactIndex)] : [],
+    preInstallSteps: ({ namespace, destination, outputHost, awsRegion, optimize, splunk }) =>
+      destination === 'splunk' && optimize === true
+        ? [splunkHecPrepareStep('Fluent Bit', splunk?.compactIndex)]
+        : logOutputSteps({ destination, outputHost, awsRegion, namespace, forwarderLabel: 'Fluent Bit' }),
     verifyProbes: ({ releaseName, namespace, destination, optimize, splunk }) => {
       const sel = k8sRecommendedSelector(releaseName);
       const probes: VerifyProbe[] = [
@@ -1182,37 +1323,35 @@ ${destOutput}
         },
       ];
       if (destination === 'mock') {
+        probes.push(...mockProbes({
+          namespace, sel, optimize, container: 'fluent-bit', output: 'the stdout output',
+          eventPattern: '^\\{"date":[0-9]',
+          compactPattern: '^\\{"date":[0-9].*"log":"~',
+        }));
+      } else if (destination !== 'splunk') {
         probes.push({
-          name: 'tenx-mock-events',
-          question: 'Are returning tenx.* events reaching the stdout destination?',
+          name: 'destination-delivery',
+          question: `Does Fluent Bit deliver the events the Receiver returns to ${DESTINATION_NAMES[destination]}?`,
           commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c fluent-bit --tail=200 | grep -E '"tag":"tenx\\\\.' | head -5`,
+            "# Fluent Bit counts the events each output has delivered. The output to the Receiver is forward.0; the next output is the destination.",
+            podHttpCommand(namespace, sel, 2020, '/api/v1/metrics/prometheus', `grep -E '^fluentbit_output_proc_records_total\\{name="${FLUENT_BIT_OUTPUTS[destination]}\\.[0-9]+"\\}'`),
           ],
-          expectOutput: 'tenx.',
+          expectOutput: `name="${FLUENT_BIT_OUTPUTS[destination]}\\.[0-9]+"\\} [1-9]`,
           timeoutSec: 120,
         });
       }
       // Splunk outputs print no event to the Fluent Bit log, so Splunk shows the result.
-      if (optimize && destination === 'splunk') {
-        probes.push(splunkResultProbe(splunk?.compactIndex));
-      } else if (optimize) {
-        probes.push({
-          name: 'tenx-encoded-events',
-          question: 'Do the events come back compact?',
-          commands: [
-            '# Each line this prints is a compact event, marked by `~`.',
-            `kubectl -n ${namespace} logs -l ${sel} -c fluent-bit --tail=500 | grep -oE '"log":"~[^"]{5,20},[0-9]{10,}' | head -3`,
-          ],
-          expectOutput: '~',
-          timeoutSec: 120,
-        });
-      }
+      if (optimize && destination === 'splunk') probes.push(splunkResultProbe(splunk?.compactIndex));
       return probes;
     },
   },
 
   fluentd: {
     label: 'Fluentd',
+    upgrade: {
+      replaces: "the release's fileConfigs",
+      effect: 'Its events stop reaching the outputs it has now, and go to the output of the plan.',
+    },
     integrationMode:
       'Sidecar (`log10x/edge-10x`) injected into the user\'s existing Fluentd pod via the upstream `fluent/fluentd` chart + a kustomize post-renderer (the upstream chart has no extraContainers hook, so the sidecar is patched onto the rendered manifest via Strategic Merge Patch). The wizard emits five files: values.yaml + tenx-kustomize/{kustomization.yaml, sidecar-patch.yaml, post-render.sh, post-render.cmd}, and the `helm upgrade` step uses `--post-renderer ./tenx-kustomize/post-render.sh`.',
     helmRepo: 'https://fluent.github.io/helm-charts',
@@ -1224,8 +1363,10 @@ ${destOutput}
     hasTenxSidecar: true,
     selectorStyle: 'k8s-recommended',
     selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ namespace, destination, outputHost, splunkHecToken, optimize, installMode, splunk }) => {
-      const destOutput = renderFluentdDestinationOutput(destination, outputHost, splunkHecToken, optimize, splunk);
+    renderValues: ({ namespace, destination, outputHost, awsRegion, splunkHecToken, optimize, installMode, splunk }) => {
+      const destOutput = renderFluentdDestinationOutput(destination, outputHost, splunkHecToken, optimize, splunk, awsRegion);
+      const access = logOutputAccess(destination, outputHost);
+      const accessVolumes = accessVolumeLines(access, '  ');
       // Shared fileConfigs body — used by both modes. Routes through
       // the log10x sidecar via @INGEST → :24224 → :24225 → @OUTPUT.
       const pathKey = destination === 'splunk' && optimize ? '\n      path_key source' : '';
@@ -1267,7 +1408,12 @@ ${destOutput}
       port 24231
       metrics_path /metrics
     </source>
-
+${destination === 'splunk' || destination === 'mock' ? '' : `
+    # Counts the writes and errors of each output, for the plan's checks.
+    <source>
+      @type prometheus_output_monitor
+    </source>
+`}
   02_filters.conf: |-
     <label @INGEST>
       # Enrichment filters go in this label. They run once per event;
@@ -1334,7 +1480,7 @@ ${destination === 'splunk' ? `      # An empty line is no event, and HEC rejects
   03_dispatch.conf: |-
     # Takes the events the Receiver returns. Binds on 0.0.0.0 so
     # kubelet's tcpSocket probe reaches it from the pod IP; the Receiver
-    # Receiver connects through 127.0.0.1.
+    # connects through 127.0.0.1.
     <source>
       @type forward
       @id in_from_tenx
@@ -1407,21 +1553,33 @@ ${fileConfigsBlock}`;
 
 kind: DaemonSet
 
-# The chart's default image, pinned. It carries the kubernetes_metadata,
-# concat, multi_format and prometheus plugins this config uses. The
+${destination === 'cloudwatch'
+        ? `# The CloudWatch build of the chart's default image, pinned. It carries the
+# cloudwatch_logs output beside the kubernetes_metadata, concat, multi_format
+# and prometheus plugins this config uses. The`
+        : `# The chart's default image, pinned. It carries the kubernetes_metadata,
+# concat, multi_format and prometheus plugins this config uses. The`}
 # Receiver is a separate container that the kustomize overlay adds.
 image:
   repository: fluent/fluentd-kubernetes-daemonset
-  tag: v1.19.3-debian-elasticsearch7-1.1
+  tag: v1.19.3-debian-${destination === 'cloudwatch' ? 'cloudwatch' : 'elasticsearch7'}-1.1
 
-# The node. The kubernetes_metadata filter watches its pods, and compact
-# events sent to Splunk carry it as their host.
+# The node. The kubernetes_metadata filter watches its pods${destination === 'splunk' ? `, and compact
+# events sent to Splunk carry it as their host.` : destination === 'datadog' ? `, and the
+# events carry it as their host.` : destination === 'cloudwatch' ? `, and the log
+# stream has its name.` : '.'}
 env:
   - name: K8S_NODE_NAME
     valueFrom:
       fieldRef:
-        fieldPath: spec.nodeName
-
+        fieldPath: spec.nodeName${access.env.length > 0 ? `\n${accessEnvLines(access, '  ').join('\n')}` : ''}
+${accessVolumes.length > 0 ? `
+# The certificate authority of ${DESTINATION_NAMES.elasticsearch}, from the Secret the plan creates.
+volumes:
+${accessVolumes.join('\n')}
+volumeMounts:
+${accessMountLines(access, '  ').join('\n')}
+` : ''}
 # Fluentd loads its plugins before it answers the chart's liveness probe.
 livenessProbe:
   initialDelaySeconds: 90
@@ -1468,7 +1626,7 @@ ${fileConfigsBlock}`;
         argLines.push(`                    - "${k}"`);
         argLines.push(`                    - "${v}"`);
       }
-      if (splunkCompact) argLines.push(...engineOptionArgLines('                    ', SPLUNK_HEC_FORWARDER_OPTIONS));
+      argLines.push(...engineOptionArgLines('                    ', KEEP_EVENT_BOUNDARIES));
       argLines.push(...engineOptionArgLines('                    ', extraEngineOptions(destination, engineOptions)));
       if (splunkCompact) argLines.push(...splunkHecTrailingModules(splunk).map((m) => `                    - ${yamlQuoted(m)}`));
       const envLines: string[] = builtinLicense
@@ -1576,8 +1734,10 @@ bash "%~dp0post-render.sh"
     },
     extraInstallCommands: () => ['chmod +x tenx-kustomize/post-render.sh'],
     extraHelmFlags: () => ['--post-renderer ./tenx-kustomize/post-render.sh'],
-    preInstallSteps: ({ destination, optimize, splunk }) =>
-      destination === 'splunk' && optimize === true ? [splunkHecPrepareStep('Fluentd', splunk?.compactIndex)] : [],
+    preInstallSteps: ({ namespace, destination, outputHost, awsRegion, optimize, splunk }) =>
+      destination === 'splunk' && optimize === true
+        ? [splunkHecPrepareStep('Fluentd', splunk?.compactIndex)]
+        : logOutputSteps({ destination, outputHost, awsRegion, namespace, forwarderLabel: 'Fluentd' }),
     verifyProbes: ({ releaseName, namespace, destination, optimize, splunk }) => {
       const sel = k8sRecommendedSelector(releaseName);
       const probes: VerifyProbe[] = [
@@ -1594,36 +1754,38 @@ bash "%~dp0post-render.sh"
         },
       ];
       if (destination === 'mock') {
+        probes.push(...mockProbes({
+          namespace, sel, optimize, container: 'fluentd', output: 'the stdout output',
+          eventPattern: '^[0-9-]{10} [0-9:.]+ [+-][0-9]{4} kubernetes\\.',
+          compactPattern: '^[0-9-]{10} [0-9:.]+ [+-][0-9]{4} kubernetes\\..*"log":"~',
+        }));
+      } else if (destination !== 'splunk') {
         probes.push({
-          name: 'tenx-mock-events',
-          question: 'Are returning events reaching the @OUTPUT label?',
+          name: 'destination-delivery',
+          question: `Does Fluentd deliver the events the Receiver returns to ${DESTINATION_NAMES[destination]}?`,
           commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c fluentd --tail=200 | grep -E '@OUTPUT|in_from_tenx' | head -10`,
+            '# Each write is a batch of events sent to the destination; delivered counts the writes less the ones that failed.',
+            podHttpCommand(
+              namespace, sel, 24231, '/metrics',
+              `awk '/^fluentd_output_status_write_count\\{.*"${FLUENTD_DESTINATION_ID}"/ { w = $NF } /^fluentd_output_status_num_errors\\{.*"${FLUENTD_DESTINATION_ID}"/ { e = $NF } END { print "delivered=" (w - e) " failed=" (e + 0) }'`,
+            ),
           ],
+          expectOutput: 'delivered=[1-9]',
           timeoutSec: 120,
         });
       }
       // Splunk outputs print no event to the Fluentd log, so Splunk shows the result.
-      if (optimize && destination === 'splunk') {
-        probes.push(splunkResultProbe(splunk?.compactIndex));
-      } else if (optimize) {
-        probes.push({
-          name: 'tenx-encoded-events',
-          question: 'Do the events come back compact?',
-          commands: [
-            '# Each line this prints is a compact event, marked by `~`.',
-            `kubectl -n ${namespace} logs -l ${sel} -c fluentd --tail=500 | grep -oE '~[A-Za-z0-9]{5,20},[0-9]{10,}' | head -3`,
-          ],
-          expectOutput: '~',
-          timeoutSec: 120,
-        });
-      }
+      if (optimize && destination === 'splunk') probes.push(splunkResultProbe(splunk?.compactIndex));
       return probes;
     },
   },
 
   filebeat: {
     label: 'Filebeat',
+    upgrade: {
+      replaces: "the release's filebeat.yml, with its inputs, processors and output, and its image",
+      effect: 'Its events stop reaching the output it has now, and go to the output of the plan.',
+    },
     integrationMode:
       'IMAGE SWAP (no sidecar) against the upstream `elastic/filebeat` chart. The chart\'s default `docker.elastic.co/beats/filebeat` image is replaced with the prebuilt `log10x/filebeat-10x` image, which wraps the Filebeat entrypoint in `filebeat ... 2>&1 | tenx run ...` so the 10x engine runs as a child process of Filebeat inside the same container. Wiring is a values overlay: top-level `image:` + `imageTag:` for the swap, `daemonset.extraEnvs` for TENX_LICENSE_FILE / TENX_RUN_ARGS / backend creds, `daemonset.extraVolumes` for the license Secret, and `daemonset.filebeatConfig.filebeat.yml` carrying the `tenx-receive.js` script processor on every `filebeat.input` so events flow through the engine and come back via the `unix` input loaded from the bundled `tenxNix.yml` snippet. `output.console` is forbidden: it would corrupt the stdout pipe the engine reads from.',
     helmRepo: 'https://helm.elastic.co',
@@ -1635,9 +1797,9 @@ bash "%~dp0post-render.sh"
     // No log10x sidecar — the engine runs as a child of filebeat's
     // entrypoint inside the same container via the image swap.
     hasTenxSidecar: false,
-    selectorStyle: 'k8s-recommended',
-    selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ destination, optimize, readOnly, backends, backendCredentials, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, engineOptions, engineEnv, policyGit }) => {
+    selectorStyle: 'legacy-helm',
+    selectorLabel: (r) => legacyElasticSelector(r, 'filebeat'),
+    renderValues: ({ namespace, destination, outputHost, optimize, readOnly, backends, backendCredentials, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, engineOptions, engineEnv, policyGit, installMode }) => {
       // Build TENX_RUN_ARGS. Default args wire the filebeat input and
       // the receiver app; optimize/readOnly add their mode flags;
       // non-log10x backends append @run/output/metric/<b> entries so
@@ -1646,7 +1808,7 @@ bash "%~dp0post-render.sh"
       const runArgs = ['@run/input/forwarder/filebeat', '@apps/receiver'];
       if (optimize) runArgs.push('receiverOptimize', 'true');
       if (readOnly) runArgs.push('receiverReadOnly', 'true');
-      for (const [k, v] of destinationEngineOptions(destination)) runArgs.push(k, v);
+      for (const [k, v] of [...destinationEngineOptions(destination), ...KEEP_EVENT_BOUNDARIES]) runArgs.push(k, v);
       for (const b of nonLog10xBackends) runArgs.push(`@run/output/metric/${b}`);
       for (const [k, v] of extraEngineOptions(destination, engineOptions)) runArgs.push(k, v);
 
@@ -1692,6 +1854,37 @@ bash "%~dp0post-render.sh"
         }
       }
 
+      const access = logOutputAccess(destination, outputHost);
+      envLines.push(...accessEnvLines(access, '    '));
+      const es = elasticsearchEndpoint(outputHost);
+      const output = destination === 'elasticsearch'
+        ? `# output.console is forbidden (see the comment above).
+      output.elasticsearch:
+        hosts: ["${es.url}"]
+        # Elasticsearch 7 is older than this Filebeat; this setting lets it connect.
+        allow_older_versions: true${es.secured ? `
+        username: "\${ES_USERNAME}"
+        password: "\${ES_PASSWORD}"
+        ssl.certificate_authorities: ["${LOG_OUTPUT_DIR}/ca.crt"]` : ''}
+      # Events wait on disk while Elasticsearch is away: up to 1 GB, then Filebeat
+      # reads no more lines until there is room.
+      queue.disk:
+        max_size: 1GB`
+        : `# The test output (\`mock\`) is a file in the container: Filebeat's stdout
+      # carries the events to the Receiver.
+      output.file:
+        path: ${FILEBEAT_MOCK_DIR}
+        filename: events
+        rotate_every_kb: 10000
+        number_of_files: 2`;
+      // The chart's readiness check is \`filebeat test output\`, which the file output does not support.
+      const readiness = destination === 'elasticsearch' ? '' : `
+# The chart's readiness check tests the output, which the file output does not
+# support, so readiness reads Filebeat's own status instead.
+readinessProbe:
+  exec:
+    command: ["sh", "-c", "curl --fail 127.0.0.1:5066"]
+`;
       const secretName = licenseSecretName ?? 'log10x-license';
       const secretKey = licenseSecretKey ?? 'license-jwt';
       const licenseVolumes = builtinLicense
@@ -1726,13 +1919,24 @@ bash "%~dp0post-render.sh"
 # Image swap: log10x/filebeat-10x wraps the entrypoint in
 # \`filebeat ... 2>&1 | tenx run "$TENX_RUN_ARGS"\` so the Receiver
 # runs as a child of filebeat inside the same container.
-image: "log10x/filebeat-10x"
-imageTag: "latest"
+image: "${FILEBEAT_MANIFEST_IMAGE.repository}"
+imageTag: "${FILEBEAT_MANIFEST_IMAGE.tag}"
 imagePullPolicy: IfNotPresent
-
+${readiness}
 daemonset:
-  extraEnvs:
+${installMode === 'upgrade-existing' ? '' : `  # Filebeat and the Receiver share this container, so it gets more memory than
+  # the chart's 200Mi.
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits:   { cpu: 1000m, memory: 712Mi }
+`}  extraEnvs:
 ${envLines.join('\n')}${licenseVolumes}
+
+  # ${access.mount ? 'The certificate authority of Elasticsearch, from the Secret the plan creates.' : 'The chart mounts a certificate Secret by default; this plan has none.'}
+  secretMounts:${access.mount ? `
+    - name: log-output
+      secretName: ${access.mount.secret}
+      path: ${LOG_OUTPUT_DIR}` : ' []'}
 
   # filebeat.config.inputs loads the unix-socket input that receives
   # processed events back from the engine; the script processor on each
@@ -1753,6 +1957,10 @@ ${envLines.join('\n')}${licenseVolumes}
       - type: container
         paths:
           - /var/log/containers/*.log
+        # The logs of these pods themselves, which would feed back.
+        exclude_files: ['_${namespace ?? '[^_/]+'}_filebeat-[^/]*\\.log$']
+        # An empty line is no event.
+        exclude_lines: ['^[\\r\\n]*$']
         processors:
         - add_kubernetes_metadata:
             host: \${NODE_NAME}
@@ -1766,15 +1974,15 @@ ${envLines.join('\n')}${licenseVolumes}
             lang: javascript
             file: \${TENX_MODULES}/pipelines/run/modules/input/forwarder/filebeat/script/tenx-receive.js
 
-      # Replace this with YOUR actual destination. output.console is
-      # forbidden (see comment above). Example below ships to Elastic;
-      # swap for logstash / kafka / http as appropriate.
-      output.elasticsearch:
-        hosts: ["<your-elasticsearch-host>"]
+      ${output}
 `;
     },
-    verifyProbes: ({ releaseName, namespace }) => {
-      const sel = k8sRecommendedSelector(releaseName);
+    preInstallSteps: ({ namespace, destination, outputHost }) =>
+      logOutputSteps({ destination, outputHost, namespace, forwarderLabel: 'Filebeat' }),
+    verifyProbes: ({ releaseName, namespace, destination, optimize }) => {
+      const sel = legacyElasticSelector(releaseName, 'filebeat');
+      const inEachPod = (command: string) =>
+        `for p in $(kubectl -n ${namespace} get pod -l ${sel} -o name); do echo "$p $(kubectl -n ${namespace} exec "$p" -c filebeat -- ${command})"; done`;
       return [
         {
           name: 'pods-ready',
@@ -1793,19 +2001,38 @@ ${envLines.join('\n')}${licenseVolumes}
         },
         {
           name: 'engine-alive',
-          question: 'Has the Receiver inside the Filebeat container started reading Filebeat\'s output?',
+          question: 'Does the Receiver return events to Filebeat, and does Filebeat write them out?',
           commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c filebeat --tail=400 | grep -iE 'tenx|10x|pattern' | head -20`,
+            '# Filebeat cancels an event once it sends it to the Receiver, so its output counts only the events that came back.',
+            inEachPod(`curl -s 127.0.0.1:5066/stats | grep -oE '"output":\\{.*"events":\\{"acked":[0-9]+' | grep -oE '"acked":[0-9]+$'`),
           ],
+          expectOutput: '"acked":[1-9]',
+          timeoutSec: 120,
         },
+        ...(destination === 'mock' && optimize
+          ? [{
+              name: 'tenx-encoded-events',
+              question: 'Do the events come back compact?',
+              commands: [
+                '# The number of events in the test output that start with `~`, the mark of a compact event:',
+                inEachPod(`sh -c 'cat ${FILEBEAT_MOCK_DIR}/events*' | grep -c '"message":"~'`),
+              ],
+              expectOutput: ' [1-9][0-9]*(\\n|$)',
+              timeoutSec: 120,
+            }]
+          : []),
       ];
     },
   },
 
   logstash: {
     label: 'Logstash',
+    upgrade: {
+      replaces: "the release's pipelines.yml and the ports of its Service",
+      effect: 'Its own pipelines stop, and only the two pipelines of the plan run.',
+    },
     integrationMode:
-      'Sidecar (`log10x/edge-10x`) injected into the user\'s existing Logstash pod via the upstream `elastic/logstash` chart. The chart uses `extraContainers` (as a YAML pipe-string) + `secretMounts` (not `extraVolumes`) for the license, plus `logstashConfig` (pipelines.yml) and `logstashPipeline` (per-pipeline .conf files). Two pipelines: `ingest` runs your filters once and hands events off to the sidecar over loopback TCP :5044; `destinations` is filter-free and receives processed events back from the sidecar on :5045 to ship to the real backends.',
+      'Sidecar (`log10x/edge-10x`) injected into the user\'s existing Logstash pod via the upstream `elastic/logstash` chart. The chart uses `extraContainers` (as a YAML pipe-string) + `secretMounts` (not `extraVolumes`) for the license, plus `logstashConfig` (pipelines.yml) and `logstashPipeline` (per-pipeline .conf files). The chart runs a StatefulSet, so Logstash reads no node logs: Beats send events to it. Two pipelines: `ingest` runs your filters once and hands events off to the sidecar over loopback TCP :5044; `destinations` is filter-free and receives processed events back from the sidecar on :5045 to ship to the real backends.',
     helmRepo: 'https://helm.elastic.co',
     helmRepoAlias: 'elastic',
     chartRef: 'elastic/logstash',
@@ -1813,8 +2040,8 @@ ${envLines.join('\n')}${licenseVolumes}
     primaryImageHint: 'log10x/edge-10x',
     primaryContainerName: 'log10x',
     hasTenxSidecar: true,
-    selectorStyle: 'k8s-recommended',
-    selectorLabel: (r) => k8sRecommendedSelector(r),
+    selectorStyle: 'legacy-helm',
+    selectorLabel: (r) => legacyElasticSelector(r, 'logstash'),
     renderValues: ({ destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, engineOptions, engineEnv, policyGit }) => {
       // Logstash chart quirks (vs the other receiver overlays):
       //   - `extraContainers` is a YAML pipe-string, not a list, so the
@@ -1838,6 +2065,7 @@ ${envLines.join('\n')}${licenseVolumes}
         argLines.push(`      - "${k}"`);
         argLines.push(`      - "${v}"`);
       }
+      argLines.push(...engineOptionArgLines('      ', KEEP_EVENT_BOUNDARIES));
       argLines.push(...engineOptionArgLines('      ', extraEngineOptions(destination, engineOptions)));
       const envLines: string[] = builtinLicense
         ? []
@@ -1852,6 +2080,28 @@ ${envLines.join('\n')}${licenseVolumes}
       envLines.push(...renderPolicyPullEnvLines('      ', policyGit));
       envLines.push(...engineEnvLines('      ', engineEnv));
       const destOutput = renderLogstashDestinationOutput(destination, outputHost);
+      const access = logOutputAccess(destination, outputHost);
+      const secretMounts: string[] = [
+        ...(builtinLicense
+          ? []
+          : [
+              '  - name: tenx-license',
+              `    secretName: ${secretName}`,
+              '    path: /etc/tenx/license/license.jwt',
+              `    subPath: ${secretKey}`,
+            ]),
+        ...(access.mount
+          ? ['  - name: log-output', `    secretName: ${access.mount.secret}`, `    path: ${LOG_OUTPUT_DIR}`]
+          : []),
+      ];
+      const extraEnvs = access.env.length > 0
+        ? `
+
+# The login of ${destination === 'mock' ? '' : DESTINATION_NAMES[destination]}, from the Secret the plan creates. Helm replaces lists
+# whole, so add any extraEnvs your values already set.
+extraEnvs:
+${accessEnvLines(access, '  ').join('\n')}`
+        : '';
       // No licence: no mount and no secretMounts entry (see renderLog10xSidecar).
       const licenseMount = `
     volumeMounts:
@@ -1863,17 +2113,16 @@ ${envLines.join('\n')}${licenseVolumes}
         mountPath: /etc/tenx/license/license.jwt
         subPath: license.jwt
         readOnly: true`);
-      const licenseSecretMounts = builtinLicense
+      const secretMountsBlock = secretMounts.length === 0
         ? ''
         : `
 
-# License via the chart's secretMounts (not extraVolumes). subPath
-# projects the Secret's \`${secretKey}\` key to a single file.
+# ${[
+          ...(builtinLicense ? [] : ['The license']),
+          ...(access.mount ? ['the certificate authority of Elasticsearch'] : []),
+        ].join(' and ').replace(/^t/, 'T')}, through the chart's secretMounts (not extraVolumes).
 secretMounts:
-  - name: tenx-license
-    secretName: ${secretName}
-    path: /etc/tenx/license/license.jwt
-    subPath: ${secretKey}`;
+${secretMounts.join('\n')}`;
       return `# Receiver overlay for Logstash (upstream elastic/logstash chart).
 # Layer on top of your existing values:
 #   helm upgrade --install <release> elastic/logstash \\
@@ -1901,9 +2150,20 @@ ${envLines.join('\n')}${licenseMount}
 # The chart takes extraVolumes as a string, like extraContainers.
 extraVolumes: |
   - name: tenx-tmp
-    emptyDir: {}${licenseSecretMounts}
+    emptyDir: {}${secretMountsBlock}${extraEnvs}
 
-# Two-pipeline driver: ingest runs your filters and sends to the
+# Beats connect to this Service on 5044. In the pod, 5044 belongs to the
+# Receiver, so Logstash listens on ${LOGSTASH_BEATS_PORT}.
+service:
+  type: ClusterIP
+  ports:
+    - name: beats
+      port: 5044
+      protocol: TCP
+      targetPort: ${LOGSTASH_BEATS_PORT}
+
+# Replaces the release's pipelines.yml, so only these two pipelines run.
+# ingest runs your filters and sends to the
 # Receiver; destinations consumes returning events filter-free, so
 # enrichment runs exactly once.
 logstashConfig:
@@ -1916,15 +2176,17 @@ logstashConfig:
 logstashPipeline:
   tenx-ingest.conf: |
     input {
-      # Replace with your real inputs (file, beats, http, ...). The
-      # \`tag\` field becomes the event's source inside Log10x.
-      file {
-        path  => "/var/log/containers/*.log"
-        codec => "json"
-        start_position => "beginning"
+      # Events from Beats. This Logstash runs as a StatefulSet with no access
+      # to the logs of the nodes, so it reads no log files itself.
+      beats {
+        port => ${LOGSTASH_BEATS_PORT}
       }
     }
     filter {
+      # An empty line is no event.
+      if [message] =~ /\\A[\\r\\n]*\\z/ {
+        drop {}
+      }
       mutate {
         add_field => { "cluster" => "$\{CLUSTER_NAME:unset\}" }
         add_field => { "tag" => "k8s.containers" }
@@ -1950,57 +2212,50 @@ ${indent(destOutput, 6)}
     }
 `;
     },
+    preInstallSteps: ({ namespace, destination, outputHost }) =>
+      logOutputSteps({ destination, outputHost, namespace, forwarderLabel: 'Logstash' }),
+    postInstallSteps: ({ releaseName, namespace }) => [
+      {
+        title: 'Point Beats at Logstash',
+        rationale:
+          'Logstash reads no log files: it takes the events that Beats send to its Service. ' +
+          'Set this output in the Filebeat that reads your logs; the checks count events once it sends.',
+        commands: [],
+        files: [
+          {
+            path: 'filebeat-output.yml',
+            language: 'yaml',
+            contents: `output.logstash:\n  hosts: ["${releaseName}-logstash.${namespace}.svc:5044"]\n`,
+          },
+        ],
+      },
+    ],
     verifyProbes: ({ releaseName, namespace, destination, optimize }) => {
-      const sel = k8sRecommendedSelector(releaseName);
-      const probes: Array<{
-        name: string;
-        question: string;
-        commands: string[];
-        expectOutput?: string;
-        timeoutSec?: number;
-      }> = [
-        {
-          name: 'pods-ready',
-          question: 'Are all Logstash pods Ready, each with the Receiver? The command prints `condition met` for each pod.',
-          commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=10m`],
-          expectOutput: 'condition met',
-          timeoutSec: 600,
-        },
-        {
-          name: 'sidecar-alive',
-          question: 'Is the Receiver running? The command prints recent lines of its log.',
-          commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c log10x --tail=400 | grep -E 'tenx|pattern|receiver|template' | head -20`,
-          ],
-        },
+      const sel = legacyElasticSelector(releaseName, 'logstash');
+      const pipelineOut = (id: string) => podHttpCommand(namespace, sel, 9600, `/_node/stats/pipelines/${id}`, `grep -oE '"out":[0-9]+' | sort -t: -k2 -n | tail -1`);
+      const probes: VerifyProbe[] = [
+        ...sidecarPodProbes('Logstash', namespace, sel),
         {
           name: 'pipeline-wired',
-          question: 'Are the ingest and destinations pipelines both running?',
-          commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c logstash --tail=400 | grep -E 'pipeline.id|tenx-ingest|tenx-destinations|5044|5045' | head -20`,
-          ],
+          question: 'Do events reach Logstash from Beats, and does it send them to the Receiver?',
+          commands: ['# Events the ingest pipeline has sent to the Receiver:', pipelineOut('ingest')],
+          expectOutput: '"out":[1-9]',
+          timeoutSec: 180,
+        },
+        {
+          name: 'destination-delivery',
+          question: `Do the events the Receiver returns leave Logstash for ${destination === 'mock' ? 'its test output' : DESTINATION_NAMES[destination]}?`,
+          commands: ['# Events the destinations pipeline has sent out:', pipelineOut('destinations')],
+          expectOutput: '"out":[1-9]',
+          timeoutSec: 180,
         },
       ];
       if (destination === 'mock') {
-        probes.push({
-          name: 'tenx-mock-events',
-          question: 'Are returning events reaching the stdout destination?',
-          commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c logstash --tail=200 | grep -E 'tenx-destinations' | head -10`,
-          ],
-          timeoutSec: 180,
-        });
-      }
-      if (optimize) {
-        probes.push({
-          name: 'tenx-encoded-events',
-          question: 'Do the events come back compact? Each line the command prints holds a compact event, marked by `~`.',
-          commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c logstash --tail=500 | grep -oE '~[A-Za-z0-9]{5,20},[0-9]{10,}' | head -3`,
-          ],
-          expectOutput: '~',
-          timeoutSec: 120,
-        });
+        probes.push(...mockProbes({
+          namespace, sel, optimize, container: 'logstash', output: 'the stdout output',
+          eventPattern: '^\\{.*"@timestamp":',
+          compactPattern: '^\\{.*"message":"~',
+        }));
       }
       return probes;
     },
@@ -2012,8 +2267,14 @@ ${indent(destOutput, 6)}
   // chart.
   vector: {
     label: 'Vector',
+    upgrade: {
+      replaces:
+        "the sources, transforms and sinks in the release's customConfig that share a name with those of the plan, or the chart's default config when the release sets no customConfig",
+      effect: 'Its other sources and sinks keep running, so an event that both configs read arrives twice.',
+      needs: [{ setting: 'mode: tcp', text: 'The fluent source of the plan needs Vector 0.47 or later.' }],
+    },
     integrationMode:
-      'Sidecar (`log10x/edge-10x`) injected into the user\'s existing Vector pod via the upstream `vector/vector` chart\'s `extraContainers` + `extraVolumes` hooks. The chart\'s `customConfig` is replaced to wire the sidecar bypass: Vector\'s DAG IS the bypass: sources feed an `ingest` transform → `tenx_in` socket sink → the sidecar processes → returns via the `tenx_out` fluent source → destinations sinks consume `tenx_out` only.',
+      'Sidecar (`log10x/edge-10x`) injected into the user\'s existing Vector pod via the upstream `vector/vector` chart\'s `extraContainers` + `extraVolumes` hooks. The chart\'s `customConfig` is replaced to wire the sidecar bypass: Vector\'s DAG IS the bypass: sources feed an `ingest` transform → `tenx_in` socket sink → the sidecar processes → returns via the `tenx_out` fluent source → the `returned` transform → the `destinations` sink, which reads nothing else.',
     helmRepo: 'https://helm.vector.dev',
     helmRepoAlias: 'vector',
     chartRef: 'vector/vector',
@@ -2023,7 +2284,8 @@ ${indent(destOutput, 6)}
     hasTenxSidecar: true,
     selectorStyle: 'k8s-recommended',
     selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit }) => {
+    renderValues: ({ destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, awsRegion, installMode }) => {
+      const access = logOutputAccess(destination, outputHost, { secretsAsFiles: true });
       const sidecar = renderLog10xSidecar({
         engineOptions,
         engineEnv,
@@ -2037,22 +2299,69 @@ ${indent(destOutput, 6)}
         licenseSecretName: licenseSecretName ?? 'log10x-license',
         licenseSecretKey: licenseSecretKey ?? 'license-jwt',
         builtinLicense,
+        ...logOutputBlocks(access, { env: 'env', mounts: 'extraVolumeMounts' }),
       });
-      const destSink = renderVectorDestinationSink(destination, outputHost);
+      const destSink = renderVectorDestinationSink(destination, outputHost, awsRegion);
+      const role = installMode === 'upgrade-existing'
+        ? ''
+        : `# The Agent role is a DaemonSet that reads the container logs of its node, with
+# the RBAC the kubernetes_logs source needs. Its read positions stay in the pod,
+# so an uninstall leaves nothing on the node.
+role: Agent
+persistence:
+  hostPath:
+    enabled: false
+
+`;
+      // Vector reads no environment variables in its config by default; it
+      // resolves SECRET[...] from the files of the mounted Secret.
+      const secretBackend = access.mount
+        ? `
+  # The login comes from the Secret the plan creates, mounted as files.
+  secret:
+    log_output:
+      type: directory
+      path: ${LOG_OUTPUT_DIR}
+`
+        : '';
+      // Elasticsearch reads a dot in a field name as an object, so the labels
+      // `app` and `app.kubernetes.io/name` would conflict.
+      const labels = destination === 'elasticsearch'
+        ? `
+        # Elasticsearch reads a dot in a name as an object, so the labels app and
+        # app.kubernetes.io/name would conflict.
+        labels, err = object(.kubernetes.pod_labels)
+        if err == null {
+          .kubernetes.pod_labels = map_keys(labels) -> |k| { replace(k, ".", "_") }
+        }`
+        : '';
+      const datadogFields = destination === 'datadog'
+        ? `
+        # Datadog groups logs by ddsource, service and hostname. Each event gets its
+        # container's name as source and service, unless it carries its own, and its
+        # node as host.
+        own = object(parse_json(string(.message) ?? "") ?? {}) ?? {}
+        source = .ddsource || own.ddsource || .kubernetes.container_name
+        if source != null { .ddsource = source }
+        service = .service || own.service || .kubernetes.container_name
+        if service != null { .service = service }
+        if .kubernetes.pod_node_name != null { .hostname = .kubernetes.pod_node_name }`
+        : '';
       return `# Receiver overlay for Vector (upstream vector/vector chart).
 # Layer on top of your existing values:
 #   helm upgrade --install <release> vector/vector \\
 #     -f your-existing-vector-values.yaml \\
 #     -f <release>-values.yaml --namespace <namespace>
 
-${sidecar}
+${role}${sidecar}
 
-# Replace the chart's default customConfig with one that passes each event through the Receiver.
-# Sources feed the \`ingest\` transform; sinks consume \`tenx_out\` so
-# enrichment runs exactly once. Vector's DAG IS the bypass.
+# Passes each event through the Receiver. It takes the place of the chart's
+# default config; Helm merges it by name into a customConfig the release has.
+# Sources feed the \`ingest\` transform; the destinations sink reads only the
+# events the Receiver returns, so enrichment runs exactly once. Vector's DAG IS the bypass.
 customConfig:
   data_dir: /vector-data-dir
-
+${secretBackend}
   sources:
     # Replace with your real sources (file, kubernetes_logs, journald,
     # http_server, ...). All sources MUST feed the \`ingest\` transform:
@@ -2068,15 +2377,34 @@ customConfig:
       mode: tcp
       address: 0.0.0.0:9001
 
+    # Vector's own counters, for the plan's checks.
+    vector_metrics:
+      type: internal_metrics
+
   transforms:
     # Enrichment runs here, once, before events go to the Receiver. The return path
     # skips this transform via the DAG wiring below.
     ingest:
       type: remap
       inputs: [app_logs]
+      drop_on_abort: true
       source: |
+        # An empty line is no event.
+        if match(string(.message) ?? "-", r'\\A[\\r\\n]*\\z') { abort }
         .cluster = get_env_var("CLUSTER_NAME") ?? "unset"
-        .tag = .source_type
+        .tag = .source_type${labels}
+
+    # The events the Receiver returns: without its connection notice, without
+    # the address of the local connection as their host, and with their time as
+    # a timestamp again, which JSON carries as text.
+    returned:
+      type: remap
+      inputs: [tenx_out]
+      drop_on_abort: true
+      source: |
+        if .tag == "${RECEIVER_NOTICE_TAG}" { abort }
+        if .host == "127.0.0.1" { del(.host) }
+        .timestamp = parse_timestamp(.timestamp, "%+") ?? .timestamp${datadogFields}
 
   sinks:
     # Send every event to the Receiver.
@@ -2085,63 +2413,50 @@ customConfig:
       inputs: [ingest]
       mode: tcp
       address: 127.0.0.1:9000
+      # The check at start-up runs before the Receiver listens. The sink still
+      # logs a failed connection, and connects again.
+      healthcheck: { enabled: false }
       encoding: { codec: json }
       framing: { method: newline_delimited }
 
-    # Destinations consume tenx_out ONLY (never the raw sources or
-    # \`ingest\`). That structural wiring is the enrichment bypass.
+    vector_metrics_port:
+      type: prometheus_exporter
+      inputs: [vector_metrics]
+      address: 0.0.0.0:${VECTOR_METRICS_PORT}
+
+    # Destinations read \`returned\` only, never the raw sources or \`ingest\`.
+    # That wiring is the enrichment bypass.
 ${indent(destSink, 4)}
 `;
     },
+    preInstallSteps: ({ namespace, destination, outputHost, awsRegion }) =>
+      logOutputSteps({ destination, outputHost, awsRegion, namespace, forwarderLabel: 'Vector' }),
     verifyProbes: ({ releaseName, namespace, destination, optimize }) => {
       const sel = k8sRecommendedSelector(releaseName);
-      const probes: Array<{
-        name: string;
-        question: string;
-        commands: string[];
-        expectOutput?: string;
-        timeoutSec?: number;
-      }> = [
-        {
-          name: 'pods-ready',
-          question: 'Are all Vector pods Ready, each with the Receiver? The command prints `condition met` for each pod.',
-          commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=5m`],
-          expectOutput: 'condition met',
-          timeoutSec: 300,
-        },
-        {
-          name: 'sidecar-alive',
-          question: 'Is the Receiver running? The command prints recent lines of its log.',
-          commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c log10x --tail=400 | grep -E 'tenx|pattern|receiver|template' | head -20`,
-          ],
-        },
+      const sentBy = (component: string) =>
+        podHttpCommand(namespace, sel, VECTOR_METRICS_PORT, '/metrics', `grep -E '^vector_component_sent_events_total\\{.*component_id="${component}"'`);
+      const probes: VerifyProbe[] = [
+        ...sidecarPodProbes('Vector', namespace, sel),
         {
           name: 'pipeline-wired',
-          question: 'Does the tenx_in sink reach the Receiver, and does tenx_out receive the events it returns?',
-          commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c vector --tail=400 | grep -E 'tenx_in|tenx_out|fluent' | head -10`,
-          ],
+          question: 'Does Vector send its events to the Receiver?',
+          commands: ['# Events the tenx_in sink has sent to the Receiver:', sentBy('tenx_in')],
+          expectOutput: 'component_id="tenx_in".*\\} [1-9]',
+          timeoutSec: 120,
         },
       ];
       if (destination === 'mock') {
+        probes.push(...mockProbes({
+          namespace, sel, optimize, container: 'vector', output: 'the console sink',
+          eventPattern: '^\\{.*"message":',
+          compactPattern: '^\\{.*"message":"~',
+        }));
+      } else {
         probes.push({
-          name: 'tenx-mock-events',
-          question: 'Are returning events being printed by the console sink?',
-          commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c vector --tail=200 | grep -E 'destinations' | head -10`,
-          ],
-          timeoutSec: 120,
-        });
-      }
-      if (optimize) {
-        probes.push({
-          name: 'tenx-encoded-events',
-          question: 'Do the events come back compact? Each line the command prints holds a compact event, marked by `~`.',
-          commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c vector --tail=500 | grep -oE '~[A-Za-z0-9]{5,20},[0-9]{10,}' | head -3`,
-          ],
-          expectOutput: '~',
+          name: 'destination-delivery',
+          question: `Does Vector deliver the events the Receiver returns to ${DESTINATION_NAMES[destination]}?`,
+          commands: ['# Events the destinations sink has delivered:', sentBy('destinations')],
+          expectOutput: 'component_id="destinations".*\\} [1-9]',
           timeoutSec: 120,
         });
       }
@@ -2151,6 +2466,14 @@ ${indent(destSink, 4)}
 
   'otel-collector': {
     label: 'OpenTelemetry Collector',
+    upgrade: {
+      replaces: 'the receivers, processors and exporters of the logs pipeline, and the operators of the filelog receiver',
+      effect: 'Its logs stop reaching the exporters they reach now, and go to the exporter of the plan. Its other pipelines stay.',
+      needs: [
+        { setting: 'datadog.log.source', text: 'The queue settings and the Datadog source of the plan need Collector 0.133 or later.' },
+        { setting: 'sizer: bytes', text: 'The queue settings of the plan need Collector 0.132 or later.' },
+      ],
+    },
     podsOf: 'Collector',
     integrationMode:
       'Sidecar (`log10x/edge-10x`) injected into the user\'s existing OpenTelemetry Collector pod via the upstream `open-telemetry/opentelemetry-collector` chart\'s `extraContainers` + `extraVolumes` hooks. The chart\'s `config:` is deep-merged: we add an `otlp/tenx` exporter (sends to the Receiver at 127.0.0.1:4319, since the chart\'s own `otlp` receiver holds 4317 on the pod IP), an `otlp/tenx` receiver (return path on 0.0.0.0:24225), the `filelog` operators (the container parser, then `recombine` to join multi-line events), rewire the `logs` pipeline through `otlp/tenx`, and add a `logs/from-tenx` pipeline that ships the returning events to the user\'s real destinations. Both directions are OTLP/gRPC over loopback. Compacting for Splunk, a `transform/splunk` processor on that pipeline and the `splunk_hec` exporter send template records to `tenx_dml` and compact events to the compact index, where the Log10x App expands them.',
@@ -2163,7 +2486,7 @@ ${indent(destSink, 4)}
     hasTenxSidecar: true,
     selectorStyle: 'k8s-recommended',
     selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, splunk }) => {
+    renderValues: ({ destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, splunk, awsRegion }) => {
       const splunkCompact = destination === 'splunk' && optimize === true;
       const sidecar = renderLog10xSidecar({
         engineOptions,
@@ -2173,6 +2496,7 @@ ${indent(destSink, 4)}
         backends,
         backendCredentials,
         forwarderKind: 'otel-collector',
+        ...(splunkCompact ? {} : logOutputBlocks(logOutputAccess(destination, outputHost), { env: 'extraEnvs', mounts: 'extraVolumeMounts' }, destination === 'datadog' ? COLLECTOR_NODE_ENV : [])),
         optimize,
         splunkAppOptions: splunkCompact,
         forwarderOptions: [
@@ -2186,12 +2510,10 @@ ${indent(destSink, 4)}
         builtinLicense,
       });
       // OTel destination exporter declaration + the exporter name(s) the
-      // from-tenx pipeline references. `mock` uses the chart's built-in
-      // `debug` exporter (no extra config needed); real destinations get
-      // a typed exporter block.
+      // from-tenx pipeline references.
       const { exporterName, exporterBlock } = splunkCompact
         ? { exporterName: 'splunk_hec', exporterBlock: collectorSplunkExporter(splunk) }
-        : renderOtelDestinationExporter(destination, outputHost);
+        : renderOtelDestinationExporter(destination, outputHost, awsRegion);
       const tokenEnv = splunkCompact
         ? `
 
@@ -2206,7 +2528,15 @@ ${collectorSplunkTokenEnv()}`
   processors:
 ${indent(collectorSplunkProcessor(), 4)}
 `
-        : '';
+        : destination === 'datadog'
+          ? `
+  # Datadog groups logs by ddsource, service and hostname. Each event gets its
+  # container's name as source and service, unless it carries its own, and its
+  # node as host.
+  processors:
+${indent(COLLECTOR_DATADOG_PROCESSORS, 4)}
+`
+          : '';
       const fromTenx = splunkCompact
         ? `      # New egress pipeline. No enrichment here: transform/splunk only sets
       # what the Log10x App reads.
@@ -2214,9 +2544,9 @@ ${indent(collectorSplunkProcessor(), 4)}
         receivers: [otlp/tenx]
         processors: [transform/splunk]
         exporters: [${exporterName}]`
-        : `      # New egress pipeline. Processor-free so enrichment runs exactly once.
+        : `      # New egress pipeline. ${destination === 'datadog' ? 'No enrichment here: the processors only set what\n      # Datadog groups logs by.' : 'Processor-free so enrichment runs exactly once.'}
       logs/from-tenx:
-        receivers: [otlp/tenx]
+        receivers: [otlp/tenx]${destination === 'datadog' ? '\n        processors: [transform/datadog, groupbyattrs/datadog]' : ''}
         exporters: [${exporterName}]`;
       return `# Receiver overlay for the OpenTelemetry Collector (upstream open-telemetry/opentelemetry-collector chart).
 # Layer on top of your existing values:
@@ -2250,6 +2580,9 @@ config:
         # runtime split. Every runtime line starts with a timestamp, so
         # multi-line events are joined after this parser, on the parsed body.
         - type: container
+        # An empty line is no event.
+        - type: filter
+          expr: 'body matches "^[\\\\r\\\\n]*$"'
         # A line that starts with whitespace or with "at " continues the event
         # before it (stack frames); any other line starts a new event.
         - type: recombine
@@ -2306,8 +2639,10 @@ ${exporterBlock ? `${indent(exporterBlock, 4)}\n` : ''}${processors}
 ${fromTenx}
 `;
     },
-    preInstallSteps: ({ namespace, destination, optimize, splunk }) =>
-      destination === 'splunk' && optimize === true ? collectorSplunkPlanSteps(namespace, splunk) : [],
+    preInstallSteps: ({ namespace, destination, outputHost, awsRegion, optimize, splunk }) =>
+      destination === 'splunk' && optimize === true
+        ? collectorSplunkPlanSteps(namespace, splunk)
+        : logOutputSteps({ destination, outputHost, awsRegion, namespace, forwarderLabel: 'The Collector' }),
     verifyProbes: ({ releaseName, namespace, destination, optimize }) => {
       const sel = k8sRecommendedSelector(releaseName);
       const probes: Array<{
@@ -2326,26 +2661,34 @@ ${fromTenx}
         },
         {
           name: 'sidecar-alive',
-          question: 'Is the Receiver running and processing events?',
-          commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c log10x --tail=400 | grep -E 'tenx|pattern|receiver|template' | head -20`,
-          ],
+          question: 'Does each Collector pod run the Receiver?',
+          commands: [receiverSidecarReadyCommand(namespace, sel)],
+          expectOutput: 'log10x ready=true',
         },
         {
           name: 'pipeline-wired',
-          question: 'Is the otlp/tenx receiver listening and the logs pipeline routing through it?',
+          question: 'Does the Collector send its log records to the Receiver?',
           commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c opentelemetry-collector --tail=400 | grep -E 'otlp/tenx|logs/from-tenx' | head -10`,
+            "# Log records the otlp/tenx exporter has sent to the Receiver, from the Collector's own metrics on :8888:",
+            collectorSentRecords(namespace, sel, 'otlp(_grpc)?/tenx'),
           ],
+          expectOutput: 'exporter="otlp(_grpc)?/tenx".*\\} [1-9]',
+          timeoutSec: 120,
         },
       ];
       if (destination === 'mock') {
+        probes.push(...mockProbes({
+          namespace, sel, optimize, container: 'opentelemetry-collector', output: 'the debug exporter',
+          eventPattern: '^Body: ',
+          compactPattern: '^Body: Str\\(~',
+        }));
+      } else if (destination !== 'splunk') {
+        const exporter = { elasticsearch: 'elasticsearch', datadog: 'datadog', cloudwatch: 'awscloudwatchlogs' }[destination];
         probes.push({
-          name: 'tenx-mock-events',
-          question: 'Are returning events being printed by the debug exporter?',
-          commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c opentelemetry-collector --tail=300 | grep -E 'debug' | head -10`,
-          ],
+          name: 'destination-delivery',
+          question: `Does the Collector deliver the events the Receiver returns to ${DESTINATION_NAMES[destination]}?`,
+          commands: [`# Log records the ${exporter} exporter has delivered:`, collectorSentRecords(namespace, sel, exporter)],
+          expectOutput: `exporter="${exporter}".*\\} [1-9]`,
           timeoutSec: 120,
         });
       }
@@ -2356,16 +2699,6 @@ ${fromTenx}
           commands: [
             `kubectl -n ${namespace} logs -l ${sel} -c opentelemetry-collector --tail=500 | grep -E 'splunk_hec' | grep -iE 'error|drop' | head -10`,
           ],
-          timeoutSec: 120,
-        });
-      } else if (optimize) {
-        probes.push({
-          name: 'tenx-encoded-events',
-          question: 'Are events emitted in compact encoded form?',
-          commands: [
-            `kubectl -n ${namespace} logs -l ${sel} -c opentelemetry-collector --tail=500 | grep -oE '~[A-Za-z0-9]{5,20},[0-9]{10,}' | head -3`,
-          ],
-          expectOutput: '~',
           timeoutSec: 120,
         });
       }
@@ -2483,6 +2816,10 @@ ${envLines.join('\n')}${mounts}
 // optimize=true with shape='standalone' get a blocker.
 export const STANDALONE_SPEC: ForwarderSpec = {
   label: 'Standalone Reporter (reporter-10x)',
+  upgrade: {
+    replaces: "the release's values that the plan sets too",
+    effect: 'The other forwarders of the cluster keep their config.',
+  },
   integrationMode:
     'Parallel DaemonSet using the log10x/reporter-10x chart: bundles fluent-bit + tenx-edge. Tails /var/log/containers/*.log alongside your existing forwarder without touching it. Report-mode only (metrics, no filtering or encoded output).',
   helmRepo: 'https://log-10x.github.io/helm-charts',
@@ -2558,16 +2895,18 @@ runtimeName: "${releaseName}"${airgappedLine}${tenxBlock}`;
       },
       {
         name: 'processor-alive',
-        question: 'Is the Reporter reading events? The command prints recent lines of its log.',
+        question: 'Is the Log10x container of each Reporter pod running?',
         commands: [
-          `kubectl -n ${namespace} logs -l ${sel} -c tenx --tail=400 | grep -iE 'tenx|10x|pattern' | head -20`,
+          `kubectl -n ${namespace} get pod -l ${sel} -o jsonpath='{range .items[*]}{.metadata.name}{" tenx ready="}{.status.containerStatuses[?(@.name=="tenx")].ready}{"\\n"}{end}'`,
         ],
+        expectOutput: 'tenx ready=true',
       },
       {
         name: 'metrics-publishing',
-        question: 'Is the Reporter publishing TenXSummary metrics to the log10x backend? The command prints `Publishing TenXSummary`.',
+        question: 'Has the Reporter started publishing its TenXSummary metrics?',
         commands: [
-          `kubectl -n ${namespace} logs -l ${sel} -c tenx --tail=400 | grep -F 'Publishing TenXSummary' | head -3`,
+          '# The Reporter logs one line per metrics backend as it starts.',
+          `kubectl -n ${namespace} logs -l ${sel} -c tenx --tail=-1 | grep -m3 -F 'Publishing TenXSummary'`,
         ],
         expectOutput: 'Publishing TenXSummary',
         timeoutSec: 300,
@@ -2656,10 +2995,41 @@ const SPLUNK_K8S_FIELDS = [
 /**
  * Filters a destination needs on returning `tenx.*` records. Splunk in compact
  * mode lifts the `kubernetes` map to top-level `k8s_*` keys so its output can
- * name them as indexed fields. Returns lines indented for the `filters:` block,
+ * name them as indexed fields. Datadog gets the
+ * source, service and host of each event. Returns lines indented for the `filters:` block,
  * or an empty string.
  */
 function renderFluentBitDestinationFilters(destination: OutputDestination, optimize?: boolean, splunk?: SplunkHecOptions): string {
+  if (destination === 'datadog') {
+    // The output's dd_* options hold one value for every event, so the fields
+    // Datadog reads are set on each event from its Kubernetes metadata.
+    return `
+    # Datadog groups logs by ddsource, service and hostname. Each event gets its
+    # container's name as source and service, unless it carries its own, and its
+    # node as host.
+    [FILTER]
+        Name nest
+        Match tenx.*
+        Operation lift
+        Nested_under kubernetes
+        Add_prefix tenx_k8s_
+
+    [FILTER]
+        Name modify
+        Match tenx.*
+        Copy tenx_k8s_container_name ddsource
+        Copy tenx_k8s_container_name service
+        Hard_copy tenx_k8s_host hostname
+
+    [FILTER]
+        Name nest
+        Match tenx.*
+        Operation nest
+        Wildcard tenx_k8s_*
+        Nest_under kubernetes
+        Remove_prefix tenx_k8s_
+`;
+  }
   if (destination !== 'splunk' || !optimize) return '';
   return `
     [FILTER]
@@ -2695,7 +3065,8 @@ function renderFluentBitDestinationOutput(
   outputHost?: string,
   splunkHecToken?: string,
   optimize?: boolean,
-  splunk?: SplunkHecOptions
+  splunk?: SplunkHecOptions,
+  awsRegion?: string,
 ): string {
   const compactIndex = splunk?.compactIndex;
   if (destination === 'mock') {
@@ -2708,11 +3079,27 @@ function renderFluentBitDestinationOutput(
         Format json_lines`;
   }
   if (destination === 'elasticsearch') {
-    return `    [OUTPUT]
+    const e = elasticsearchEndpoint(outputHost);
+    return `    # Writes the daily indices logstash-YYYY.MM.DD.
+    [OUTPUT]
         Name es
         Match tenx.*
-        Host ${outputHost ?? 'elasticsearch-master'}
-        Logstash_Format On`;
+        Host ${e.host}
+        Port ${e.port}${e.secured ? `
+        HTTP_User \${ES_USERNAME}
+        HTTP_Passwd \${ES_PASSWORD}
+        TLS On
+        TLS.Verify On
+        TLS.CA_File ${LOG_OUTPUT_DIR}/ca.crt` : ''}
+        Logstash_Format On
+        # Elasticsearch 8 refuses a document type; 7 accepts its absence.
+        Suppress_Type_Name On
+        # Elasticsearch reads a dot in a name as an object, so the labels app
+        # and app.kubernetes.io/name would conflict.
+        Replace_Dots On
+        Trace_Error On
+        Retry_Limit False
+        storage.total_limit_size 1G`;
   }
   if (destination === 'splunk' && optimize) {
     const host = outputHost ?? 'splunk-hec.example.com';
@@ -2737,6 +3124,7 @@ function renderFluentBitDestinationOutput(
         event_index       tenx_dml
         event_sourcetype  tenx_dml_raw_json
         Retry_Limit       False
+        storage.total_limit_size 1G
 
     # Compact events. host is the node, source the container's log file, and
     # the Kubernetes metadata goes as indexed fields.${compactIndex ? '' : `
@@ -2755,7 +3143,8 @@ function renderFluentBitDestinationOutput(
         event_source      $source
         event_key         $log
 ${fields}
-        Retry_Limit       False`;
+        Retry_Limit       False
+        storage.total_limit_size 1G`;
   }
   if (destination === 'splunk') {
     return `    [OUTPUT]
@@ -2764,24 +3153,33 @@ ${fields}
         Host ${outputHost ?? 'splunk-hec.example.com'}
         Port 8088
         TLS On
-        Splunk_Token ${splunkHecToken ?? 'REPLACE_WITH_HEC_TOKEN'}`;
+        Splunk_Token ${splunkHecToken ?? 'REPLACE_WITH_HEC_TOKEN'}
+        Retry_Limit False
+        storage.total_limit_size 1G`;
   }
   if (destination === 'datadog') {
+    const dd = datadogEndpoint(outputHost);
     return `    [OUTPUT]
         Name datadog
         Match tenx.*
-        Host http-intake.logs.datadoghq.com
-        TLS On
-        apikey \${DD_API_KEY}`;
+        Host ${dd.host}
+        Port ${dd.port}
+        TLS ${dd.scheme === 'https' ? 'On' : 'Off'}
+        apikey \${DD_API_KEY}
+        Retry_Limit False
+        storage.total_limit_size 1G`;
   }
   if (destination === 'cloudwatch') {
     return `    [OUTPUT]
         Name cloudwatch_logs
         Match tenx.*
-        region \${AWS_REGION:-us-east-1}
-        log_group_name ${outputHost ?? '/aws/log10x/receiver'}
-        log_stream_prefix ${'$\{POD_NAME\}'}-
-        auto_create_group On`;
+        region ${awsRegion ?? DEFAULT_AWS_REGION}
+        log_group_name ${cloudwatchLogGroup(outputHost)}
+        # One stream per node and log file.
+        log_stream_prefix \${K8S_NODE_NAME}-
+        auto_create_group On
+        Retry_Limit False
+        storage.total_limit_size 1G`;
   }
   return '';
 }
@@ -2842,14 +3240,26 @@ function renderFluentBitOutput(
 }
 
 /**
- * Returns the body of the @OUTPUT label for the Fluentd receiver
- * overlay's 04_outputs.conf — the user's actual destination match. The
- * caller wraps this in `<label @OUTPUT>...</label>`. Indentation is 0
- * (caller indents). Matches the per-destination shape of the other
- * forwarder dest renderers (renderFluentBitDestinationOutput, etc.).
+ * The buffer of a Fluentd output to a destination. It is on disk with a size
+ * limit, so the return input always accepts what the Receiver sends.
  */
+function fluentdDiskBuffer(id: string, flushInterval: string, limits: string[] = ['chunk_limit_size 8m']): string {
+  return `  # Events wait on the pod's disk while the destination is away: up to 1 GB,
+  # then the oldest are dropped. A retry comes within about 30 s.
+  <buffer>
+    @type file
+    path /fluentd/log/${id}.buffer
+    total_limit_size 1g
+    overflow_action drop_oldest_chunk
+    retry_forever true
+    retry_max_interval 30s
+${limits.map((l) => `    ${l}`).join('\n')}
+    flush_interval ${flushInterval}
+  </buffer>`;
+}
+
 /** The body of a Fluentd `<match>` that posts HEC event envelopes with the built-in http output. */
-function fluentdHecOutput(outputHost?: string, splunkHecToken?: string): string {
+function fluentdHecOutput(id: string, outputHost?: string, splunkHecToken?: string): string {
   return `@type http
   endpoint https://${outputHost ?? 'splunk-hec.example.com'}:8088/services/collector/event
   headers {"Authorization":"Splunk ${splunkHecToken ?? 'REPLACE_WITH_HEC_TOKEN'}"}
@@ -2859,18 +3269,23 @@ function fluentdHecOutput(outputHost?: string, splunkHecToken?: string): string 
   <format>
     @type json
   </format>
-  <buffer>
-    @type memory
-    flush_interval 1s
-  </buffer>`;
+${fluentdDiskBuffer(id, '1s')}`;
 }
 
+/**
+ * Returns the body of the @OUTPUT label for the Fluentd receiver
+ * overlay's 04_outputs.conf: the user's actual destination match. The
+ * caller wraps this in `<label @OUTPUT>...</label>`. Indentation is 0
+ * (caller indents). Matches the per-destination shape of the other
+ * forwarder dest renderers (renderFluentBitDestinationOutput, etc.).
+ */
 function renderFluentdDestinationOutput(
   destination: OutputDestination,
   outputHost?: string,
   splunkHecToken?: string,
   optimize?: boolean,
   splunk?: SplunkHecOptions,
+  awsRegion?: string,
 ): string {
   const compactIndex = splunk?.compactIndex;
   if (destination === 'mock') {
@@ -2880,11 +3295,25 @@ function renderFluentdDestinationOutput(
 </match>`;
   }
   if (destination === 'elasticsearch') {
-    return `<match **>
+    const e = elasticsearchEndpoint(outputHost);
+    return `# Writes the daily indices logstash-YYYY.MM.DD.
+<match **>
   @type elasticsearch
-  host "${outputHost ?? 'elasticsearch-master'}"
-  port 9200
+  @id ${FLUENTD_DESTINATION_ID}
+  scheme ${e.scheme}
+  host ${e.host}
+  port ${e.port}${e.secured ? `
+  user "#{ENV['ES_USERNAME']}"
+  password "#{ENV['ES_PASSWORD']}"
+  ssl_verify true
+  ca_file ${LOG_OUTPUT_DIR}/ca.crt` : ''}
   logstash_format true
+  suppress_type_name true
+  # Fluentd starts, and reads logs, while Elasticsearch is away. Version 8 names
+  # no document type in its requests, which 7 accepts too.
+  verify_es_version_at_startup false
+  default_elasticsearch_version 8
+${fluentdDiskBuffer(FLUENTD_DESTINATION_ID, '5s')}
 </match>`;
   }
   if (destination === 'splunk' && optimize) {
@@ -2897,7 +3326,7 @@ function renderFluentdDestinationOutput(
       )
       .join('\n');
     const fields = [...(splunk?.sourcetype ? ['tenx_sourcetype'] : []), SPLUNK_TIME_FIELD, ...SPLUNK_K8S_FIELDS].map((f) => `"${f}"`).join(', ');
-    const hec = fluentdHecOutput(outputHost, splunkHecToken);
+    const hec = (id: string) => fluentdHecOutput(id, outputHost, splunkHecToken);
     return `# Both outputs post to Splunk's HTTP Event Collector (HEC) with Fluentd's
 # built-in http output. For a lab HEC with Splunk's default self-signed
 # certificate, set tls_verify_mode none in both. Production keeps peer.
@@ -2915,7 +3344,7 @@ function renderFluentdDestinationOutput(
   </record>
 </filter>
 <match tenx-template>
-  ${hec}
+  ${hec('out_templates')}
 </match>
 
 # Lift the Kubernetes metadata to the names of the indexed fields${splunk?.sourcetype ? `, beside
@@ -2949,7 +3378,7 @@ ${lifted}
   </record>
 </filter>
 <match **>
-  ${hec}
+  ${hec(FLUENTD_DESTINATION_ID)}
 </match>`;
   }
   if (destination === 'splunk') {
@@ -2964,23 +3393,52 @@ ${lifted}
   </record>
 </filter>
 <match **>
-  ${fluentdHecOutput(outputHost, splunkHecToken)}
+  ${fluentdHecOutput(FLUENTD_DESTINATION_ID, outputHost, splunkHecToken)}
 </match>`;
   }
   if (destination === 'datadog') {
-    return `<match **>
-  @type datadog
-  api_key "#{ENV['DD_API_KEY']}"
-  dd_source "log10x-receiver"
+    const dd = datadogEndpoint(outputHost);
+    return `# Posts to the Datadog logs API with Fluentd's built-in http output. Datadog
+# reads the text of an event from message, and groups logs by ddsource, service
+# and hostname. Each event gets its container's name as source and service,
+# unless it carries its own, and its node as host.
+<filter **>
+  @type record_transformer
+  enable_ruby true
+  remove_keys log
+  <record>
+    message \${record["log"]}
+    timestamp \${(time.to_f * 1000).round}
+    ddsource ${fluentdOwnField('ddsource')}
+    service ${fluentdOwnField('service')}
+    hostname "#{ENV['K8S_NODE_NAME']}"
+  </record>
+</filter>
+<match **>
+  @type http
+  @id ${FLUENTD_DESTINATION_ID}
+  endpoint ${dd.url}/api/v2/logs
+  headers {"DD-API-KEY":"#{ENV['DD_API_KEY']}"}
+  content_type application/json
+  json_array true
+  retryable_response_codes 401,403,408,429,500,502,503,504
+  <format>
+    @type json
+  </format>
+  # The logs API takes up to 1000 events and 5 MB in one request.
+${fluentdDiskBuffer(FLUENTD_DESTINATION_ID, '1s', ['chunk_limit_records 1000', 'chunk_limit_size 4m'])}
 </match>`;
   }
   if (destination === 'cloudwatch') {
     return `<match **>
   @type cloudwatch_logs
-  log_group_name ${outputHost ?? '/aws/log10x/receiver'}
-  log_stream_name log10x-receiver
+  @id ${FLUENTD_DESTINATION_ID}
+  region ${awsRegion ?? DEFAULT_AWS_REGION}
+  log_group_name ${cloudwatchLogGroup(outputHost)}
+  # One stream per node.
+  log_stream_name "#{ENV['K8S_NODE_NAME']}"
   auto_create_stream true
-  region "#{ENV['AWS_REGION'] || 'us-east-1'}"
+${fluentdDiskBuffer(FLUENTD_DESTINATION_ID, '5s')}
 </match>`;
   }
   return `<match **>
@@ -3136,8 +3594,12 @@ function renderLogstashDestinationOutput(destination: OutputDestination, outputH
     return `stdout { codec => json_lines }`;
   }
   if (destination === 'elasticsearch') {
+    const e = elasticsearchEndpoint(outputHost);
     return `elasticsearch {
-  hosts => ["${outputHost ?? 'elasticsearch-master'}:9200"]
+  hosts => ["${e.url}"]${e.secured ? `
+  user => "\${ES_USERNAME}"
+  password => "\${ES_PASSWORD}"
+  cacert => "${LOG_OUTPUT_DIR}/ca.crt"` : ''}
   index => "logs-%{+YYYY.MM.dd}"
 }`;
   }
@@ -3151,71 +3613,84 @@ function renderLogstashDestinationOutput(destination: OutputDestination, outputH
   }
   if (destination === 'datadog') {
     return `http {
-  url => "https://http-intake.logs.datadoghq.com/api/v2/logs"
+  url => "${datadogEndpoint(outputHost).url}/api/v2/logs"
   format => "json_batch"
   http_method => "post"
   headers => { "DD-API-KEY" => "\${DD_API_KEY}" }
 }`;
   }
-  if (destination === 'cloudwatch') {
-    return `# CloudWatch Logs from Logstash uses the
-    # logstash-output-cloudwatch_logs plugin (gem install required in
-    # a custom image). Replace this stdout with the cloudwatch_logs
-    # block once the plugin is installed.
-stdout { codec => json_lines }`;
-  }
   return `stdout { codec => json_lines }`;
 }
 
+/** How the Vector sink waits for its destination: a buffer on the pod's disk. */
+const VECTOR_DISK_BUFFER = `  # Events wait on disk, in data_dir, while the destination is away: up to 1 GB,
+  # then new events are dropped, so a full buffer does not stop the Receiver.
+  buffer:
+    type: disk
+    max_size: 1073741824
+    when_full: drop_newest`;
+
 /**
  * Returns the `destinations` sink block for the Vector receiver overlay.
- * Consumes the `tenx_out` source (post-sidecar events) and writes them
+ * Consumes the `returned` transform (post-sidecar events) and writes them
  * to the user's chosen backend. Indentation is 0 (caller indents).
  */
-function renderVectorDestinationSink(destination: OutputDestination, outputHost?: string): string {
+function renderVectorDestinationSink(destination: OutputDestination, outputHost?: string, awsRegion?: string): string {
   if (destination === 'mock') {
     return `destinations:
   type: console
-  inputs: [tenx_out]
+  inputs: [returned]
   encoding:
     codec: json`;
   }
   if (destination === 'elasticsearch') {
+    const e = elasticsearchEndpoint(outputHost);
     return `destinations:
   type: elasticsearch
-  inputs: [tenx_out]
-  endpoints: ["https://${outputHost ?? 'elasticsearch-master'}:9200"]
+  inputs: [returned]
+  endpoints: ["${e.url}"]
   mode: bulk
   bulk:
-    index: logs`;
+    index: logs${e.secured ? `
+  auth:
+    strategy: basic
+    user: "SECRET[log_output.username]"
+    password: "SECRET[log_output.password]"
+  tls:
+    ca_file: ${LOG_OUTPUT_DIR}/ca.crt` : ''}
+${VECTOR_DISK_BUFFER}`;
   }
   if (destination === 'splunk') {
     return `destinations:
   type: splunk_hec_logs
-  inputs: [tenx_out]
+  inputs: [returned]
   endpoint: "https://${outputHost ?? 'splunk-hec.example.com'}:8088"
-  default_token: \${SPLUNK_HEC_TOKEN}`;
+  default_token: \${SPLUNK_HEC_TOKEN}
+${VECTOR_DISK_BUFFER}`;
   }
   if (destination === 'datadog') {
+    const dd = datadogEndpoint(outputHost);
     return `destinations:
   type: datadog_logs
-  inputs: [tenx_out]
-  default_api_key: \${DD_API_KEY}
-  site: \${DD_SITE:-datadoghq.com}`;
+  inputs: [returned]
+  default_api_key: "SECRET[log_output.api-key]"
+  ${dd.site ? `site: ${dd.site}` : `endpoint: ${dd.url}`}
+${VECTOR_DISK_BUFFER}`;
   }
   if (destination === 'cloudwatch') {
     return `destinations:
   type: aws_cloudwatch_logs
-  inputs: [tenx_out]
-  group_name: ${outputHost ?? '/aws/log10x/receiver'}
+  inputs: [returned]
+  group_name: ${cloudwatchLogGroup(outputHost)}
   stream_name: log10x-receiver
-  region: \${AWS_REGION:-us-east-1}
+  region: ${awsRegion ?? DEFAULT_AWS_REGION}
   encoding:
-    codec: json`;
+    codec: json
+${VECTOR_DISK_BUFFER}`;
   }
   return `destinations:
   type: console
-  inputs: [tenx_out]
+  inputs: [returned]
   encoding:
     codec: json`;
 }
@@ -3233,25 +3708,85 @@ function renderOtelExporter(destination: OutputDestination, outputHost?: string)
   return '';
 }
 
+/** The node name for `transform/datadog`. Chart presets set `K8S_NODE_NAME` themselves, so it has its own name. */
+const COLLECTOR_NODE_ENV = NODE_NAME_ENV.map((l) => l.replace('K8S_NODE_NAME', 'TENX_NODE_NAME'));
+
+const COLLECTOR_DATADOG_PROCESSORS = `transform/datadog:
+  error_mode: silent
+  log_statements:
+    - context: resource
+      statements:
+        - 'set(attributes["datadog.host.name"], "\${env:TENX_NODE_NAME}")'
+    - context: log
+      statements:
+        - 'merge_maps(cache, ParseJSON(body), "upsert") where IsString(body) and IsMatch(body, "^\\\\s*[{]")'
+        - 'set(attributes["datadog.log.source"], cache["ddsource"])'
+        - 'set(attributes["service.name"], cache["service"]) where attributes["service.name"] == nil'
+        - 'set(attributes["datadog.log.source"], resource.attributes["k8s.container.name"]) where attributes["datadog.log.source"] == nil'
+        - 'set(attributes["service.name"], resource.attributes["service.name"]) where attributes["service.name"] == nil'
+        - 'set(attributes["service.name"], resource.attributes["k8s.container.name"]) where attributes["service.name"] == nil'
+# The exporter reads the service once per resource, so each service gets its own.
+groupbyattrs/datadog:
+  keys: [service.name]`;
+
+/** The event's own value of `name`, from a field or from its JSON text, else its container's name. */
+function fluentdOwnField(name: string): string {
+  return `\${record["${name}"] || (record["log"].to_s.start_with?("{") && record["log"].include?('"${name}"') && (JSON.parse(record["log"])["${name}"] rescue nil)) || record.dig("kubernetes", "container_name")}`;
+}
+
+/**
+ * How a Collector exporter waits for its destination: a queue in memory with a
+ * size limit. `retry` is the exporter's own retry block.
+ */
+function collectorQueue(retry: string): string {
+  return `  # Events wait in memory while the destination is away: up to 256 MB, then the
+  # exporter refuses new ones. A retry comes within about 30 s.
+${retry}
+  sending_queue:
+    block_on_overflow: false
+    sizer: bytes
+    queue_size: 268435456`;
+}
+
+const COLLECTOR_RETRY = `  retry_on_failure:
+    max_elapsed_time: 0`;
+
 /**
  * Returns the exporter name to reference from the `logs/from-tenx`
- * pipeline plus the optional exporter block to add under
- * `config.exporters`. `mock` uses the chart's built-in `debug` exporter
- * (no extra block needed). Real destinations get a typed exporter block.
+ * pipeline and the exporter block to add under `config.exporters`.
  */
 function renderOtelDestinationExporter(
   destination: OutputDestination,
   outputHost?: string,
+  awsRegion?: string,
 ): { exporterName: string; exporterBlock: string } {
   if (destination === 'mock') {
-    return { exporterName: 'debug', exporterBlock: '' };
+    return {
+      exporterName: 'debug/tenx',
+      exporterBlock: `# The test output: prints each returned event to the Collector's log.
+debug/tenx:
+  verbosity: detailed`,
+    };
   }
   if (destination === 'elasticsearch') {
+    const e = elasticsearchEndpoint(outputHost);
     return {
       exporterName: 'elasticsearch',
       exporterBlock: `elasticsearch:
-  endpoints: ["https://${outputHost ?? 'elasticsearch-master'}:9200"]
-  logs_index: logs`,
+  endpoints: ["${e.url}"]${e.secured ? `
+  user: \${env:ES_USERNAME}
+  password: \${env:ES_PASSWORD}
+  tls:
+    ca_file: ${LOG_OUTPUT_DIR}/ca.crt` : ''}
+  # A plain index, which Elasticsearch 7 and 8 both take. The exporter's
+  # default mapping writes data streams, which need Elasticsearch 8.12.
+  logs_index: logs
+  mapping:
+    allowed_modes: [none]
+${collectorQueue(`  retry:
+    max_retries: 1000000
+    max_interval: 30s
+    retry_on_status: [401, 403, 429, 500, 502, 503, 504]`)}`,
     };
   }
   if (destination === 'splunk') {
@@ -3263,21 +3798,26 @@ function renderOtelDestinationExporter(
     };
   }
   if (destination === 'datadog') {
+    const dd = datadogEndpoint(outputHost);
     return {
       exporterName: 'datadog',
       exporterBlock: `datadog:
   api:
-    key: \${DD_API_KEY}
-    site: \${DD_SITE:-datadoghq.com}`,
+    key: \${env:DD_API_KEY}
+    site: ${dd.site ?? 'datadoghq.com'}${dd.site ? '' : `
+  logs:
+    endpoint: ${dd.url}`}
+${collectorQueue(COLLECTOR_RETRY)}`,
     };
   }
   if (destination === 'cloudwatch') {
     return {
       exporterName: 'awscloudwatchlogs',
       exporterBlock: `awscloudwatchlogs:
-  log_group_name: ${outputHost ?? '/aws/log10x/receiver'}
+  log_group_name: ${cloudwatchLogGroup(outputHost)}
   log_stream_name: log10x-receiver
-  region: \${AWS_REGION:-us-east-1}`,
+  region: ${awsRegion ?? DEFAULT_AWS_REGION}
+${collectorQueue(COLLECTOR_RETRY)}`,
     };
   }
   // Fallback to debug — should be unreachable since destination is enum-typed.

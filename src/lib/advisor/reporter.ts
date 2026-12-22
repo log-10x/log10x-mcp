@@ -48,6 +48,14 @@ import {
 } from './reporter-forwarders.js';
 import type { CriblPlanOptions } from './cribl.js';
 import {
+  CLOUDWATCH_SECRET,
+  DATADOG_SECRET,
+  ELASTICSEARCH_SECRET,
+  forwarderDestinationProblem,
+  logOutputPreflight,
+  outputHostProblem,
+} from './log-destinations.js';
+import {
   COMPACT_INDEX_PLACEHOLDER,
   SPLUNK_HEC_NO_SOURCETYPE_NOTE,
   hecTokenInValues,
@@ -65,6 +73,9 @@ export const RECEIVER_POLICY_STEP_TITLE = 'Create the Log10x Receiver policy Con
 
 /** Receiver forwarders whose overlay renders the Splunk compact-mode outputs. */
 export const SPLUNK_COMPACT_FORWARDERS: ForwarderKind[] = ['fluentbit', 'fluentd', 'otel-collector', 'cribl-stream', 'cribl-edge'];
+
+/** Forwarders a fresh install runs as a DaemonSet that reads every node's container logs. */
+const FRESH_NODE_READERS: ForwarderKind[] = ['fluentbit', 'fluentd', 'filebeat', 'vector', 'otel-collector'];
 
 /**
  * Deployment shape — orthogonal to forwarder kind.
@@ -127,7 +138,10 @@ export interface ReporterAdviseArgs {
   engineEnv?: Array<[string, string]>;
   /** Receiver only: pull the policy files from git (GH_ENABLED) instead of the ConfigMap. */
   policyGit?: PolicyGitDelivery;
-  /** Host for non-mock destinations (ES endpoint, Splunk HEC host, etc.). */
+  /**
+   * Where the events go: the Elasticsearch host or URL, the Splunk HEC host, the
+   * Datadog site or intake URL, or the CloudWatch log group.
+   */
   outputHost?: string;
   /** Splunk HEC token if destination=splunk. */
   splunkHecToken?: string;
@@ -225,7 +239,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   // Reporter (standalone) deploys a fresh release instead — it is a
   // parallel DaemonSet that runs alongside the user's forwarder, not
   // into it.
-  const detectedExisting: { releaseName: string; namespace: string } | undefined =
+  const detectedExisting: ReturnType<typeof detectExistingHelmRelease> =
     app === 'receiver'
       ? detectExistingHelmRelease(snapshot, forwarder)
       : undefined;
@@ -273,6 +287,25 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   // model pins compact_ratio at 1.0 on those destinations. Not a lever to
   // warn about; a combination to refuse.
   const compaction = compactionSupport(destination);
+  // The CloudWatch log group is in the region the discovery found.
+  const awsRegion = snapshot.aws.region;
+  // The l1es plugin expands compact events on a self-managed cluster of its exact
+  // version, and reads the templates from an index of their own. These plans
+  // write one index, so the compact setup is the docs recipe.
+  if (app === 'receiver' && effectiveOptimize && destination === 'elasticsearch') {
+    blockers.push(
+      'optimize=true is not part of the Elasticsearch plans. Drop `optimize`, and price tier_down or offload with `log10x_estimate_savings`. ' +
+        `Compact events are an option on self-managed Elasticsearch 8.17.0 only: ${compaction.kind === 'expander-required' ? compaction.docsUrl : ''} has the steps, which install the l1es plugin and send the templates to the \`l1es_dml\` index.`
+    );
+  }
+  if (app === 'receiver') {
+    for (const problem of [
+      forwarderDestinationProblem(forwarder, destination),
+      outputHostProblem(destination, args.outputHost),
+    ]) {
+      if (problem) blockers.push(problem);
+    }
+  }
   if (effectiveOptimize && compaction.kind === 'unsupported') {
     blockers.push(
       `optimize=true cannot be used with destination=${destination}. ${compaction.displayName} has no Log10x expander, so compacted events would land there unreadable and stay that way, and compaction saves nothing on a destination billed this way. Drop \`optimize\`, or price tier_down/offload instead with \`log10x_estimate_savings\`.`
@@ -354,6 +387,11 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
     (args.backends ?? []).includes('log10x')
   );
 
+  if (app === 'receiver') {
+    const access = logOutputPreflight(destination, args.outputHost, awsRegion);
+    if (access) preflight.push(access);
+  }
+
   // The expander installs on the DESTINATION, not in this cluster, and is
   // usually a different team's change — so it belongs in preflight, ahead of
   // the helm commands, rather than inline among them. Status is 'unknown':
@@ -366,9 +404,18 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   // the recommendation, so the plan owes the prerequisite. A read-only
   // receiver never writes events back and a Reporter has no write-back path
   // at all; neither can compact, and neither mentions it.
+  // Elasticsearch, Datadog and CloudWatch plans send full events, so without
+  // `optimize` they have no prerequisite.
   const canCompact = app === 'receiver' && !effectiveReadOnly;
+  const fullEventsOnly = destination === 'elasticsearch' || compaction.kind === 'unsupported';
   if (canCompact) {
-    if (compaction.kind === 'expander-required') {
+    if (fullEventsOnly && !effectiveOptimize) {
+      preflight.push({
+        name: 'destination-expander',
+        status: 'ok',
+        detail: 'not needed: this plan sends full events, which the destination reads as they are.',
+      });
+    } else if (compaction.kind === 'expander-required') {
       preflight.push({
         name: 'destination-expander',
         status: 'unknown',
@@ -398,7 +445,12 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   const notes: string[] = [];
   if (hecCompact && !args.splunk?.sourcetype) notes.push(SPLUNK_HEC_NO_SOURCETYPE_NOTE);
   const appTitle = app === 'reporter' ? 'Reporter' : 'Receiver';
-  if (snapshot.recommendations.alreadyInstalled[app]) {
+  const changesReceiver = installMode === 'upgrade-existing' && detectedExisting?.runsReceiver === true;
+  if (changesReceiver) {
+    notes.push(
+      `The release \`${releaseName}\` in \`${namespace}\` already runs the Receiver. This plan changes its settings, and the teardown returns the release to the settings it had before.`
+    );
+  } else if (snapshot.recommendations.alreadyInstalled[app]) {
     notes.push(
       `A ${appTitle} is already installed in namespace \`${snapshot.recommendations.alreadyInstalled[app]}\`. Installing a second release under a different name + namespace is safe but will duplicate ${app === 'reporter' ? 'metric emission' : 'event filtering'} unless the existing one is torn down first.`
     );
@@ -413,9 +465,14 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
       'The destination is `mock`: the forwarder writes each event to its own output for a test. For production, use `elasticsearch`, `splunk`, `datadog` or `cloudwatch`.'
     );
   }
-  // A new Fluent Bit or Fluentd DaemonSet tails the container logs of every node, which a
+  // A new forwarder DaemonSet tails the container logs of every node, which a
   // forwarder already running there may send as well.
-  if (app === 'receiver' && installMode === 'fresh-release' && (forwarder === 'fluentbit' || forwarder === 'fluentd') && destination !== 'mock') {
+  if (app === 'receiver' && installMode === 'fresh-release' && forwarder === 'filebeat') {
+    notes.push(
+      `Filebeat keeps its read positions on each node, in \`/var/lib/${releaseName}-filebeat-${namespace}-data\`. The teardown leaves that folder.`
+    );
+  }
+  if (app === 'receiver' && installMode === 'fresh-release' && FRESH_NODE_READERS.includes(forwarder) && destination !== 'mock') {
     const destName = { elasticsearch: 'Elasticsearch', splunk: 'Splunk', datadog: 'Datadog', cloudwatch: 'CloudWatch Logs' }[destination];
     notes.push(
       `If a forwarder already sends this cluster's container logs to ${destName}, each log arrives twice while both run.` +
@@ -430,11 +487,12 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   // in the user's filebeat.yml (or any output that writes to stdout)
   // corrupts the tenx input stream. This is NOT overridable at the
   // chart level. The mock destination the advisor ships uses
-  // `output.file: /tmp/tenx-mock-*`, which is safe; any non-stdout
+  // `output.file` in `/tmp/tenx-mock`, which is safe; any non-stdout
   // output (elasticsearch, splunk, logstash, kafka, etc.) is also safe.
   if (app === 'receiver' && forwarder === 'filebeat') {
     notes.push(
-      "Filebeat constraint: **do not configure `output.console`** in `filebeat.yml`. Filebeat's tenx integration uses its stdout as the pipe to the Receiver (baked into the `log10x/filebeat-10x` Dockerfile entrypoint: `filebeat 2>&1 | tenx-edge run …`). Any output that writes to stdout corrupts that pipe. Use `output.elasticsearch`, `output.file`, `output.logstash`, `output.kafka`, etc.: the mock destination used by this plan is `output.file` (safe by default)."
+      "Filebeat constraint: **do not configure `output.console`** in `filebeat.yml`. Filebeat's tenx integration uses its stdout as the pipe to the Receiver (baked into the `log10x/filebeat-10x` Dockerfile entrypoint: `filebeat 2>&1 | tenx-edge run …`). Any output that writes to stdout corrupts that pipe. Use `output.elasticsearch`, `output.file`, `output.logstash`, `output.kafka`, etc." +
+        (destination === 'mock' ? ' The test output of this plan is `output.file`.' : '')
     );
   }
   if (app === 'reporter') {
@@ -454,16 +512,16 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   const teardown: PlanStep[] = [];
 
   if (spec && !args.skipInstall && blockers.length === 0) {
-    install.push(...buildInstallSteps({ ...args, builtinLicense, spec, releaseName, namespace, destination, app, optimize: effectiveOptimize, readOnly: effectiveReadOnly, installMode }));
+    install.push(...buildInstallSteps({ ...args, awsRegion, builtinLicense, spec, releaseName, namespace, destination, app, optimize: effectiveOptimize, readOnly: effectiveReadOnly, installMode, changesReceiver }));
   }
   // When the wizard is upgrading the user's existing forwarder release
   // (the canonical Receiver path), surface a note so the agent flags
   // "this is upgrading <release>, not creating a new one" to the user.
   // Important guardrail against the prior bug where the wizard deployed
   // a second forwarder alongside the user's existing one.
-  if (installMode === 'upgrade-existing' && detectedExisting) {
+  if (installMode === 'upgrade-existing' && detectedExisting && !changesReceiver) {
     notes.push(
-      `This plan upgrades the existing Helm release \`${detectedExisting.releaseName}\` in \`${detectedExisting.namespace}\` to add the Log10x Receiver to its pods. \`--reuse-values\` keeps the release's values and layers the plan's values on top; the plan deploys no second ${spec?.label ?? forwarder}.`
+      `This plan upgrades the existing Helm release \`${detectedExisting.releaseName}\` in \`${detectedExisting.namespace}\` to ${spec?.hasTenxSidecar === false ? 'run the Log10x Receiver in' : 'add the Log10x Receiver to'} its pods. It replaces ${spec?.upgrade.replaces}, until the teardown rolls the release back. ${spec?.upgrade.effect} The release keeps its other values and its chart version; the plan deploys no second ${spec?.label ?? forwarder}.`
     );
   }
   if (spec && !args.skipVerify) {
@@ -484,11 +542,12 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
     const installSteps =
       install.length > 0 || !spec
         ? install
-        : buildInstallSteps({ ...args, builtinLicense, spec, releaseName, namespace, destination, app, optimize: effectiveOptimize, readOnly: effectiveReadOnly, installMode });
+        : buildInstallSteps({ ...args, awsRegion, builtinLicense, spec, releaseName, namespace, destination, app, optimize: effectiveOptimize, readOnly: effectiveReadOnly, installMode, changesReceiver });
     teardown.push(...buildTeardownSteps(releaseName, namespace, selectorLabel, {
       app,
       podsOf: app === 'receiver' ? spec?.podsOf ?? spec?.label ?? forwarder : 'Reporter',
       upgradedExisting: installMode === 'upgrade-existing',
+      changesReceiver,
       created: createdOutsideRelease(installSteps),
       compactIndex: args.splunk?.compactIndex,
     }));
@@ -538,7 +597,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
     notes,
     blockers,
     gitopsExplainer:
-      app === 'receiver' && blockers.length === 0
+      app === 'receiver' && blockers.length === 0 && !fullEventsOnly
         ? buildCompactReceiverGitopsExplainer({ optimize: args.optimize === true, engineVersion: manifestEngineVersion() })
         : undefined,
   };
@@ -582,7 +641,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
 function detectExistingHelmRelease(
   snapshot: DiscoverySnapshot,
   forwarder: ForwarderKind
-): { releaseName: string; namespace: string } | undefined {
+): { releaseName: string; namespace: string; runsReceiver: boolean } | undefined {
   if (forwarder === 'unknown') return undefined;
   const matches = snapshot.kubectl.forwarders.filter((f) => f.kind === forwarder);
   for (const m of matches) {
@@ -593,7 +652,7 @@ function detectExistingHelmRelease(
       (h) => h.name === releaseFromLabels && h.namespace === m.namespace
     );
     if (helmRelease) {
-      return { releaseName: helmRelease.name, namespace: helmRelease.namespace };
+      return { releaseName: helmRelease.name, namespace: helmRelease.namespace, runsReceiver: m.runsReceiver === true };
     }
   }
   return undefined;
@@ -797,6 +856,8 @@ async function runPreflight(
 }
 
 function buildInstallSteps(opts: {
+  /** The upgraded release already runs the Receiver. */
+  changesReceiver?: boolean;
   spec: NonNullable<(typeof RECEIVER_FORWARDER_SPECS)[keyof typeof RECEIVER_FORWARDER_SPECS]>;
   releaseName: string;
   namespace: string;
@@ -806,6 +867,7 @@ function buildInstallSteps(opts: {
   builtinLicense?: boolean;
   destination: OutputDestination;
   outputHost?: string;
+  awsRegion?: string;
   splunkHecToken?: string;
   app: AdvisorApp;
   optimize?: boolean;
@@ -835,6 +897,7 @@ function buildInstallSteps(opts: {
     namespace,
     destination,
     outputHost,
+    awsRegion,
     splunkHecToken,
     app,
     optimize,
@@ -858,11 +921,13 @@ function buildInstallSteps(opts: {
     if (appGlossed) return `The ${appTitle}`;
     appGlossed = true;
     return app === 'receiver'
-      ? `The Log10x Receiver, which this plan adds to each ${podsOf} pod,`
+      ? spec.hasTenxSidecar
+        ? `The Log10x Receiver, which this plan adds to each ${podsOf} pod,`
+        : `The Log10x Receiver, which this plan runs in each ${podsOf} pod,`
       : "The Reporter, a Log10x DaemonSet that reads each node's container logs and publishes metrics,";
   };
   const licenseStep = !builtinLicense && (isDemoLicense === false || (app === 'receiver' && !!opts.licenseJwt));
-  const objectsBeforeHelm = licenseStep || (app === 'receiver' && !opts.policyGit) || (spec.preInstallSteps?.({ namespace, destination, optimize, splunk: opts.splunk }).length ?? 0) > 0;
+  const objectsBeforeHelm = licenseStep || (app === 'receiver' && !opts.policyGit) || (spec.preInstallSteps?.({ namespace, destination, outputHost, awsRegion, optimize, splunk: opts.splunk }).length ?? 0) > 0;
 
   // The helm-repo step is only needed for fresh-release installs.
   // upgrade-existing means the user installed from this chart before,
@@ -949,7 +1014,7 @@ function buildInstallSteps(opts: {
   }
 
   if (spec.preInstallSteps) {
-    steps.push(...spec.preInstallSteps({ namespace, destination, optimize, splunk: opts.splunk }));
+    steps.push(...spec.preInstallSteps({ namespace, destination, outputHost, awsRegion, optimize, splunk: opts.splunk }));
   }
 
   const valuesFile = `${releaseName}-values.yaml`;
@@ -965,6 +1030,7 @@ function buildInstallSteps(opts: {
       namespace,
       destination,
       outputHost,
+      awsRegion,
       splunkHecToken,
       optimize,
       readOnly,
@@ -1020,10 +1086,11 @@ function buildInstallSteps(opts: {
   if (installMode === 'upgrade-existing') {
     steps.push({
       title: `Upgrade the ${spec.label} release`,
-      rationale: `Adds the Receiver to the pods of the existing release \`${releaseName}\` in \`${namespace}\`${extraHelmFlags.length > 0 ? ' through the kustomize post-renderer' : ''}. \`--reuse-values\` keeps the release's values and layers the values above on top, so no second ${spec.label} is deployed.`,
+      rationale: `${opts.changesReceiver ? 'Changes the Receiver settings in' : spec.hasTenxSidecar ? 'Adds the Receiver to' : 'Runs the Receiver in'} the pods of the existing release \`${releaseName}\` in \`${namespace}\`${extraHelmFlags.length > 0 ? ' through the kustomize post-renderer' : ''}. The release keeps its chart version and the values the plan does not set.`,
       commands: [
         ...extraInstallCmds,
-        `helm upgrade ${releaseName} ${spec.chartRef} \\\n  -n ${namespace} \\\n  --reuse-values \\\n  -f ${valuesFile}${helmFlagSuffix}`,
+        ...upgradeCommands({ spec, releaseName, namespace, values: valuesPlanFile.contents }),
+        `helm upgrade ${releaseName} ${spec.chartRef} \\\n  -n ${namespace} \\\n  --version "$(cat ${chartVersionFile(releaseName)})" \\\n  --reuse-values \\\n  -f ${valuesFile}${helmFlagSuffix}`,
       ],
     });
   } else {
@@ -1059,10 +1126,80 @@ function buildInstallSteps(opts: {
   });
 
   if (spec.postInstallSteps) {
-    steps.push(...spec.postInstallSteps({ cribl: opts.cribl }));
+    steps.push(...spec.postInstallSteps({ cribl: opts.cribl, releaseName, namespace }));
   }
 
   return steps;
+}
+
+/** Where the upgrade step records the release's revision for the teardown. */
+function revisionFile(releaseName: string): string {
+  return `${releaseName}-revision-before-receiver`;
+}
+
+/** Where the upgrade step records the chart version the release runs. */
+function chartVersionFile(releaseName: string): string {
+  return `${releaseName}-chart-version-before-receiver`;
+}
+
+/** Where the upgrade step saves the release's own values for the reader. */
+function savedValuesFile(releaseName: string): string {
+  return `${releaseName}-values-before-receiver.yaml`;
+}
+
+/** The lists of pod settings in the plan's values. Helm replaces a list whole. */
+function replacedLists(values: string): string[] {
+  const list = /^(  )?(extra(?:Containers|Volumes|VolumeMounts|Envs?)|env|volumes|volumeMounts|secretMounts):/;
+  let parent = '';
+  const found: string[] = [];
+  for (const line of values.split('\n')) {
+    if (/^\w/.test(line)) parent = line.split(':')[0];
+    const m = list.exec(line);
+    if (m && (!m[1] || parent === 'daemonset')) found.push(m[1] ? `${parent}.${m[2]}` : m[2]);
+  }
+  return found;
+}
+
+/** Terminal comment lines of at most 80 characters. */
+function comment(text: string): string {
+  const lines = ['#'];
+  for (const word of text.split(' ')) {
+    if (lines[lines.length - 1].length + 1 + word.length > 80) lines.push('#');
+    lines[lines.length - 1] += ` ${word}`;
+  }
+  return lines.join('\n');
+}
+
+/** What the reader runs, and reads, before the upgrade of an existing release. */
+function upgradeCommands(o: { spec: ForwarderSpec; releaseName: string; namespace: string; values: string }): string[] {
+  const { spec, releaseName, namespace } = o;
+  const lists = replacedLists(o.values).filter((l) => !spec.upgrade.replaces.includes(l));
+  const saved = savedValuesFile(releaseName);
+  const version = chartVersionFile(releaseName);
+  const revision = revisionFile(releaseName);
+  const needs = spec.upgrade.needs?.find((n) => o.values.includes(n.setting));
+  return [
+    [
+      comment(`The upgrade replaces ${spec.upgrade.replaces}. ${spec.upgrade.effect}`),
+      ...(lists.length > 0 ? [comment(`It also replaces these lists of the release's values: ${lists.join(', ')}.`)] : []),
+      comment('The release keeps its other values. The teardown rolls all of it back.'),
+      comment('This saves the values the release has now, to compare with those of the plan.'),
+      `[ -s ${saved} ] || (umask 077; helm -n ${namespace} get values ${releaseName} -o yaml > ${saved})`,
+    ].join('\n'),
+    `# The revision the teardown returns the release to.\n[ -s ${revision} ] || helm -n ${namespace} status ${releaseName} | awk '/^REVISION:/ {print $2}' > ${revision}`,
+    [
+      comment('The chart version the release runs, so the upgrade changes only values.'),
+      ...(needs
+        ? [comment(`${needs.text} For an older release, leave out --version below: the chart and its image then move to the latest version.`)]
+        : []),
+      comment('Continue once this prints the version.'),
+      `[ -s ${version} ] || helm -n ${namespace} list --filter '^${releaseName}$' -o yaml | sed -n 's/^ *chart: ${spec.chartRef.split('/').pop()}-//p' > ${version}; cat ${version}`,
+    ].join('\n'),
+  ];
+}
+
+function rollbackCommand(releaseName: string, namespace: string): string {
+  return `# If the file is missing, take the revision from: helm -n ${namespace} history ${releaseName}\nhelm -n ${namespace} rollback ${releaseName} "$(cat ${revisionFile(releaseName)})" --wait --timeout 10m && rm -f ${revisionFile(releaseName)} ${chartVersionFile(releaseName)} ${savedValuesFile(releaseName)}`;
 }
 
 /** True when the host is a placeholder under example.com that the reader replaces. */
@@ -1115,6 +1252,15 @@ function valuesRationale(o: {
   } else {
     parts.push(`The values run the Receiver in each ${label} pod, pass every event through it, and send the events it returns to ${dest}.`);
   }
+  const secretStep = (name: string): number => o.steps.findIndex((s) => s.commands.some((c) => c.includes(`create secret generic ${name} `))) + 1;
+  for (const [name, text] of [
+    [ELASTICSEARCH_SECRET, 'The login and the certificate authority come from'],
+    [DATADOG_SECRET, 'The API key comes from'],
+    [CLOUDWATCH_SECRET, 'The access key, if the pods have no IAM role, comes from'],
+  ]) {
+    const step = secretStep(name);
+    if (step > 0) parts.push(`${text} the Secret of step ${step}.`);
+  }
   if (o.destination === 'splunk' && o.optimize) {
     const stepOf = (title: string): number => o.steps.findIndex((s) => s.title === title) + 1;
     if (label === 'Collector') {
@@ -1161,18 +1307,36 @@ function buildTeardownSteps(
     app: AdvisorApp;
     podsOf: string;
     upgradedExisting: boolean;
+    /** The release ran the Receiver before this plan. */
+    changesReceiver: boolean;
     created: ReturnType<typeof createdOutsideRelease>;
     compactIndex?: string;
   }
 ): PlanStep[] {
   const { created } = opts;
+  if (opts.changesReceiver) {
+    // The settings the rollback restores still use the policy and the Secrets.
+    return [
+      {
+        title: 'Roll back the Helm release',
+        rationale:
+          `Returns \`${releaseName}\` to the revision the upgrade step recorded, with the Receiver settings it had then. ` +
+          'The policy ConfigMap and the Secrets stay, because that revision may use them.',
+        commands: [rollbackCommand(releaseName, namespace)],
+      },
+      {
+        title: 'Verify the rollback',
+        rationale: 'The last revision reads `deployed` and `Rollback to` the recorded revision.',
+        commands: [`helm -n ${namespace} history ${releaseName} --max 1`],
+      },
+    ];
+  }
   const uninstall =
     opts.app === 'reporter'
       ? `Removes the release \`${releaseName}\`: the Reporter pods and the ServiceAccount and ConfigMaps the chart created.`
-      : opts.upgradedExisting
-        ? `Removes the release \`${releaseName}\` that this plan upgraded. ${opts.podsOf} goes with it, since the Receiver runs in the release's own ${opts.podsOf} pods.`
-        : `Removes the release \`${releaseName}\`: the ${opts.podsOf} pods with the Receiver in them, and the ServiceAccount and ConfigMaps the chart created.`;
-  const deletes = [`kubectl -n ${namespace} delete pvc -l ${selectorLabel} --ignore-not-found`];
+      : `Removes the release \`${releaseName}\`: the ${opts.podsOf} pods with the Receiver in them, and the ServiceAccount and ConfigMaps the chart created.`;
+  // The volume claims of an upgraded release are the reader's own.
+  const deletes = opts.upgradedExisting ? [] : [`kubectl -n ${namespace} delete pvc -l ${selectorLabel} --ignore-not-found`];
   const named: string[] = [];
   if (created.policy) {
     deletes.push(`kubectl -n ${namespace} delete configmap ${POLICY_CONFIGMAP_NAME} --ignore-not-found`);
@@ -1189,32 +1353,50 @@ function buildTeardownSteps(
     created.secrets.length > 0 ? `the Secret${created.secrets.length > 1 ? 's' : ''} ${created.secrets.map((n) => `\`${n}\``).join(' and ')}` : '',
     created.helmRepoAlias ? `the Helm repo \`${created.helmRepoAlias}\`` : '',
   ].filter((x) => x !== '');
-  const verify = [`kubectl -n ${namespace} get all,configmap,secret,pvc -l ${selectorLabel}`];
+  const verify = opts.upgradedExisting
+    ? [`kubectl -n ${namespace} get pod -l ${selectorLabel} -o jsonpath='{.items[*].spec.containers[*].image}' | tr ' ' '\\n' | grep 'log10x/' || true`]
+    : [`kubectl -n ${namespace} get all,configmap,secret,pvc -l ${selectorLabel}`];
   if (named.length > 0) verify.push(`kubectl -n ${namespace} get ${named.join(' ')} --ignore-not-found`);
   if (created.helmRepoAlias) verify.push(`helm repo list 2>/dev/null | awk '$1 == "${created.helmRepoAlias}"'`);
+  const list = madeHere.length > 1 ? `${madeHere.slice(0, -1).join(', ')} and ${madeHere[madeHere.length - 1]}` : madeHere[0];
   const steps: PlanStep[] = [
-    {
-      title: 'Uninstall the Helm release',
-      rationale: uninstall,
-      commands: [
-        `helm -n ${namespace} uninstall ${releaseName}`,
-        `# Waits until the pods are gone.\nkubectl -n ${namespace} wait --for=delete pod -l ${selectorLabel} --timeout=180s`,
-      ],
-    },
-    {
+    opts.upgradedExisting
+      ? {
+          title: 'Roll back the Helm release',
+          rationale:
+            `Returns \`${releaseName}\` to the revision the upgrade step recorded: the chart version and values it had before this plan, with no Receiver. ` +
+            'Changes made to the release after the plan are reverted too.',
+          commands: [
+            rollbackCommand(releaseName, namespace),
+          ],
+        }
+      : {
+          title: 'Uninstall the Helm release',
+          rationale: uninstall,
+          commands: [
+            `helm -n ${namespace} uninstall ${releaseName}`,
+            `# Waits until the pods are gone.\nkubectl -n ${namespace} wait --for=delete pod -l ${selectorLabel} --timeout=180s`,
+          ],
+        },
+  ];
+  if (deletes.length > 0) {
+    steps.push({
       title: 'Delete what the plan created',
-      rationale:
-        madeHere.length > 0
-          ? `Helm leaves the release's volume claims and what the plan created outside the release: ${madeHere.length > 1 ? `${madeHere.slice(0, -1).join(', ')} and ${madeHere[madeHere.length - 1]}` : madeHere[0]}. This step deletes them.`
+      rationale: opts.upgradedExisting
+        ? `The rollback leaves what the plan created outside the release: ${list}. This step deletes them.`
+        : madeHere.length > 0
+          ? `Helm leaves the release's volume claims and what the plan created outside the release: ${list}. This step deletes them.`
           : "Helm leaves the release's volume claims. This step deletes them.",
       commands: deletes,
-    },
-    {
-      title: 'Verify nothing remains',
-      rationale: 'Each command prints nothing, or `No resources found`, once nothing remains.',
-      commands: verify,
-    },
-  ];
+    });
+  }
+  steps.push({
+    title: opts.upgradedExisting ? 'Verify the Receiver is gone' : 'Verify nothing remains',
+    rationale: opts.upgradedExisting
+      ? `Each command prints nothing once the ${opts.podsOf} pods run without the Receiver and what the plan created is deleted.`
+      : 'Each command prints nothing, or `No resources found`, once nothing remains.',
+    commands: verify,
+  });
   if (created.splunk) steps.push(splunkTeardownStep(opts.compactIndex));
   return steps;
 }

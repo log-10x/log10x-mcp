@@ -110,6 +110,25 @@ export function classifyLog10xApp(
   return 'unknown';
 }
 
+/**
+ * The app a container's engine runs, read from its launch arguments: the
+ * engine image is the same for the Receiver and the Reporter, and the args
+ * (or `TENX_RUN_ARGS` on log10x/filebeat-10x) name the app.
+ */
+export function launchedLog10xApp(container: {
+  command?: string[];
+  args?: string[];
+  env?: Array<{ name: string; value?: string }>;
+}): 'receiver' | 'reporter' | undefined {
+  const launch = [
+    ...(container.command ?? []),
+    ...(container.args ?? []),
+    ...(container.env ?? []).filter((e) => e.name === 'TENX_RUN_ARGS').map((e) => e.value ?? ''),
+  ].join(' ');
+  const app = /@apps\/(receiver|reporter)\b/.exec(launch)?.[1];
+  return app as 'receiver' | 'reporter' | undefined;
+}
+
 /** Is this image from the log10x image registries? */
 export function isLog10xImage(image: string): boolean {
   const s = image.toLowerCase();

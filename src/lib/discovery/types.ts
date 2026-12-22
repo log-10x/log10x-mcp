@@ -72,6 +72,8 @@ export interface DetectedForwarder {
   labels: Record<string, string>;
   /** Number of ready replicas at probe time. Not authoritative, just a hint. */
   readyReplicas: number;
+  /** The Receiver already runs in this forwarder's pods. */
+  runsReceiver?: boolean;
 }
 
 /**

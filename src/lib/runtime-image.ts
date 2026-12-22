@@ -127,6 +127,15 @@ export const NATIVE_RUNTIME_IMAGE = 'log10x/edge-10x:latest';
 export const EDGE_MANIFEST_IMAGE =
   'log10x/edge-10x:1.1.185@sha256:3cc4a56db10d7da0ea425f971bfc6589015b2ef9074f96a17e6578fff9fd4564';
 
+/**
+ * The Filebeat image written into manifests: the newest version tag published
+ * for log10x/filebeat-10x, by digest. Its version can trail the edge image's.
+ */
+export const FILEBEAT_MANIFEST_IMAGE = {
+  repository: 'log10x/filebeat-10x',
+  tag: '1.1.183-native@sha256:0698aae223ecebd4f087a614e8e9ed890403dab78f6ec36249e7a7fd4ace3fd3',
+} as const;
+
 /** Aliases accepted by LOG10X_RUNTIME_IMAGE in place of a full image ref. */
 const NATIVE_ALIASES: ReadonlySet<string> = new Set(['native', 'runtime', 'edge']);
 

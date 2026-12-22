@@ -311,7 +311,7 @@ test('Receiver: verify probes target the log10x container or in-container engine
   // receivers (filebeat) have no log10x sidecar; the engine runs as a
   // child of the forwarder process inside the forwarder's own
   // container, so the equivalent assertion is that at least one probe
-  // looks for tenx/10x/pattern in the forwarder container's logs.
+  // checks the image and one reads the events that came back.
   for (const fw of installableForwarders) {
     const plan = await buildReporterPlan({
       snapshot: baseSnapshot(),
@@ -323,7 +323,7 @@ test('Receiver: verify probes target the log10x container or in-container engine
     const probeCmds = plan.verify.flatMap((v) => v.commands).join(' ');
     if (fw === 'filebeat') {
       assert.ok(
-        /tenx|10x|pattern/.test(probeCmds) || probeCmds.includes('log10x/filebeat-10x'),
+        plan.verify.some((v) => v.name === 'image-swapped' && v.expectOutput === 'log10x/filebeat-10x') && probeCmds.includes('5066/stats'),
         `${fw}: at least one verify probe should look for engine output in the filebeat container, got: ${probeCmds.slice(0, 400)}`
       );
     } else {

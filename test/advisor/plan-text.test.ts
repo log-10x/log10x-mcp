@@ -333,16 +333,15 @@ test('a token passed in full leaves no replace instruction for it in the values 
   assert.match(values?.rationale ?? '', /In both Splunk outputs, for a lab HEC/);
 });
 
-test('a non-Splunk destination keeps its compact-event probe and has no Splunk step', async () => {
+test('a non-Splunk destination has its own delivery probe and no Splunk step', async () => {
   const plan = await buildReporterPlan({
     snapshot: snapshot(), app: 'receiver', forwarder: 'fluentbit', releaseName: 'tenx-lab', namespace: 'logging',
-    destination: 'elasticsearch', optimize: true, builtinLicense: true, backends: [],
+    destination: 'elasticsearch', optimize: false, builtinLicense: true, backends: [],
   });
   assert.ok(!plan.install.some((s) => s.title === 'Prepare Splunk'));
   assert.ok(!plan.teardown.some((s) => s.title === 'Remove the Splunk side'));
-  assert.ok(plan.verify.some((v) => v.name === 'tenx-encoded-events'));
-  assert.ok(!plan.verify.some((v) => v.name === 'splunk-result'));
-  assert.match(plan.install.find((s) => s.title === 'Write Helm values')!.rationale, /send the events it returns to Elasticsearch\.$/);
+  assert.equal(plan.verify[plan.verify.length - 1].name, 'destination-delivery');
+  assert.match(plan.install.find((s) => s.title === 'Write Helm values')!.rationale, /send the events it returns to Elasticsearch\./);
 });
 
 test('every text the plan shows uses one name per thing, and events are sent', async () => {
@@ -377,10 +376,15 @@ test('the Reporter plan names the Reporter and deletes no Secret it did not crea
   assert.doesNotMatch(plan.teardown.flatMap((s) => s.commands).join('\n'), /delete secret/);
 });
 
-test('a plan that upgrades an existing release says the uninstall removes the forwarder too', async () => {
+test('the teardown of an upgrade rolls the release back and uninstalls nothing', async () => {
   const plan = await buildReporterPlan({ snapshot: upgradeSnapshot('fluentbit', 'fluent-bit', 'fluent-bit-0.50.0'), app: 'receiver', forwarder: 'fluentbit', destination: 'mock', builtinLicense: true, backends: [] });
   assert.equal(plan.installMode, 'upgrade-existing');
-  assert.match(plan.teardown[0].rationale, /Fluent Bit goes with it/);
+  const upgrade = plan.install.find((s) => s.title === 'Upgrade the Fluent Bit release')!.commands.join('\n');
+  assert.match(upgrade, /\[ -s fb-revision-before-receiver \] \|\| helm -n logging status fb .* > fb-revision-before-receiver/);
+  assert.ok(upgrade.indexOf('fb-revision-before-receiver') < upgrade.indexOf('helm upgrade fb'), 'the revision is recorded before the upgrade');
+  const teardown = plan.teardown.flatMap((s) => s.commands).join('\n');
+  assert.match(teardown, /^helm -n logging rollback fb "\$\(cat fb-revision-before-receiver\)"/m);
+  assert.doesNotMatch(teardown, /uninstall|delete pvc/);
   assert.ok(!plan.teardown.flatMap((s) => s.commands).some((c) => c.startsWith('helm repo remove')));
   const seed = plan.install.find((s) => s.title === RECEIVER_POLICY_STEP_TITLE);
   assert.match(seed!.rationale, /^The Log10x Receiver, which this plan adds to each Fluent Bit pod, does not start/);
