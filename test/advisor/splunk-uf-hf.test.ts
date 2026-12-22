@@ -286,7 +286,11 @@ test('heavy forwarder: a refused login stops the clean-up and the teardown wait,
 });
 
 test('both plans: host restarts run as the owner of the Splunk files, and a login prompt ends its block', () => {
-  for (const o of [HF, { placement: 'per-host' }, { placement: 'per-host', sampleLog: true }] as const) {
+  const perHost = (['pipe', 'file-relay'] as const).flatMap((route) => [
+    { placement: 'per-host', route } as const,
+    { placement: 'per-host', route, sampleLog: true } as const,
+  ]);
+  for (const o of [HF, ...perHost]) {
     const parts = splunkUfRecipe(o);
     const steps = [...parts.install, ...parts.teardown];
     for (const c of steps.flatMap((s) => s.commands)) {
@@ -312,7 +316,7 @@ test('both plans: the commands introduce the Receiver, set the macro and explain
     const all = JSON.stringify(parts);
     assert.doesNotMatch(all, /Splunk app\b|\bshell\b|\bsidecar\b/, placement);
   }
-  const folder = splunkUfRecipe({ placement: 'per-host' }).verify.find((p) => p.name === 'second folder')!;
+  const folder = splunkUfRecipe({ placement: 'per-host', route: 'file-relay' }).verify.find((p) => p.name === 'second folder')!;
   assert.match(folder.question, /`\/var\/log\/tenx`/);
 });
 

@@ -647,7 +647,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       title: 'Install the Log10x add-on on the Universal Forwarder',
       rationale:
         'The add-on `TA-tenx-pipe` gives the compact events straight to the Universal Forwarder, with no files in between. ' +
-        'It is a Splunk app for Linux and needs no Python. ' +
+        'It runs on Linux and needs no Python. ' +
         'Its archive keeps the execute bit of `bin/tenx_pipe.sh`, which the forwarder needs to start it.',
       commands: [
         `curl -fsSL ${PIPE_ARCHIVE} \\\n  | tar -xz -C ${UF_HOME}/etc/apps --strip-components=8 ${PIPE_ARCHIVE_FOLDER}`,
