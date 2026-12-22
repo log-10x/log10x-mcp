@@ -164,7 +164,7 @@ export function describeSplunkError(e: unknown): string {
   const causeMsg = err?.cause?.message;
   const base = `${err?.message ?? String(e)}${code || causeMsg ? ` (${[code, causeMsg].filter(Boolean).join(': ')})` : ''}`;
   if (code && /CERT|SELF_SIGNED|UNABLE_TO_VERIFY|ALTNAME/.test(code)) {
-    return `${base}. The search head's certificate is not trusted by this process; a default Splunk install serves a self-signed certificate on 8089. Set SPLUNK_INSECURE=1 in the MCP's environment to skip verification for Splunk only, or install a trusted certificate.`;
+    return `${base}. The search head's certificate is not trusted by this process; a default Splunk install serves a self-signed certificate on 8089. For a lab, set SPLUNK_INSECURE=1 in the MCP's environment to skip verification for Splunk only. Production keeps verification on, with a trusted certificate.`;
   }
   if (code === 'ECONNREFUSED' || code === 'ENOTFOUND' || code === 'EAI_AGAIN') {
     return `${base}. Nothing answered at SPLUNK_HOST; check the host and that the management port (8089 by default) is reachable from this machine.`;

@@ -12,12 +12,17 @@ import { parse as parseYaml } from 'yaml';
 
 import {
   DEFAULT_SPLUNK_DEPLOYMENT,
+  DEFAULT_SPLUNK_HEC_CERTIFICATE,
   SPLUNK_DEPLOYMENTS,
+  SPLUNK_HEC_CERTIFICATES,
   buildReporterPlan,
   splunkCloudHecProblem,
   splunkDeploymentProblem,
+  splunkHecCertificateProblem,
+  splunkHecCertificateWarning,
   type ReporterAdviseArgs,
   type SplunkDeployment,
+  type SplunkHecForwarder,
 } from '../../src/lib/advisor/reporter.js';
 import { SPLUNK_UF_ROUTES, splunkUfDeploymentProblem, splunkUfPlanParts, type SplunkUfPlanOptions } from '../../src/lib/advisor/splunk-uf.js';
 import { searchLines } from '../../src/lib/advisor/splunk-deployment.js';
@@ -239,6 +244,93 @@ test('advise_install: Splunk Cloud asks for the HEC address, then gives the plan
   assert.match(markdown, /curl https:\/\/acme\.splunkcloud\.com:8088\/services\/collector\/event /);
   assert.match(markdown, /```spl\nindex=zz_idx NOT sourcetype=hec_token_check earliest=-60m\n\| head 1\n/);
   assert.doesNotMatch(markdown, /:8089|SPLUNK_HOME/);
+  assert.doesNotMatch(markdown, /curl -k /);
+  const trial = await call({ splunk: { hec_certificate: 'unverified' } });
+  assert.match(trial.markdown, /curl -k https:\/\/acme\.splunkcloud\.com:8088\//);
+  assert.match(trial.markdown, /TLS\.Verify {8}Off/);
+});
+
+test('the certificate of the HEC address: the choice is data, and verification is on unless the caller turns it off', async () => {
+  assert.equal(DEFAULT_SPLUNK_HEC_CERTIFICATE, 'verified');
+  assert.deepEqual(SPLUNK_HEC_CERTIFICATES.map((c) => c.value), ['verified', 'unverified']);
+  for (const { value, label, does } of SPLUNK_HEC_CERTIFICATES) {
+    assert.equal(splunkHecCertificateProblem(value, 'splunk-cloud'), '');
+    assert.ok(label.length <= 25);
+    assert.match(does, /^[A-Z][^.]*\.$/);
+  }
+  assert.match(splunkHecCertificateProblem('off', 'splunk-cloud'), /`verified` or `unverified`/);
+  assert.equal(splunkHecCertificateProblem('verified'), '');
+  const options = (hecCertificate: string) => ({ hecUrl: HEC_URL, compactIndex: 'app_compact', sourcetype: 'app:log', hecCertificate: hecCertificate as 'verified' });
+  for (const forwarder of FORWARDERS) {
+    assert.deepEqual(await cloud(forwarder, { splunk: options('verified') }), await cloud(forwarder), forwarder);
+    assert.doesNotMatch(renderPlan(await cloud(forwarder), 'all'), /curl -k |TLS\.Verify {8}Off|tls_verify_mode none$|^ +insecure_skip_verify: true/m, forwarder);
+    for (const splunkDeployment of [undefined, 'standalone', 'indexer-cluster'] as const) {
+      const refused = await plan(forwarder, { splunkDeployment, splunk: options('unverified') });
+      assert.match(refused.blockers.join(), /Splunk Cloud trial stack only/, forwarder);
+      assert.equal(refused.install.length, 0);
+    }
+    assert.match((await cloud(forwarder, { splunk: options('off') })).blockers.join(), /is not a certificate choice/);
+  }
+});
+
+test('the certificate choice `unverified` is refused for a HEC address on port 443', async () => {
+  const refusal = 'A stack that answers on port 443, the default when the address gives no port, has a certificate that verifies, so `unverified` is only for the port 8088 address of a trial stack.';
+  const at443 = ['https://http-inputs-acme.splunkcloud.com:443', 'https://http-inputs-acme.splunkcloud.com', 'https://http-inputs-acme.splunkcloud.com/services/collector', 'https://http-inputs-acme.splunkcloud.com:0443'];
+  for (const forwarder of HEC_FORWARDERS) {
+    for (const hecUrl of at443) {
+      const splunk = { hecUrl, compactIndex: 'app_compact' };
+      const refused = await cloud(forwarder, { splunk: { ...splunk, hecCertificate: 'unverified' } });
+      assert.deepEqual([refused.blockers, refused.install.length], [[refusal], 0], `${forwarder} ${hecUrl}`);
+      assert.deepEqual((await cloud(forwarder, { splunk: { ...splunk, hecCertificate: 'verified' } })).blockers, []);
+    }
+    const trial = await cloud(forwarder, { splunk: { hecUrl: 'https://acme.splunkcloud.com:8088', compactIndex: 'app_compact', hecCertificate: 'unverified' } });
+    assert.deepEqual(trial.blockers, []);
+    assert.ok(trial.install.length > 0);
+  }
+  for (const hecUrl of at443) assert.equal(splunkHecCertificateProblem('unverified', 'splunk-cloud', hecUrl), refusal);
+  assert.equal(splunkHecCertificateProblem('unverified', 'splunk-cloud', 'https://acme.splunkcloud.com:8088'), '');
+});
+
+test('Splunk Cloud, certificate not verified: the token check and both outputs carry the setting, and nothing else moves', async () => {
+  const setting = { fluentbit: [/TLS\.Verify {8}Off\n/g, 2], fluentd: [/tls_verify_mode none\n/g, 2], 'otel-collector': [/^ +tls:\n +insecure_skip_verify: true\n/gm, 1] } as Record<string, [RegExp, number]>;
+  for (const forwarder of HEC_FORWARDERS) {
+    const splunk = { hecUrl: HEC_URL, compactIndex: 'app_compact', sourcetype: 'app:log' };
+    const [checked, open] = [await cloud(forwarder), await cloud(forwarder, { splunk: { ...splunk, hecCertificate: 'unverified' } })];
+    assert.deepEqual(open.blockers, []);
+    const [pattern, count] = setting[forwarder];
+    const text = values(open);
+    assert.equal([...text.matchAll(pattern)].length, count, forwarder);
+    assert.doesNotMatch(text, /TLS\.Verify {8}On|tls_verify_mode peer/);
+    parseYaml(text);
+    const after = step(open.install, 'Prepare Splunk').handActions!.after;
+    const curls = after.filter((c) => c.startsWith('curl'));
+    assert.deepEqual(curls.map((c) => c.replace('curl -k ', 'curl ')), step(checked.install, 'Prepare Splunk').handActions!.after.filter((c) => c.startsWith('curl')));
+    assert.equal(curls.filter((c) => c.startsWith(`curl -k ${HEC_URL}/`)).length, 2);
+    assert.deepEqual(tokenCheckBlock(after), after);
+    const warning = /The HEC certificate of a Splunk Cloud trial stack cannot be verified, so this plan has verification turned off, with [^ ].*?\. Someone on the network path could pose as the stack and read the token and the log lines\. Use a token that can write only to the two indexes of the trial, send only logs that can be exposed, and delete the token when the trial ends\./g;
+    const flat = (t: string) => t.replace(/\n *# */g, ' ');
+    assert.equal([...flat(after.join('\n')).matchAll(warning)].length, 1, forwarder);
+    assert.equal([...flat(text).matchAll(warning)].length, 1, forwarder);
+    assert.equal([...flat(renderPlan(open, 'all')).matchAll(warning)].length, forwarder === 'otel-collector' ? 2 : 3, forwarder);
+    assert.doesNotMatch(renderPlan(open, 'all').replace(/\n *# */g, ' '), /verif(y|ies) the stack's HEC certificate|trial stack is refused/, forwarder);
+    const scope = 'This plan has been run against a Splunk Cloud trial stack of one node with certificate verification off.';
+    assert.ok(open.notes.includes(scope) && !checked.notes.includes(scope));
+    assert.deepEqual([open.verify, open.teardown, open.notes.filter((n) => n !== scope)], [checked.verify, checked.teardown, checked.notes]);
+    assert.deepEqual(open.install.map((s) => s.title), checked.install.map((s) => s.title));
+  }
+  const collector = parseYaml(values(await cloud('otel-collector', { splunk: { hecUrl: HEC_URL, compactIndex: 'a', hecCertificate: 'unverified' } }))) as { config: { exporters: Record<string, { tls?: unknown }> } };
+  assert.deepEqual(collector.config.exporters['splunk_hec/tenx'].tls, { insecure_skip_verify: true });
+});
+
+test('the warning of the choice `unverified` is the text that the plan of each forwarder prints', async () => {
+  for (const forwarder of ['fluentbit', 'fluentd', 'otel-collector'] as SplunkHecForwarder[]) {
+    const warning = splunkHecCertificateWarning(forwarder);
+    assert.ok(warning.startsWith('The HEC certificate of a Splunk Cloud trial stack cannot be verified'));
+    const open = await cloud(forwarder, { splunk: { hecUrl: HEC_URL, compactIndex: 'app_compact', hecCertificate: 'unverified' } });
+    const printed = forwarder === 'otel-collector' ? values(open).replace(/\n *# */g, ' ') : open.install.map((s) => s.rationale).join('\n');
+    assert.equal(printed.split(warning).length, 2, forwarder);
+    if (forwarder === 'otel-collector') assert.match(values(open), /# .*tls: \{ insecure_skip_verify: true \} here/);
+  }
 });
 
 const UF: SplunkUfPlanOptions = { placement: 'per-host', logPath: '/var/log/shop/shop.log', compactIndex: 'app_compact', sourcetype: 'shop:app' };

@@ -20,6 +20,7 @@ import {
   cloudTeardownStep,
   createHostTokenAction,
   handActionData,
+  hecUnverified,
   isSplunkCloud,
   measuredHourSearch,
   newestEventsSearch,
@@ -99,7 +100,7 @@ export function splunkHecPrepareStep(forwarderLabel: string, splunk: SplunkHecOp
     forwarderLabel === 'Fluentd'
       ? '#    Fluentd keeps the events Splunk refuses for a wrong token and sends them again, so continue once each answer is Success.'
       : `#    ${forwarderLabel} drops the events Splunk refuses for a wrong token or index, so continue once each answer is Success.`;
-  if (isSplunkCloud(splunk)) return cloudHecPrepareStep(forwarderLabel, index, cloudHec(splunk), refused);
+  if (isSplunkCloud(splunk)) return cloudHecPrepareStep(forwarderLabel, index, cloudHec(splunk), refused, hecUnverified(splunk));
   const tokenIndexes = compactIndex
     ? `The ${forwarderLabel} outputs name both indexes, so the token must be allowed to write to each.`
     : `The ${forwarderLabel} output for compact events sets no index, so Splunk puts them in the token's default index.`;

@@ -87,6 +87,63 @@ export function cloudHec(opts: { deployment?: SplunkDeployment; hecUrl?: string 
 
 export const isSplunkCloud = (opts: { deployment?: SplunkDeployment } | undefined): boolean => opts?.deployment === 'splunk-cloud';
 
+// ── The certificate of the HEC address ──
+
+/** Whether a sender can verify the certificate of the stack's HEC address. */
+export type SplunkHecCertificate = 'verified' | 'unverified';
+
+export const DEFAULT_SPLUNK_HEC_CERTIFICATE: SplunkHecCertificate = 'verified';
+
+/** The choice as data: a label and one sentence on what it means for the plan. */
+export const SPLUNK_HEC_CERTIFICATES: ReadonlyArray<{ value: SplunkHecCertificate; label: string; does: string }> = [
+  {
+    value: 'verified',
+    label: 'Verify the certificate',
+    does: 'The token check and the outputs verify the certificate of the HEC address, and send nothing when it cannot be verified.',
+  },
+  {
+    value: 'unverified',
+    label: 'Trial stack, not verified',
+    does: 'The token check and the outputs send without checking that the address is the stack, so use a token that can write only to the two trial indexes.',
+  },
+];
+
+/** Why a value cannot be the certificate choice of a plan, or an empty string when it can. `hecUrl` is the HEC address of the stack. */
+export function splunkHecCertificateProblem(certificate: string, deployment: string = DEFAULT_SPLUNK_DEPLOYMENT, hecUrl?: string): string {
+  if (!SPLUNK_HEC_CERTIFICATES.some((c) => c.value === certificate)) {
+    return `${JSON.stringify(certificate)} is not a certificate choice: use ${SPLUNK_HEC_CERTIFICATES.map((c) => `\`${c.value}\``).join(' or ')}.`;
+  }
+  if (certificate === 'unverified' && deployment !== 'splunk-cloud') return 'The certificate choice `unverified` is for a Splunk Cloud trial stack only.';
+  if (certificate === 'unverified' && hecUrl !== undefined && Number(parseHecAddress(hecUrl)?.port) === 443) {
+    return 'A stack that answers on port 443, the default when the address gives no port, has a certificate that verifies, so `unverified` is only for the port 8088 address of a trial stack.';
+  }
+  return '';
+}
+
+/** The forwarders whose plan sends to the HEC address of the stack. */
+export type SplunkHecForwarder = 'fluentbit' | 'fluentd' | 'otel-collector';
+
+/** The setting that turns verification off, as the plan of each forwarder names it. */
+export const UNVERIFIED_HEC_SETTING: Readonly<Record<SplunkHecForwarder, string>> = {
+  fluentbit: '`TLS.Verify Off` in both outputs',
+  fluentd: '`tls_verify_mode none` in both outputs',
+  'otel-collector': 'tls: { insecure_skip_verify: true } here',
+};
+
+const unverifiedWarning = (setting: string): string =>
+  `The HEC certificate of a Splunk Cloud trial stack cannot be verified, so this plan has verification turned off, with ${setting}. ` +
+  'Someone on the network path could pose as the stack and read the token and the log lines. ' +
+  'Use a token that can write only to the two indexes of the trial, send only logs that can be exposed, and delete the token when the trial ends.';
+
+/** The warning of the choice `unverified`, as the plan of the forwarder prints it. */
+export function splunkHecCertificateWarning(forwarder: SplunkHecForwarder): string {
+  return unverifiedWarning(UNVERIFIED_HEC_SETTING[forwarder]);
+}
+
+/** True where the plan sends to a Splunk Cloud stack without verifying its certificate. */
+export const hecUnverified = (opts: { deployment?: SplunkDeployment; hecCertificate?: SplunkHecCertificate } | undefined): boolean =>
+  isSplunkCloud(opts) && opts?.hecCertificate === 'unverified';
+
 // ── Actions in Splunk Web ──
 
 /**
@@ -247,15 +304,19 @@ export function handActionStep(o: { title: string; rationale: string; actions: C
   };
 }
 
-/** Which connections check the HEC certificate, and what follows on a trial stack. `verifies` is a subject with its verb. */
-export function trialCertificate(verifies: string): string {
+/**
+ * Which connections check the HEC certificate, and what follows on a trial stack. `verifies` is a subject with its verb.
+ * `off` names the setting of an unverified plan, which turns the check off.
+ */
+export function trialCertificate(verifies: string, off: string | false = false): string {
+  if (off) return unverifiedWarning(off);
   return `${verifies} the stack's HEC certificate. The HEC certificate of a Splunk Cloud trial stack cannot be verified, so the connection to a trial stack is refused.`;
 }
 
-/** The same text as wrapped comment lines of a configuration file. */
-export function trialCertificateComment(verifies: string, indent = ''): string {
+/** The same text as wrapped comment lines of a configuration file. A setting in braces stays on one line. */
+export function trialCertificateComment(verifies: string, indent = '', off: string | false = false): string {
   const lines: string[] = [];
-  for (const word of trialCertificate(verifies).split(' ')) {
+  for (const word of trialCertificate(verifies, off).split(/ (?!\{|[^{}]*\})/)) {
     const last = lines.at(-1);
     if (last !== undefined && last.length + word.length < 76) lines[lines.length - 1] = `${last} ${word}`;
     else lines.push(word);
@@ -264,14 +325,14 @@ export function trialCertificateComment(verifies: string, indent = ''): string {
 }
 
 /** The token check against the stack's HEC address, one request for each index. Without a compact index, the first goes to the default index of the token. */
-export function cloudTokenCheck(hec: HecAddress | undefined, compactIndex: string | undefined, closing: string): string[] {
+export function cloudTokenCheck(hec: HecAddress | undefined, compactIndex: string | undefined, closing: string, unverified = false): string[] {
   const base = hec?.base ?? '<HEC address>';
   return [
     `# Check the token before the install, with the token in place of <HEC token>. Each answer is {"text":"Success","code":0}:`,
-    ...trialCertificate('These commands and the forwarder verify').split(/(?<=\.) /).map((sentence) => `#    ${sentence}`),
+    ...trialCertificate('These commands and the forwarder verify', unverified && '-k on the command').split(/(?<=\.) /).map((sentence) => `#    ${sentence}`),
     ...[compactIndex, 'tenx_dml'].map(
       (index) =>
-        `curl ${base}/services/collector/event -H "Authorization: Splunk <HEC token>" -d '{"event":"token check","sourcetype":"hec_token_check"${index ? `,"index":"${index}"` : ''}}'`,
+        `curl ${unverified ? '-k ' : ''}${base}/services/collector/event -H "Authorization: Splunk <HEC token>" -d '{"event":"token check","sourcetype":"hec_token_check"${index ? `,"index":"${index}"` : ''}}'`,
     ),
     closing,
   ];
@@ -281,14 +342,14 @@ export const CLOUD_TOKEN_CHECK_LABEL = 'Check the token, in a terminal that reac
 export const HOST_TOKEN_CHECK_LABEL = 'Check the token, on the Splunk instance';
 
 /** Prepare Splunk Cloud for a forwarder that sends with the HEC token written in its values. */
-export function cloudHecPrepareStep(sender: string, compactIndex: string, hec: HecAddress | undefined, closing: string): PlanStep {
+export function cloudHecPrepareStep(sender: string, compactIndex: string, hec: HecAddress | undefined, closing: string, unverified = false): PlanStep {
   return handActionStep({
     title: 'Prepare Splunk',
     rationale:
       `Splunk needs the Log10x App, two indexes and an HEC token before ${sender} sends to it. ` +
       'Set them up in Splunk Web as an admin of the stack, then check the token.',
     actions: [createIndexesAction(compactIndex), installAppAction(), createTokenAction(compactIndex), setMacroAction(compactIndex)],
-    after: cloudTokenCheck(hec, compactIndex.startsWith('<') ? undefined : compactIndex, closing),
+    after: cloudTokenCheck(hec, compactIndex.startsWith('<') ? undefined : compactIndex, closing, unverified),
     afterLabel: CLOUD_TOKEN_CHECK_LABEL,
   });
 }

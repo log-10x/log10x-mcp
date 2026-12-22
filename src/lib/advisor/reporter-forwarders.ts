@@ -85,7 +85,7 @@ import {
   collectorSplunkTrailingModules,
 } from './collector-splunk.js';
 import { SEARCH_HEAD_CERTIFICATE_COMMENT, splunkHecPrepareStep, splunkResultProbe } from './splunk-hec-plan.js';
-import { allExpandedSearch, cloudHec, cloudResultProbe, isSplunkCloud, trialCertificateComment, webProbe } from './splunk-deployment.js';
+import { allExpandedSearch, cloudHec, cloudResultProbe, hecUnverified, isSplunkCloud, trialCertificateComment, webProbe } from './splunk-deployment.js';
 import type { VerifyProbe } from './types.js';
 
 export type OutputDestination = 'mock' | 'elasticsearch' | 'splunk' | 'datadog' | 'cloudwatch';
@@ -3240,7 +3240,7 @@ function renderFluentBitDestinationOutput(
     const fields = [...(splunk?.sourcetype ? ['tenx_sourcetype'] : []), SPLUNK_TIME_FIELD, ...SPLUNK_K8S_FIELDS]
       .map((f) => `        event_field       ${f} $${f}`)
       .join('\n');
-    return `${cloud ? `${trialCertificateComment('Both Splunk outputs of Fluent Bit verify', '    ')}` : `    # For a lab HEC with Splunk's default self-signed certificate, set
+    return `${cloud ? `${trialCertificateComment('Both Splunk outputs of Fluent Bit verify', '    ', hecUnverified(splunk) && 'TLS.Verify Off in both Splunk outputs')}` : `    # For a lab HEC with Splunk's default self-signed certificate, set
     # TLS.Verify Off in both Splunk outputs. Production keeps On.`}
     # Fluent Bit sends a batch again after a connection error, a 408, a 429 or a 5xx.
     # It drops a batch HEC refuses with another 4xx, such as 403 for a bad token.
@@ -3252,7 +3252,7 @@ function renderFluentBitDestinationOutput(
         Host              ${host}
         Port              ${port}
         TLS               On
-        TLS.Verify        On
+        TLS.Verify        ${hecUnverified(splunk) ? 'Off' : 'On'}
         Splunk_Token      ${token}
         event_index       tenx_dml
         event_sourcetype  tenx_dml_raw_json
@@ -3268,7 +3268,7 @@ function renderFluentBitDestinationOutput(
         Host              ${host}
         Port              ${port}
         TLS               On
-        TLS.Verify        On
+        TLS.Verify        ${hecUnverified(splunk) ? 'Off' : 'On'}
         Splunk_Token      ${token}${compactIndex ? `
         event_index       ${compactIndex}` : ''}
         event_sourcetype  tenx_encoded
@@ -3394,12 +3394,12 @@ ${limits.map((l) => `    ${l}`).join('\n')}
 }
 
 /** The body of a Fluentd `<match>` that posts HEC event envelopes with the built-in http output. */
-function fluentdHecOutput(id: string, outputHost?: string, splunkHecToken?: string, cloudBase?: string): string {
+function fluentdHecOutput(id: string, outputHost?: string, splunkHecToken?: string, cloudBase?: string, unverified = false): string {
   return `@type http
   endpoint ${cloudBase ?? `https://${outputHost ?? 'splunk-hec.example.com'}:8088`}/services/collector/event
   headers {"Authorization":"Splunk ${splunkHecToken ?? 'REPLACE_WITH_HEC_TOKEN'}"}
   content_type application/json
-  tls_verify_mode peer
+  tls_verify_mode ${unverified ? 'none' : 'peer'}
   retryable_response_codes 401,403,429,500,502,503,504
   <format>
     @type json
@@ -3463,10 +3463,10 @@ ${fluentdDiskBuffer(FLUENTD_DESTINATION_ID, '5s')}
       )
       .join('\n');
     const fields = [...(splunk?.sourcetype ? ['tenx_sourcetype'] : []), SPLUNK_TIME_FIELD, ...SPLUNK_K8S_FIELDS].map((f) => `"${f}"`).join(', ');
-    const hec = (id: string) => fluentdHecOutput(id, outputHost, splunkHecToken, cloudHec(splunk)?.base);
+    const hec = (id: string) => fluentdHecOutput(id, outputHost, splunkHecToken, cloudHec(splunk)?.base, hecUnverified(splunk));
     return `# Both outputs post to Splunk's HTTP Event Collector (HEC) with Fluentd's
 ${isSplunkCloud(splunk) ? `# built-in http output.
-${trialCertificateComment('Both Splunk outputs of Fluentd verify')}` : `# built-in http output. For a lab HEC with Splunk's default self-signed
+${trialCertificateComment('Both Splunk outputs of Fluentd verify', '', hecUnverified(splunk) && 'tls_verify_mode none in both')}` : `# built-in http output. For a lab HEC with Splunk's default self-signed
 # certificate, set tls_verify_mode none in both. Production keeps peer.`}
 
 # Template records go to tenx_dml, where the Log10x App reads them.

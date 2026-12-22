@@ -88,7 +88,7 @@ import {
 import { SPLUNK_FIELD_PROFILES, type CriblPlanOptions, type SplunkFieldProfile } from '../lib/advisor/cribl.js';
 import { COLLECTOR_SPLUNK_REFUSED_PROFILES, type CollectorSplunkOptions } from '../lib/advisor/collector-splunk.js';
 import { splunkHecProfileProblem, type SplunkHecOptions } from '../lib/advisor/splunk-hec-plan.js';
-import { SPLUNK_DEPLOYMENTS, type SplunkDeployment } from '../lib/advisor/splunk-deployment.js';
+import { SPLUNK_DEPLOYMENTS, SPLUNK_HEC_CERTIFICATES, type SplunkDeployment, type SplunkHecCertificate } from '../lib/advisor/splunk-deployment.js';
 import {
   SPLUNK_UF_HOST_OS,
   SPLUNK_UF_PLACEMENTS,
@@ -278,6 +278,10 @@ export const adviseInstallSchema = {
         .regex(/^https?:\/\/\S+$/, 'an http(s) URL')
         .optional()
         .describe('The HTTP Event Collector endpoint, such as `https://splunk.example.com:8088/services/collector`. With `splunk_deployment: "splunk-cloud"`, the whole address of the stack, which a trial stack has as `https://<stack>.splunkcloud.com:8088`.'),
+      hec_certificate: z
+        .enum(SPLUNK_HEC_CERTIFICATES.map((c) => c.value) as [SplunkHecCertificate, ...SplunkHecCertificate[]])
+        .optional()
+        .describe('Whether the plan checks the certificate of `hec_url`. `verified`, the default, checks it. `unverified` skips the check, and is only for a Splunk Cloud stack that the user says is a trial; an address on port 443, or with no port, is refused.'),
       compact_index: z
         .string()
         .regex(/^[a-z0-9][a-z0-9_-]*$/, 'a Splunk index name')
@@ -1771,6 +1775,7 @@ export async function executeAdviseInstall(
       ? {
           ...(prior?.splunk ?? {}),
           ...(args.splunk.hec_url !== undefined ? { hecUrl: args.splunk.hec_url } : {}),
+          ...(args.splunk.hec_certificate !== undefined ? { hecCertificate: args.splunk.hec_certificate } : {}),
           ...(args.splunk.compact_index !== undefined ? { compactIndex: args.splunk.compact_index } : {}),
           ...(args.splunk.sourcetype !== undefined ? { sourcetype: args.splunk.sourcetype } : {}),
           ...(args.splunk.field_profile !== undefined ? { fieldProfile: args.splunk.field_profile } : {}),
