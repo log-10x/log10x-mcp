@@ -87,8 +87,7 @@ import {
   splunkIndexProblem,
   splunkSourcetypeProblem,
   splunkUfPlacementUrl,
-  splunkUfPlanParts,
-  SPLUNK_UF_PLACEMENTS_WITH_PLAN,
+  splunkUfRecipe,
   type SplunkUfHostOs,
   type SplunkUfPlacement,
 } from '../lib/advisor/splunk-uf.js';
@@ -372,7 +371,7 @@ export const adviseInstallSchema = {
         .describe('heavy-forwarder: minutes a read file stays before the clean-up jobs delete it. Default 1440.'),
     })
     .optional()
-    .describe('With `forwarder: "splunk-uf"`: the placement, the host OS and the Splunk values the plan fills in. For per-host, the wizard asks for the log path, the index and the sourcetype it still needs. Refused with another forwarder.'),
+    .describe('With `forwarder: "splunk-uf"`: the placement, the host OS and the Splunk values the plan fills in. On Linux the wizard asks for the values the placement still needs: the log path, the index and the sourcetype for per-host; the sourcetype and its index for heavy-forwarder. Refused with another forwarder.'),
   k8s_team_label: z
     .string()
     .optional()
@@ -532,6 +531,14 @@ const QUESTION_META: Record<QuestionId, { headline: string; answer_field: string
   'splunk-uf-sourcetype': {
     headline: 'Splunk Universal Forwarder, Q5: the sourcetype the log\'s events have when sent raw.',
     answer_field: 'splunk_uf.sourcetype',
+  },
+  'splunk-uf-hf-sourcetype': {
+    headline: 'Splunk Universal Forwarder, Q3: the sourcetype the heavy forwarder routes to the Receiver.',
+    answer_field: 'splunk_uf.sourcetype',
+  },
+  'splunk-uf-hf-index': {
+    headline: 'Splunk Universal Forwarder, Q4: the index the Universal Forwarders give that sourcetype.',
+    answer_field: 'splunk_uf.compact_index',
   },
 };
 
@@ -960,9 +967,9 @@ function hostEstateSnapshot(): DiscoverySnapshot {
 }
 
 /**
- * The Splunk Universal Forwarder path: the placement, then the host OS for a
- * placement in SPLUNK_UF_PLACEMENTS_WITH_PLAN, then the host-side plan of the
- * docs recipe or the docs link for that placement.
+ * The Splunk Universal Forwarder path: the placement, then the host OS, then on
+ * Linux the values the placement needs and the host-side plan of the docs
+ * recipe; on Windows the docs link of the placement.
  */
 function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): StructuredOutput {
   if (args.app === 'reporter') {
@@ -981,9 +988,11 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
       ].join('\n'),
     });
   }
-  const prior = getWizardSession(snapshotId)?.splunkUf ?? {};
+  const session = getWizardSession(snapshotId)?.splunkUf ?? {};
   const a = args.splunk_uf ?? {};
-  const problems: Record<PerHostValue['key'], string | undefined> = {
+  // The host OS and the values mean different things in each placement, so a new placement starts from the placement alone.
+  const prior = a.placement && session.placement && a.placement !== session.placement ? {} : session;
+  const problems: Record<SplunkUfValue['key'], string | undefined> = {
     logPath: a.log_path !== undefined ? perHostLogPathProblem(a.log_path) : undefined,
     compactIndex: a.compact_index !== undefined ? splunkIndexProblem(a.compact_index) : undefined,
     sourcetype: a.sourcetype !== undefined ? splunkSourcetypeProblem(a.sourcetype) : undefined,
@@ -999,10 +1008,11 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
   };
   const uf: NonNullable<WizardSession['splunkUf']> = { ...prior };
   for (const [k, v] of Object.entries(given)) if (v !== undefined) (uf as Record<string, unknown>)[k] = v;
-  for (const v of PER_HOST_VALUES) if (problems[v.key]) delete uf[v.key];
+  for (const k of ['logPath', 'compactIndex', 'sourcetype'] as const) if (problems[k]) delete uf[k];
   updateWizardSession(snapshotId, { splunkUf: uf });
-  const refused = PER_HOST_VALUES.find((v) => problems[v.key]);
-  if (refused) return perHostValueQuestion(snapshotId, refused, problems[refused.key]);
+  const values = uf.placement === 'heavy-forwarder' ? HEAVY_FORWARDER_VALUES : PER_HOST_VALUES;
+  const refused = values.find((v) => problems[v.key]);
+  if (refused) return splunkUfValueQuestion(snapshotId, refused, problems[refused.key]);
 
   if (!uf.placement) {
     return wizardReturn({
@@ -1042,7 +1052,7 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
       },
     });
   }
-  if (!uf.hostOs && SPLUNK_UF_PLACEMENTS_WITH_PLAN.has(uf.placement)) {
+  if (!uf.hostOs) {
     const where = uf.placement === 'per-host' ? 'the application hosts' : 'the heavy forwarder\'s host';
     return wizardReturn({
       mode: 'next_question',
@@ -1067,16 +1077,16 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
     });
   }
 
-  const missing = PER_HOST_VALUES.find((v) => !uf[v.key]);
-  if (uf.placement === 'per-host' && uf.hostOs === 'linux' && missing) {
-    return perHostValueQuestion(snapshotId, missing);
+  const missing = values.find((v) => !uf[v.key]);
+  if (uf.hostOs === 'linux' && missing) {
+    return splunkUfValueQuestion(snapshotId, missing);
   }
 
   const placement = uf.placement;
   const url = splunkUfPlacementUrl(placement);
   const parts =
     uf.hostOs === 'linux'
-      ? splunkUfPlanParts({
+      ? splunkUfRecipe({
           placement,
           compactIndex: uf.compactIndex,
           sourcetype: uf.sourcetype,
@@ -1086,10 +1096,8 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
         })
       : undefined;
   const blockers: string[] = [];
-  if (uf.hostOs === 'windows') {
+  if (!parts) {
     blockers.push(`The wizard writes the plan for Linux hosts. For Windows hosts, follow the docs page: ${url}`);
-  } else if (!parts) {
-    blockers.push(`The wizard links the docs page for the ${placement} placement and writes no files: ${url}`);
   }
   const plan: AdvisePlan = {
     app: 'receiver',
@@ -1118,7 +1126,7 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
   });
 }
 
-interface PerHostValue {
+interface SplunkUfValue {
   key: 'logPath' | 'compactIndex' | 'sourcetype';
   id: QuestionId;
   field: string;
@@ -1127,7 +1135,7 @@ interface PerHostValue {
   example: string;
 }
 
-const PER_HOST_VALUES: PerHostValue[] = [
+const PER_HOST_VALUES: SplunkUfValue[] = [
   {
     key: 'logPath',
     id: 'splunk-uf-log-path',
@@ -1154,8 +1162,27 @@ const PER_HOST_VALUES: PerHostValue[] = [
   },
 ];
 
-/** A per-host value asked as a question, with the reason the value given was refused. */
-function perHostValueQuestion(snapshotId: string, q: PerHostValue, problem?: string): StructuredOutput {
+const HEAVY_FORWARDER_VALUES: SplunkUfValue[] = [
+  {
+    key: 'sourcetype',
+    id: 'splunk-uf-hf-sourcetype',
+    field: 'sourcetype',
+    heading: 'the sourcetype to route',
+    text: 'Which sourcetype does the heavy forwarder route to the Receiver?',
+    example: 'XmlWinEventLog',
+  },
+  {
+    key: 'compactIndex',
+    id: 'splunk-uf-hf-index',
+    field: 'compact_index',
+    heading: 'the index of the sourcetype',
+    text: 'Which index do the Universal Forwarders give that sourcetype? The route takes the events of that index, and the compact events stay in it.',
+    example: 'wineventlog',
+  },
+];
+
+/** A value the placement's plan needs, asked as a question, with the reason the value given was refused. */
+function splunkUfValueQuestion(snapshotId: string, q: SplunkUfValue, problem?: string): StructuredOutput {
   return wizardReturn({
     mode: 'next_question',
     ok: false,
@@ -2176,7 +2203,9 @@ type QuestionId =
   | 'splunk-uf-host-os'
   | 'splunk-uf-log-path'
   | 'splunk-uf-compact-index'
-  | 'splunk-uf-sourcetype';
+  | 'splunk-uf-sourcetype'
+  | 'splunk-uf-hf-sourcetype'
+  | 'splunk-uf-hf-index';
 
 /**
  * Structured rendering of the wizard's next question. The agent uses

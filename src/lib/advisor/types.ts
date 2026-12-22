@@ -32,6 +32,8 @@ export interface PlanFile {
    * automatically; the script itself is still emitted verbatim.
    */
   executable?: boolean;
+  /** Where the file goes when a step offers files for alternative setups, such as `Standalone instance`. */
+  label?: string;
 }
 
 /** A single step the user (or a subagent) should execute. */
@@ -41,6 +43,8 @@ export interface PlanStep {
   rationale: string;
   /** Commands to run, in order. Each is a shell string the user pastes verbatim. */
   commands: string[];
+  /** Commands for one of several setups, each rendered as its own block under its label, after `commands`. */
+  commandGroups?: Array<{ label: string; commands: string[] }>;
   /**
    * Optional single config blob to write to disk. The command list may
    * reference the resulting filename. Most steps emit at most one file;
