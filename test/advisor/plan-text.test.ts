@@ -88,7 +88,7 @@ for (const fw of SPLUNK_FORWARDERS) {
       assert.doesNotMatch(t, /Reporter/, t);
     }
     const ns = plan.install.find((s) => s.title === 'Create the Kubernetes namespace');
-    assert.match(ns?.rationale ?? '', /^Creates the namespace `logging` for the .+ pods and the Log10x Receiver, which runs in each of them\./);
+    assert.match(ns?.rationale ?? '', /^The .+ pods run in the namespace `logging`, each with the Log10x Receiver in it\./);
   });
 
   test(`${fw} to Splunk: reader text carries no tool wording or name variants`, async () => {
@@ -104,8 +104,8 @@ for (const fw of SPLUNK_FORWARDERS) {
     const plan = await splunkPlan(fw);
     const seed = plan.install.find((s) => s.title === RECEIVER_POLICY_STEP_TITLE);
     assert.ok(seed);
-    assert.match(seed!.rationale, /^Creates the ConfigMap `log10x-action-intent`, without which the Log10x Receiver in the .+ pods does not start\./);
-    assert.match(seed!.rationale, /A Role lets the pods in `logging` read it, and the placeholder row in it limits no service, so every event passes and is compacted\./);
+    assert.match(seed!.rationale, /^The Log10x Receiver needs a policy to start, and the placeholder policy limits no service, so every event passes and is compacted\./);
+    assert.match(seed!.rationale, /The ConfigMap `log10x-action-intent` stores the policy, and a Role lets the pods in `logging` read it\./);
     assert.doesNotMatch(seed!.commands.join('\n'), /log10x_configure_engine/);
     assert.match(seed!.commands.join('\n'), /tenx-seed,1::install seed\n/);
   });
@@ -114,12 +114,12 @@ for (const fw of SPLUNK_FORWARDERS) {
     const plan = await splunkPlan(fw);
     const all = plan.teardown.flatMap((s) => s.commands).join('\n');
     assert.doesNotMatch(all, /-credentials/);
-    const del = plan.teardown.find((s) => s.title === 'Delete what the plan created')!;
+    const del = plan.teardown.find((s) => s.title === 'Delete the cluster objects the plan created')!;
     assert.ok(del.commands.includes('kubectl -n logging delete configmap log10x-action-intent --ignore-not-found'));
     assert.ok(del.commands.includes('kubectl -n logging delete role,rolebinding log10x-policy-reader --ignore-not-found'));
     const alias = plan.install[0].commands[0].split(' ')[3];
     assert.ok(del.commands.includes(`helm repo remove ${alias}`), del.commands.join('\n'));
-    const check = plan.teardown.find((s) => s.title === 'Verify nothing remains')!.commands;
+    const check = plan.teardown.find((s) => s.title === 'Verify the release and its objects are gone')!.commands;
     assert.ok(check.some((c) => c.includes('configmap/log10x-action-intent role/log10x-policy-reader rolebinding/log10x-policy-reader') && c.endsWith('--ignore-not-found')));
     assert.ok(check.includes(`helm repo list 2>/dev/null | awk '$1 == "${alias}"'`));
     const created = plan.install.flatMap((s) => s.commands).flatMap((c) => [...c.matchAll(/kubectl create secret generic (\S+)/g)].map((m) => m[1]));
@@ -138,7 +138,7 @@ for (const fw of SPLUNK_FORWARDERS) {
 
 test('otel-collector to Splunk: teardown deletes the HEC token Secret its install creates', async () => {
   const plan = await splunkPlan('otel-collector');
-  const del = plan.teardown.find((s) => s.title === 'Delete what the plan created')!;
+  const del = plan.teardown.find((s) => s.title === 'Delete the cluster objects the plan created')!;
   assert.ok(del.commands.includes('kubectl -n logging delete secret splunk-hec-token --ignore-not-found'), del.commands.join('\n'));
 });
 
@@ -147,7 +147,7 @@ test('a license Secret the install creates is deleted in teardown, and none is d
     snapshot: snapshot(), app: 'receiver', forwarder: 'fluentbit', releaseName: 'tenx-lab', namespace: 'logging',
     destination: 'mock', licenseJwt: 'eyJ.test.jwt', isDemoLicense: false, backends: [],
   });
-  const del = withJwt.teardown.find((s) => s.title === 'Delete what the plan created')!;
+  const del = withJwt.teardown.find((s) => s.title === 'Delete the cluster objects the plan created')!;
   assert.ok(del.commands.includes('kubectl -n logging delete secret log10x-license --ignore-not-found'), del.commands.join('\n'));
   const builtin = await buildReporterPlan({
     snapshot: snapshot(), app: 'receiver', forwarder: 'fluentbit', releaseName: 'tenx-lab', namespace: 'logging', destination: 'mock', builtinLicense: true, backends: [],
@@ -241,7 +241,7 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
   test(`${fw} to Splunk: the result probe pins the searches and keeps its question to one sentence`, async () => {
     const plan = await splunkPlan(fw);
     const result = plan.verify.find((v) => v.name === 'splunk-result')!;
-    assert.equal(result.question, 'How much smaller is the last hour of events in Splunk? The result also shows how many bytes Splunk counted against the license.');
+    assert.equal(result.question, 'How much smaller is the last hour of events in Splunk? The last row reads `measured`, and `events_smaller_pct` gives the answer in percent. `license_bytes` is what Splunk counted against the license.');
     assert.ok(result.commands.some((c) => /^# Expected: one row whose verdict reads measured, with compact_chars, .+ beside original_chars, /.test(c)));
     assert.ok(result.commands.some((c) => /^# A short run counts every template record in full, .+ can be below zero/.test(c)));
     const re = new RegExp(result.expectOutput!);
@@ -387,7 +387,7 @@ test('the teardown of an upgrade rolls the release back and uninstalls nothing',
   assert.doesNotMatch(teardown, /uninstall|delete pvc/);
   assert.ok(!plan.teardown.flatMap((s) => s.commands).some((c) => c.startsWith('helm repo remove')));
   const seed = plan.install.find((s) => s.title === RECEIVER_POLICY_STEP_TITLE);
-  assert.match(seed!.rationale, /^Creates the ConfigMap `log10x-action-intent`, without which the Log10x Receiver in the Fluent Bit pods does not start\./);
+  assert.match(seed!.rationale, /^The Log10x Receiver needs a policy to start/);
 });
 
 test('advise_install: a Fluent Bit Receiver with log_destination splunk gets the Splunk compact plan', async () => {

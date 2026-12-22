@@ -2753,7 +2753,7 @@ ${fromTenx}
           },
           {
             name: 'splunk-hec-failed',
-            question: `Has Splunk refused none of the records ${COLLECTOR_SPLUNK_EXPORTER} sent?`,
+            question: `Did Splunk accept every record the Collector sent? The result reads \`no failed records\`. The count of failed records comes from the \`${COLLECTOR_SPLUNK_EXPORTER}\` exporter.`,
             commands: [
               '# Splunk refuses template records here when the token does not allow tenx_dml.',
               `${collectorMetrics} | awk '/exporter="splunk_hec\\/tenx"/ { seen = 1 } /^otelcol_exporter_send_failed_log_records/ && /exporter="splunk_hec\\/tenx"/ && $NF > 0 { failed = 1 } END { print (seen ? (failed ? "failed records" : "no failed records") : "no exporter metrics") }'`,
@@ -2763,7 +2763,7 @@ ${fromTenx}
           },
           {
             name: 'splunk-expanded',
-            question: 'Does the `tx` search macro return every original event? The Log10x App\'s macro rebuilds each one from its compact event, and the result reads `all expanded`.',
+            question: 'Does the `tx` search macro return every original event? The result reads `all expanded`. The Log10x App\'s macro rebuilds each original event from its compact one.',
             commands: [
               '# The app loads new template records every five minutes, so this reads the events of the last hour that are at least ten minutes old: run it ten minutes after the first events.',
               '# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; curl asks for the password.',
@@ -2784,7 +2784,7 @@ ${fromTenx}
           // Last, so the plan ends on the result of the test.
           {
             name: 'splunk-result',
-            question: 'How much smaller is the last hour of events in Splunk? The result also shows how many bytes Splunk counted against the license.',
+            question: 'How much smaller is the last hour of events in Splunk? The last row reads `measured`, and `events_smaller_pct` gives the answer in percent. `license_bytes` is what Splunk counted against the license.',
             commands: [
               '# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; each of the two searches asks for the password.',
               '# The first shows the newest compact event beside the newest event `tx` rebuilds. The second prints one row for the last hour.',

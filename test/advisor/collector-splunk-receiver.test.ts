@@ -338,9 +338,9 @@ test('Receiver plans: teardown deletes the policy ConfigMap, Role and RoleBindin
   ];
   const named = 'configmap/log10x-action-intent role/log10x-policy-reader rolebinding/log10x-policy-reader';
   for (const plan of [await collectorPlan(), await collectorPlan({ destination: 'mock', optimize: false })]) {
-    const cmds = plan.teardown.find((s) => s.title === 'Delete what the plan created')!.commands;
+    const cmds = plan.teardown.find((s) => s.title === 'Delete the cluster objects the plan created')!.commands;
     for (const c of deletes) assert.ok(cmds.includes(c), cmds.join('\n'));
-    const check = plan.teardown.find((s) => s.title === 'Verify nothing remains')!.commands;
+    const check = plan.teardown.find((s) => s.title === 'Verify the release and its objects are gone')!.commands;
     assert.ok(check.some((c) => c.includes(named) && c.endsWith('--ignore-not-found')), check.join('\n'));
   }
   const reporter = await collectorPlan({ app: 'reporter', destination: undefined, optimize: false });
@@ -495,7 +495,7 @@ test('otel-collector to Splunk: a result probe shows one compact event beside it
   ]);
   assert.equal(probe!.expectOutput, 'measured');
   assert.doesNotMatch(probe!.question, /What did the test save|curl asks/);
-  assert.equal(probe!.question, 'How much smaller is the last hour of events in Splunk? The result also shows how many bytes Splunk counted against the license.');
+  assert.equal(probe!.question, 'How much smaller is the last hour of events in Splunk? The last row reads `measured`, and `events_smaller_pct` gives the answer in percent. `license_bytes` is what Splunk counted against the license.');
   const comment = probe!.commands.filter((l) => l.startsWith('# ')).join('\n');
   for (const column of ['original_chars', 'compact_chars', 'template_chars', 'license_bytes', 'events_smaller_pct', 'smaller_pct_with_templates']) {
     assert.match(comment, new RegExp(column), column);
@@ -527,7 +527,7 @@ test('otel-collector to Splunk: reader-facing text glosses its terms and names e
   const app = mine.find((s) => s.title === 'Install the Log10x App')!.rationale;
   assert.match(app, /^The Log10x App from Splunkbase rebuilds the original events/);
   const expanded = plan.verify.find((p) => p.name === 'splunk-expanded')!.question;
-  assert.match(expanded, /`tx` search macro .+\? The Log10x App's macro rebuilds/);
+  assert.match(expanded, /`tx` search macro .+\? .+ The Log10x App's macro rebuilds/);
   const values = planFiles(plan).find((f) => f.path.endsWith('-values.yaml'))!.contents;
   assert.doesNotMatch(values.split('\n').filter((l) => l.trim().startsWith('#')).join('\n'), /log10x sidecar|the sidecar\b|\bLog10x (listens|answers|returns|is unreachable)/);
 });

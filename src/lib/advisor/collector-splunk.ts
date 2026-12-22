@@ -218,7 +218,7 @@ export function collectorSplunkPlanSteps(
     {
       title: 'Store the HEC token',
       rationale:
-        'Stores the HEC token in the Secret the Collector reads it from, so that the token stays out of the values file. ' +
+        'The Collector reads the HEC token from a Secret, which keeps the token out of the values file. ' +
         'Run the command in your own terminal and paste the HEC token when it waits: it shows nothing, keeps the token out of the terminal history, and creates nothing without a token. ' +
         `The Collector reads the Secret \`${HEC_TOKEN_SECRET}\` as \`SPLUNK_HEC_TOKEN\`, and \`printf '%s'\` leaves off the trailing newline that would make every HEC request fail.`,
       commands: [

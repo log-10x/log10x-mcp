@@ -931,7 +931,7 @@ function buildInstallSteps(opts: {
   if (installMode === 'fresh-release') {
     steps.push({
       title: `Add the ${app === 'reporter' ? 'Log10x' : spec.label.replace(' Collector', '')} Helm repository`,
-      rationale: `Adds the Helm repository that publishes the \`${spec.chartRef}\` chart, so that Helm can install it.`,
+      rationale: `Helm needs the repository that publishes the \`${spec.chartRef}\` chart.`,
       commands: [
         `helm repo add ${spec.helmRepoAlias} ${spec.helmRepo}`,
         `helm repo update`,
@@ -945,7 +945,7 @@ function buildInstallSteps(opts: {
       title: 'Create the Kubernetes namespace',
       rationale:
         app === 'receiver'
-          ? `Creates the namespace \`${namespace}\` for the ${podsOf} pods and the Log10x Receiver, which runs in each of them.`
+          ? `The ${podsOf} pods run in the namespace \`${namespace}\`, each with the Log10x Receiver in it.`
           : `Creates the namespace \`${namespace}\` for the Reporter, a Log10x DaemonSet that reads each node's container logs and publishes metrics.`,
       commands: [`kubectl create namespace ${namespace} --dry-run=client -o yaml | kubectl apply -f -`],
     });
@@ -963,7 +963,7 @@ function buildInstallSteps(opts: {
   if (licenseStep) {
     steps.push({
       title: 'Store the Log10x license in a Secret',
-      rationale: `Stores the license of the Log10x ${appTitle} in a Secret, so that the license stays out of the values file. To keep the license JWT out of terminal history, write it to a file with \`umask 077\` and use \`--from-file=${licenseSecretKey}=<path>\` instead.`,
+      rationale: `A Secret keeps the license of the Log10x ${appTitle} out of the values file. To keep the license JWT out of terminal history, write it to a file with \`umask 077\` and use \`--from-file=${licenseSecretKey}=<path>\` instead.`,
       commands: [
         `kubectl create secret generic ${licenseSecretName} \\
   -n ${namespace} \\
@@ -1000,8 +1000,8 @@ function buildInstallSteps(opts: {
     steps.push({
       title: RECEIVER_POLICY_STEP_TITLE,
       rationale:
-        `Creates the ConfigMap \`${POLICY_CONFIGMAP_NAME}\`, without which the Log10x Receiver in the ${podsOf} pods does not start. ` +
-        `A Role lets the pods in \`${namespace}\` read it, and the placeholder row in it limits no service${seedEffect}.`,
+        `The Log10x Receiver needs a policy to start, and the placeholder policy limits no service${seedEffect}. ` +
+        `The ConfigMap \`${POLICY_CONFIGMAP_NAME}\` stores the policy, and a Role lets the pods in \`${namespace}\` read it.`,
       commands: [
         `cat <<'POLICY_EOF' | kubectl apply -f -\n${renderPolicyConfigMapManifest(namespace, seedUnit).trimEnd()}\nPOLICY_EOF`,
       ],
@@ -1110,9 +1110,9 @@ function buildInstallSteps(opts: {
 
   steps.push({
     title: `Wait for the ${podsOf} pods to be Ready`,
-    rationale: `Waits until the ${podsOf} pods of release \`${releaseName}\` are Ready, because the checks of the plan read from running pods.`,
+    rationale: 'The checks of the plan read from running pods.',
     commands: [
-      '# The release runs one of these kinds; || true moves past the other two.',
+      '# The release runs a DaemonSet, a Deployment or a StatefulSet. The commands for the other two find nothing, which is expected.',
       `kubectl -n ${namespace} rollout status daemonset -l ${spec.selectorLabel(releaseName)} --timeout=5m || true`,
       `kubectl -n ${namespace} rollout status deployment -l ${spec.selectorLabel(releaseName)} --timeout=5m || true`,
       `kubectl -n ${namespace} rollout status statefulset -l ${spec.selectorLabel(releaseName)} --timeout=10m || true`,
@@ -1376,7 +1376,7 @@ function buildTeardownSteps(
   ];
   if (deletes.length > 0) {
     steps.push({
-      title: 'Delete what the plan created',
+      title: 'Delete the cluster objects the plan created',
       rationale: opts.upgradedExisting
         ? `The rollback leaves the objects the plan created outside the release. The commands delete ${list}.`
         : madeHere.length > 0
@@ -1386,7 +1386,7 @@ function buildTeardownSteps(
     });
   }
   steps.push({
-    title: opts.upgradedExisting ? 'Verify the Receiver is gone' : 'Verify nothing remains',
+    title: opts.upgradedExisting ? 'Verify the Receiver is gone' : 'Verify the release and its objects are gone',
     rationale: opts.upgradedExisting
       ? `Each command prints nothing once the ${opts.podsOf} pods run without the Receiver and what the plan created is deleted.`
       : 'Each command prints nothing, or `No resources found`, once nothing remains.',
