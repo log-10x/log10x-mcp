@@ -41,7 +41,7 @@ const SAMPLE_LOG = '/opt/tenx-lab/otel-sample.log';
 const titles = (steps: Array<{ title: string }>): string[] => steps.map((s) => s.title);
 
 test('sample log: the option adds the download, drops the raw-monitor step and its check, and moves no other step', () => {
-  const values = { placement: 'per-host', compactIndex: 'lab_compact' } as const;
+  const values = { placement: 'per-host', route: 'file-relay', compactIndex: 'lab_compact' } as const;
   const own = splunkUf.splunkUfPlanParts(values)!;
   const sample = splunkUf.splunkUfPlanParts({ ...values, sampleLog: true })!;
   assert.deepEqual(splunkUf.splunkUfPlanParts({ ...values, sampleLog: false }), own);
@@ -52,7 +52,7 @@ test('sample log: the option adds the download, drops the raw-monitor step and i
 });
 
 test('sample log: the whole plan reads the sample with its sourcetype and field profile, outside /var/log', () => {
-  const parts = splunkUf.splunkUfPlanParts({ placement: 'per-host', compactIndex: 'lab_compact', logPath: '/var/log/shop/shop.log', sampleLog: true })!;
+  const parts = splunkUf.splunkUfPlanParts({ placement: 'per-host', route: 'file-relay', compactIndex: 'lab_compact', logPath: '/var/log/shop/shop.log', sampleLog: true })!;
   const text = JSON.stringify(parts);
   assert.equal(splunkUf.perHostLogPathProblem(SAMPLE_LOG), undefined);
   for (const part of ['shop.log', '/var/log/', 'your:original:sourcetype', ' step ']) assert.ok(!text.includes(part), part);

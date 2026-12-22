@@ -41,11 +41,13 @@ async function everyPlan(): Promise<Array<{ name: string; steps: PlanStep[]; ver
   const hosts: SplunkUfPlanOptions[] = [
     { placement: 'per-host', logPath: '/var/log/app/app.log', compactIndex: 'app_compact', sourcetype: 'app:log' },
     { placement: 'per-host', compactIndex: 'app_compact', sampleLog: true },
+    { placement: 'per-host', route: 'file-relay', logPath: '/var/log/app/app.log', compactIndex: 'app_compact', sourcetype: 'app:log' },
+    { placement: 'per-host', route: 'file-relay', compactIndex: 'app_compact', sampleLog: true },
     { placement: 'heavy-forwarder', compactIndex: 'app', sourcetype: 'XmlWinEventLog' },
   ];
   for (const opts of hosts) {
     const parts = splunkUfPlanParts(opts)!;
-    plans.push({ name: `${opts.placement}${opts.sampleLog ? ' sample' : ''}`, steps: [...parts.install, ...parts.teardown], verify: parts.verify, plan: parts });
+    plans.push({ name: `${opts.placement}${opts.route ? ` ${opts.route}` : ''}${opts.sampleLog ? ' sample' : ''}`, steps: [...parts.install, ...parts.teardown], verify: parts.verify, plan: parts });
   }
   const add = async (name: string, args: Partial<ReporterAdviseArgs> & { forwarder: ForwarderKind }, installs = true) => {
     const plan = await buildReporterPlan({
