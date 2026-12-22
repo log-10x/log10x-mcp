@@ -682,3 +682,28 @@ for (const [name, splunk, refusal] of [
     assert.match(next, /zz_idx/);
   });
 }
+
+test('the teardown deletes a namespace the install created, and leaves one the cluster had', async () => {
+  const cluster = (namespaces: string[]) => ({ ...snapshot(), kubectl: { ...snapshot().kubectl, namespaces } }) as DiscoverySnapshot;
+  for (const forwarder of ['fluentbit', 'fluentd', 'otel-collector'] as const) {
+    const build = (namespaces: string[], over: { skipInstall?: boolean; skipVerify?: boolean } = {}) =>
+      buildReporterPlan({
+        snapshot: cluster(namespaces), app: 'receiver', forwarder, namespace: 'trial', builtinLicense: true, backends: [], destination: 'splunk', optimize: true,
+        splunkHecToken: '<HEC token>', splunk: { compactIndex: 'app_compact' }, ...over,
+      });
+    const parts = (p: AdvisePlan) => ({ text: p.teardown.map((s) => s.rationale).join(' '), commands: p.teardown.flatMap((s) => s.commands).join('\n') });
+    const remove = /^kubectl delete namespace trial --ignore-not-found$/m;
+
+    const absent = await build(['default', 'kube-system']);
+    const [created, before, unread] = [parts(absent), parts(await build(['default', 'trial'])), parts(await build([]))];
+    assert.match(created.commands, remove);
+    assert.match(created.commands, /^kubectl get namespace trial --ignore-not-found$/m);
+    assert.match(created.text, /the namespace `trial`, which the install created\./);
+    assert.doesNotMatch(before.commands, remove);
+    assert.match(before.text, /The namespace `trial` was there when the cluster was read, so it stays\./);
+    assert.doesNotMatch(unread.commands, remove);
+    assert.match(unread.text, /The namespace `trial` stays: where the install created it and nothing else uses it, `kubectl delete namespace trial` removes it\./);
+    for (const { text } of [created, before, unread]) assert.equal(text.split('namespace `trial`').length, 2);
+    assert.deepEqual((await build(['default', 'kube-system'], { skipInstall: true, skipVerify: true })).teardown, absent.teardown);
+  }
+});

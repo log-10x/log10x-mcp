@@ -111,6 +111,9 @@ const TRANSFORM_STATEMENTS = [
   `set(attributes["tenx_time"], "sender") where attributes["tenx_tag"] == nil`,
   `merge_maps(attributes, attributes["fields"], "upsert") where attributes["fields"] != nil`,
   `delete_key(attributes, "fields")`,
+  // The exporter reads an event's source and host from these two attributes. A record read from a log file has neither.
+  `set(attributes["com.splunk.source"], attributes["log.file.path"]) where attributes["tenx_tag"] == nil and attributes["log.file.path"] != nil and attributes["com.splunk.source"] == nil and resource.attributes["com.splunk.source"] == nil`,
+  `set(attributes["host.name"], "\${env:TENX_NODE_NAME}") where attributes["tenx_tag"] == nil and attributes["log.file.path"] != nil and attributes["host.name"] == nil and resource.attributes["host.name"] == nil`,
   `set(body, {"templateHash": attributes["templateHash"], "template": attributes["template"]}) where attributes["tenx_tag"] == "tenx-template"`,
   `set(body["templateEncoding"], attributes["templateEncoding"]) where attributes["tenx_tag"] == "tenx-template" and attributes["templateEncoding"] != nil`,
   `set(body["timestampFormat"], attributes["timestampFormat"]) where attributes["tenx_tag"] == "tenx-template" and attributes["timestampFormat"] != nil`,
@@ -176,14 +179,18 @@ export function collectorSplunkQueueExtension(): string {
   directory: ${COLLECTOR_SPLUNK_QUEUE_DIR}`;
 }
 
-/** The Collector container's env entry for the token, at the indent of `extraEnvs:`. */
+/** The Collector container's env entries for the token and the node name, at the indent of `extraEnvs:`. */
 export function collectorSplunkTokenEnv(): string {
   return `extraEnvs:
   - name: SPLUNK_HEC_TOKEN
     valueFrom:
       secretKeyRef:
         name: ${HEC_TOKEN_SECRET}
-        key: ${HEC_TOKEN_SECRET_KEY}`;
+        key: ${HEC_TOKEN_SECRET_KEY}
+  - name: TENX_NODE_NAME
+    valueFrom:
+      fieldRef:
+        fieldPath: spec.nodeName`;
 }
 
 /** The indexes, the token and the app, with commands on the Splunk host. */

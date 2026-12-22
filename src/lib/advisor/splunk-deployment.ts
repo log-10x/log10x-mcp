@@ -277,7 +277,7 @@ export function measuredHourSearch(index: string): string {
 
 /** Whether `tx` rebuilt the events of the last hour that are at least ten minutes old. */
 export function allExpandedSearch(index: string): string {
-  return `earliest=-60m latest=-10m \`tx\` index=${index} | head 1000 | stats count as events, count(tenx_expand_refused) as refused | eval verdict=if(events>0 AND refused==0, "all expanded", refused." of ".events." refused") | fields verdict`;
+  return `earliest=-60m latest=-10m \`tx\` index=${index} | head 1000 | stats count as events, count(tenx_expand_refused) as refused | eval verdict=case(events==0, "no event that old yet", refused==0, "all expanded", true(), refused." of ".events." refused") | fields verdict`;
 }
 
 /**
