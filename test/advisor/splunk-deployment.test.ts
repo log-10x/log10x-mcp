@@ -7,6 +7,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { parse as parseYaml } from 'yaml';
 
 import {
@@ -72,7 +73,6 @@ test('the default is the plan of a standalone instance, and an indexer cluster a
     assert.equal(cluster.notes.length, today.notes.length + 1, forwarder);
     assert.ok(cluster.notes.some((n) => n.includes('repFactor = auto')), forwarder);
     assert.deepEqual({ ...cluster, notes: [] }, { ...today, notes: [] }, forwarder);
-    assert.ok([...today.install, ...today.teardown].every((s) => s.handActions === undefined));
     assert.ok(today.verify.every((v) => v.webSearches === undefined && v.commands.length > 0));
   }
 });
@@ -116,6 +116,7 @@ test('Splunk Cloud: the Splunk steps carry their actions as data, and the text s
       for (const { instruction, more } of actions) {
         assert.match(instruction, /^[A-Z][^.]*\.$/);
         assert.match(more, /\bSplunk Web\b.*\.$/);
+        assert.doesNotMatch(more, /(^|\. )It /);
         assert.doesNotMatch(more, /New Index|New Token|Find More Apps|Manage Apps|Input Settings|\bchoose\b|restart/);
         assert.ok(md.includes(instruction.replace(/`/g, '')), instruction);
       }
@@ -123,6 +124,8 @@ test('Splunk Cloud: the Splunk steps carry their actions as data, and the text s
     const all = p.install.flatMap((s) => s.handActions?.actions ?? []).map((a) => `${a.instruction} ${a.more}`).join('\n');
     assert.match(all, /Create the indexes `app_compact` and `tenx_dml`/);
     assert.match(all, /Install the Log10x App/);
+    if (!forwarder.startsWith('cribl')) assert.match(all, /Leave indexer acknowledgement off/);
+    assert.equal(all.split('`sc_admin`').length, 3);
     assert.match(all, /HEC token/);
     assert.match(all, /\(index=<existing index> OR index=app_compact\) \(sourcetype::tenx_encoded OR tenx_sourcetype::\*\)/);
   }
@@ -140,9 +143,7 @@ test('Splunk Cloud: the checks in Splunk are searches with the result to expect'
       assert.equal(v.expectOutput, undefined);
       const curls = today.find((t) => t.name === v.name)!.commands.join('\n');
       for (const { search, expect } of v.webSearches!) {
-        // Fluent Bit and Fluentd check the token on the compact index alone, so their curl reads all of tenx_dml.
-        const sameSpl = forwarder === 'otel-collector' ? oneLine(search) : oneLine(search).replace('index=tenx_dml NOT sourcetype=hec_token_check', 'index=tenx_dml');
-        assert.ok(curls.includes(`search='search ${sameSpl}'`), 'the same search as the other deployments run');
+        assert.ok(curls.includes(`search='search ${oneLine(search)}'`), 'the same search as the other deployments run');
         assert.ok(search.split('\n').every((line) => line.length <= 160 && line.trimEnd() === line), search);
         for (const [, read] of oneLine(search).matchAll(/(?:^|\[search )index=(?:app_compact|tenx_dml)( NOT sourcetype=hec_token_check)?/g)) assert.ok(read, search);
         assert.match(expect, /^One row.*\.$/);
@@ -208,8 +209,9 @@ test('Splunk Cloud: a teardown alone removes what the install created', async ()
     assert.deepEqual(alone.teardown, whole.teardown, forwarder);
     const [token, indexes, app] = whole.teardown.at(-1)!.handActions!.actions;
     assert.match(token.instruction, forwarder.startsWith('cribl') ? /^Remove `app_compact` and `tenx_dml` from the allowed indexes/ : /^Delete the HEC token/);
-    assert.match(indexes.instruction, /`app_compact` and `tenx_dml`/);
-    assert.match(app.instruction, /^Uninstall the Log10x App/);
+    assert.match(indexes.instruction, /^Delete the indexes `app_compact` and `tenx_dml` when no other source sends compact events to them\.$/);
+    assert.match(indexes.more, /leave both indexes and the app\.$/);
+    assert.equal(app.instruction, 'Uninstall the Log10x App once both indexes are deleted.');
   }
 });
 
@@ -225,7 +227,7 @@ test('advise_install: Splunk Cloud asks for the HEC address, then gives the plan
   });
   assert.match(first.markdown, /## Blockers[\s\S]*needs the HEC address of the stack, given whole in `splunk\.hec_url`/);
   const { markdown } = await call({ splunk: { hec_url: HEC_URL } });
-  assert.match(markdown, /# 1\. Create the indexes zz_idx and tenx_dml\.\n# {4}In Splunk Web, create them under Settings > Indexes,/);
+  assert.match(markdown, /# 1\. Create the indexes zz_idx and tenx_dml\.\n# {4}As a user with the role sc_admin, which the admin account of a trial has, create them in Splunk Web under Settings > Indexes,/);
   assert.match(markdown, /curl https:\/\/acme\.splunkcloud\.com:8088\/services\/collector\/event /);
   assert.match(markdown, /```spl\nindex=zz_idx NOT sourcetype=hec_token_check earliest=-60m\n\| head 1\n/);
   assert.doesNotMatch(markdown, /:8089|SPLUNK_HOME/);
@@ -287,7 +289,7 @@ test('Universal Forwarder per host on Splunk Cloud: only the Splunk step and the
 });
 
 test('a heavy forwarder has no plan for Splunk Cloud', async () => {
-  assert.match(splunkUfDeploymentProblem('heavy-forwarder', 'splunk-cloud')!, /^The plan beside a heavy forwarder covers Splunk Enterprise, not Splunk Cloud\./);
+  assert.match(splunkUfDeploymentProblem('heavy-forwarder', 'splunk-cloud')!, /^For Splunk Cloud, run the Receiver on each Universal Forwarder host\.$/);
   assert.equal(splunkUfPlanParts({ ...UF, placement: 'heavy-forwarder', splunkDeployment: 'splunk-cloud' }), undefined);
   assert.equal(splunkUfPlanParts({ ...UF, splunkDeployment: 'cloud' as never }), undefined);
   for (const { value } of SPLUNK_DEPLOYMENTS) assert.equal(splunkUfDeploymentProblem('per-host', value), undefined);
@@ -297,7 +299,7 @@ test('a heavy forwarder has no plan for Splunk Cloud', async () => {
     (await executeAdviseInstall({ forwarder: 'splunk-uf', splunk_deployment: 'splunk-cloud', ...args } as never, {} as never)).data as { mode: string; markdown: string; blockers?: string[] };
   const refused = await call({ splunk_uf: { placement: 'heavy-forwarder' } });
   assert.deepEqual([refused.mode, refused.blockers!.length], ['splunk_uf_plan', 1]);
-  assert.match(refused.markdown, /covers Splunk Enterprise, not Splunk Cloud.* placement: "per-host"/);
+  assert.match(refused.markdown, /For Splunk Cloud, run the Receiver on each Universal Forwarder host\..* placement: "per-host"/);
   assert.doesNotMatch(splunkUfDeploymentProblem('heavy-forwarder', 'splunk-cloud')!, /per-host/);
   const { markdown } = await call({ splunk_uf: { placement: 'per-host', host_os: 'linux', log_path: '/var/log/shop/shop.log', compact_index: 'app_compact', sourcetype: 'shop:app' } });
   assert.match(markdown, /```spl\n\| tstats count where index=app_compact sourcetype=tenx_encoded earliest=0\n```/);
@@ -308,6 +310,101 @@ test('the Fluent Bit removal is one command whose branches stand on their own li
   const removal = splunkUfPlanParts(UF)!.teardown.find((s) => s.title === 'Remove Fluent Bit')!.commands[1];
   assert.match(removal, /^if .*; then\n {2}apt-get .*\nelif .*; then\n {2}dnf .*\nelif .*; then\n {2}yum .*\nelse\n {2}echo .*\nfi$/);
   assert.equal(spawnSync('bash', ['-n', '-c', removal]).status, 0);
+});
+
+/** The token check as the homepage lifts it out of the entries of a step. */
+function tokenCheckBlock(entries: string[]): string[] {
+  const start = entries.findIndex((c) => /^# (\d+\. )?Check the token/.test(c));
+  if (start < 0) return [];
+  const rest = entries.slice(start + 1);
+  const end = rest.findIndex((c) => !c.includes('services/collector') && !c.startsWith('#    '));
+  return [entries[start], ...(end < 0 ? rest : rest.slice(0, end))];
+}
+
+test('the token check is one block with a request for each index, on every deployment', async () => {
+  for (const forwarder of HEC_FORWARDERS) {
+    for (const splunkDeployment of [undefined, ...SPLUNK_DEPLOYMENTS.map((d) => d.value)]) {
+      for (const compactIndex of ['app_compact', undefined]) {
+        const { commands, handActions } = step((await plan(forwarder, { splunkDeployment, splunk: { hecUrl: HEC_URL, compactIndex } })).install, 'Prepare Splunk');
+        const block = tokenCheckBlock(commands);
+        assert.deepEqual(block, handActions!.after);
+        assert.ok(block[0].includes(', with the token in place of <HEC token>'));
+        const requests = block.filter((c) => c.includes('services/collector'));
+        assert.deepEqual(requests, commands.filter((c) => c.includes('hec_token_check')));
+        assert.equal(block.indexOf(requests[1]), block.indexOf(requests[0]) + 1);
+        // With no compact index named, the first request of Fluent Bit and Fluentd goes to the token's default index.
+        const first = compactIndex ?? (forwarder === 'otel-collector' ? '<compact index>' : undefined);
+        assert.deepEqual(requests.map((c) => (JSON.parse(/ -d '(.*)'$/.exec(c)![1]) as { index?: string }).index), [first, 'tenx_dml']);
+        assert.match(block.at(-1)!, /^# {4}.*, so continue once each answer is Success\.$/);
+      }
+    }
+  }
+});
+
+test('the check of the raw log leaves compact events out on the pipe route, and the file relay gives them another source', () => {
+  const log = UF.logPath!;
+  for (const splunkDeployment of [undefined, ...SPLUNK_DEPLOYMENTS.map((d) => d.value)]) {
+    for (const route of SPLUNK_UF_ROUTES) {
+      const parts = splunkUfPlanParts({ ...UF, route, splunkDeployment })!;
+      const probe = parts.verify.find((v) => v.name === 'raw monitor off')!;
+      const search = probe.webSearches?.[0].search ?? probe.commands[0];
+      const returned = JSON.stringify(parts.teardown);
+      assert.ok(search.includes(`source="${log}"`));
+      if (route === 'pipe') {
+        assert.ok(search.includes('index=* sourcetype!=tenx_encoded '), search);
+        assert.ok(returned.includes('index=* sourcetype!=tenx_encoded '));
+      } else {
+        const inputs = parts.install.flatMap((s) => s.files ?? []).find((f) => f.path.endsWith('inputs.conf'))!.contents;
+        const monitors = [...inputs.matchAll(/^\[monitor:\/\/(.*)\]$/gm)].map((m) => m[1]);
+        assert.ok(monitors.length === 2 && !monitors.includes(log));
+        assert.doesNotMatch(inputs, /^source *=/m);
+      }
+    }
+  }
+});
+
+// The first half of the SHA-256 of the Splunk steps, with `handActions` left out.
+const HOST_STEPS: Array<[ForwarderKind, string | undefined, string]> = [
+  ['fluentbit', 'app_compact', '0944427272ded3b1'],
+  ['fluentbit', undefined, 'f613f42ebbb88879'],
+  ['fluentd', 'app_compact', 'f0a70e6b7b469baa'],
+  ['fluentd', undefined, 'bc71ce27a08307ec'],
+  ['otel-collector', 'app_compact', '388f8bd7527440d6'],
+  ['otel-collector', undefined, '1d31aca77dcd532d'],
+];
+
+test('standalone and indexer cluster: the acts in Splunk Web are data beside the same commands', async () => {
+  for (const [forwarder, compactIndex, hash] of HOST_STEPS) {
+    const index = compactIndex ?? '<compact index>';
+    for (const splunkDeployment of [undefined, 'standalone', 'indexer-cluster'] as const) {
+      const p = await plan(forwarder, { splunkDeployment, splunk: { hecUrl: HEC_URL, compactIndex, sourcetype: 'app:log' } });
+      const steps = p.install.filter((s) => s.title === 'Prepare Splunk' || s.title === 'Install the Log10x App');
+      const text = JSON.stringify(steps, (key, value) => (key === 'handActions' ? undefined : value));
+      assert.equal(createHash('sha256').update(text).digest('hex').slice(0, 16), hash, `${forwarder} ${index}`);
+      assert.deepEqual([...p.install, ...p.teardown].filter((s) => s.handActions), steps);
+      assert.deepEqual(steps.map((s) => s.handActions!.actions.map((a) => a.id)), forwarder === 'otel-collector' ? [['hec-token'], ['macro']] : [['hec-token', 'macro']]);
+
+      const { after, afterLabel } = steps[0].handActions!;
+      assert.deepEqual(after, tokenCheckBlock(steps[0].commands));
+      assert.ok(after[0].includes(', with the token in place of <HEC token>'));
+      assert.notEqual(afterLabel, '');
+      if (steps[1]) assert.deepEqual([steps[1].handActions!.after, steps[1].handActions!.afterLabel], [[], '']);
+
+      const comments = steps.flatMap((s) => s.commands).join('\n');
+      const [token, macro] = steps.flatMap((s) => s.handActions!.actions);
+      assert.equal(token.instruction, `Create an HEC token that may write to \`${index}\` and \`tenx_dml\`.`);
+      assert.match(token.more, /^In Splunk Web, under Settings > Data inputs > HTTP Event Collector, enable HEC under Global Settings, then create the token\. /);
+      assert.ok(token.more.includes(`its default index is \`${index}\``));
+      for (const sentence of token.more.split(/(?<=\.) (?=[A-Z])/).slice(2)) assert.ok(comments.includes(`#    ${sentence}`), sentence);
+      assert.equal(macro.instruction, `Add \`${index}\` to the \`tenx-events\` macro of the Log10x App.`);
+      const definitions = [...macro.more.matchAll(/`([^`]*sourcetype::tenx_encoded[^`]*)`/g)].map((m) => m[1]);
+      assert.equal(definitions.length, 2);
+      for (const definition of definitions) assert.ok(comments.includes(`#    ${definition}\n`), definition);
+
+      const bare = { ...p, install: p.install.map(({ handActions: _, ...s }) => s) };
+      assert.equal(renderPlan(p, 'all'), renderPlan(bare, 'all'));
+    }
+  }
 });
 
 test('the ids of the actions, step by step', async () => {
@@ -330,11 +427,11 @@ test('the result check leaves the event of the token check out, on every deploym
     `curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search ${search}'`;
   const NOT = ' NOT sourcetype=hec_token_check';
   const newest = `index=app_compact${NOT} earliest=-60m | head 1 | eval compact=_raw | table _time compact | appendcols [search earliest=-60m \`tx\` index=app_compact | head 1 | eval expanded=_raw | table expanded]`;
-  const measured = (templates: string) =>
-    `earliest=-60m \`tx\` index=app_compact | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=app_compact${NOT} earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml${templates} earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=app_compact OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, "measured", "no figure")`;
-  for (const [forwarder, templates] of [['fluentbit', ''], ['fluentd', ''], ['otel-collector', NOT]] as Array<[ForwarderKind, string]>) {
+  const measured =
+    `earliest=-60m \`tx\` index=app_compact | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=app_compact${NOT} earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml${NOT} earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=app_compact OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, "measured", "no figure")`;
+  for (const forwarder of HEC_FORWARDERS) {
     const command = (await plan(forwarder)).verify.at(-1)!.commands.at(-1)!;
-    assert.equal(command, `${curl(newest)} && \\\n${curl(measured(templates))}`, forwarder);
+    assert.equal(command, `${curl(newest)} && \\\n${curl(measured)}`, forwarder);
     assert.equal(spawnSync('bash', ['-n', '-c', command]).status, 0);
   }
 });

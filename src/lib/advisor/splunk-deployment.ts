@@ -63,11 +63,11 @@ function parseHecAddress(address: string): HecAddress | undefined {
 /** Why a value cannot be the HEC address of a Splunk Cloud stack, or an empty string when it can. */
 export function splunkCloudHecProblem(address: string): string {
   if (parseHecAddress(address)) return '';
-  return `${JSON.stringify(address)} is not the HEC address of a stack: give the whole address, \`https://\`, the host and the port, such as \`${SPLUNK_CLOUD_TRIAL_HEC}\` on a trial stack.`;
+  return 'Give the whole HEC address of the stack: `https://`, the host and the port.';
 }
 
 export const SPLUNK_CLOUD_HEC_MISSING =
-  `The Splunk Cloud plan needs the HEC address of the stack, given whole in \`splunk.hec_url\`. A trial stack answers on \`${SPLUNK_CLOUD_TRIAL_HEC}\`.`;
+  `The Splunk Cloud plan needs the HEC address of the stack, given whole in \`splunk.hec_url\`: \`https://\`, the host and the port. On a trial stack that is \`${SPLUNK_CLOUD_TRIAL_HEC}\`.`;
 
 /** The HEC address of a Splunk Cloud plan; undefined on the other deployments. */
 export function cloudHec(opts: { deployment?: SplunkDeployment; hecUrl?: string } | undefined): HecAddress | undefined {
@@ -78,20 +78,29 @@ export const isSplunkCloud = (opts: { deployment?: SplunkDeployment } | undefine
 
 // ── Actions in Splunk Web ──
 
+/** Who sets up a stack. */
+const CLOUD_ADMIN = 'the role `sc_admin`, which the admin account of a trial has';
+
 /** The `tenx-events` macro value that points the app at the compact index. */
 export function tenxEventsMacro(index: string, existing?: string): string {
   return `${existing ? `(index=${existing} OR index=${index})` : `index=${index}`} (sourcetype::tenx_encoded OR tenx_sourcetype::*)`;
 }
+
+/** Why the token of a plan has indexer acknowledgement off. */
+export const HEC_ACK_OFF =
+  'Leave indexer acknowledgement off: with it on, Splunk refuses a request that names no data channel, such as the token check.';
 
 export function createIndexesAction(compactIndex: string): HandAction {
   return {
     id: 'indexes',
     instruction: `Create the indexes \`${compactIndex}\` and \`tenx_dml\`.`,
     more:
-      'In Splunk Web, create them under Settings > Indexes, leaving out one that exists. ' +
+      `As a user with ${CLOUD_ADMIN}, create them in Splunk Web under Settings > Indexes, leaving out one that exists. ` +
+      "The form's defaults for size and retention suit a trial. " +
       `\`${compactIndex}\` receives the compact events, each with the id of its template and the event's own values. ` +
       '`tenx_dml` receives the template records, the text that all events of one kind share. ' +
-      `Keep \`tenx_dml\` at least as long as \`${compactIndex}\`.`,
+      `Set the searchable retention of \`tenx_dml\` to at least that of \`${compactIndex}\` plus the longest time a Receiver stays up. ` +
+      'The Receiver sends each template record once after it starts, the app can rebuild its template store only from the records in that index, and an event whose template is not stored stays compact.',
   };
 }
 
@@ -100,19 +109,31 @@ export function installAppAction(): HandAction {
     id: 'app',
     instruction: 'Install the Log10x App from Splunkbase.',
     more:
-      'It is installed from the Apps page of Splunk Web. ' +
-      'The app rebuilds the original events at search time, through its `tx` search macro.',
+      `As a user with ${CLOUD_ADMIN}, install the app from the Apps page of Splunk Web. ` +
+      'Its `tx` search macro rebuilds the original events at search time.',
   };
 }
 
-export function createTokenAction(compactIndex: string, sender: string): HandAction {
+export function createTokenAction(compactIndex: string): HandAction {
   return {
     id: 'hec-token',
     instruction: `Create an HEC token that may write to \`${compactIndex}\` and \`tenx_dml\`.`,
     more:
       'In Splunk Web, create it under Settings > Data inputs > HTTP Event Collector. ' +
       `Its allowed indexes are these two and no other, and its default index is \`${compactIndex}\`. ` +
-      `${sender} sends with its token value.`,
+      HEC_ACK_OFF,
+  };
+}
+
+/** The token on a Splunk host. `why` is the sentence on the indexes that the comments of the plan carry. */
+export function createHostTokenAction(compactIndex: string, why: string): HandAction {
+  return {
+    id: 'hec-token',
+    instruction: `Create an HEC token that may write to \`${compactIndex}\` and \`tenx_dml\`.`,
+    more:
+      'In Splunk Web, under Settings > Data inputs > HTTP Event Collector, enable HEC under Global Settings, then create the token. ' +
+      `Its allowed indexes are \`${compactIndex}\` and \`tenx_dml\`, and its default index is \`${compactIndex}\`. ` +
+      `${why} ${HEC_ACK_OFF}`,
   };
 }
 
@@ -129,8 +150,9 @@ export function setMacroAction(compactIndex: string): HandAction {
     id: 'macro',
     instruction: `Add \`${compactIndex}\` to the \`tenx-events\` macro of the Log10x App.`,
     more:
-      `In Splunk Web, under Settings > Advanced search > Search macros, set the definition of \`tenx-events\` to \`${tenxEventsMacro(compactIndex)}\`. ` +
-      `Where it already names an index, keep that one and add the new one with OR: \`${tenxEventsMacro(compactIndex, '<existing index>')}\`. ` +
+      'In Splunk Web, the page Settings > Advanced search > Search macros lists the macros of every app; this one belongs to the Log10x App. ' +
+      `Set the definition of \`tenx-events\` to \`${tenxEventsMacro(compactIndex)}\`. ` +
+      `Where the macro already names an index, keep that one and add the new one with OR: \`${tenxEventsMacro(compactIndex, '<existing index>')}\`. ` +
       'The `tx` macro reads only the indexes that `tenx-events` names.',
   };
 }
@@ -175,13 +197,13 @@ export function trialCertificateComment(setting: string, indent = ''): string {
   return lines.map((line) => `${indent}# ${line}`).join('\n');
 }
 
-/** The token check against the stack's HEC address, one request for each index named. */
-export function cloudTokenCheck(hec: HecAddress | undefined, indexes: Array<string | undefined>, closing: string): string[] {
+/** The token check against the stack's HEC address, one request for each index. Without a compact index, the first goes to the default index of the token. */
+export function cloudTokenCheck(hec: HecAddress | undefined, compactIndex: string | undefined, closing: string): string[] {
   const base = hec?.base ?? '<HEC address>';
   return [
-    `# Check the token before the install, with the token in place of <HEC token>. ${indexes.length > 1 ? 'Each' : 'The'} answer is {"text":"Success","code":0}:`,
-    ...trialCertificate('verification turned off, with -k on the command').split(/(?<=\.) /).map((sentence) => `# ${sentence}`),
-    ...indexes.map(
+    `# Check the token before the install, with the token in place of <HEC token>. Each answer is {"text":"Success","code":0}:`,
+    ...trialCertificate('verification turned off, with -k on the command').split(/(?<=\.) /).map((sentence) => `#    ${sentence}`),
+    ...[compactIndex, 'tenx_dml'].map(
       (index) =>
         `curl ${base}/services/collector/event -H "Authorization: Splunk <HEC token>" -d '{"event":"token check","sourcetype":"hec_token_check"${index ? `,"index":"${index}"` : ''}}'`,
     ),
@@ -190,6 +212,7 @@ export function cloudTokenCheck(hec: HecAddress | undefined, indexes: Array<stri
 }
 
 export const CLOUD_TOKEN_CHECK_LABEL = 'Check the token, in a terminal that reaches the stack';
+export const HOST_TOKEN_CHECK_LABEL = 'Check the token, on the Splunk instance';
 
 /** Prepare Splunk Cloud for a forwarder that sends with the HEC token written in its values. */
 export function cloudHecPrepareStep(sender: string, compactIndex: string, hec: HecAddress | undefined, closing: string): PlanStep {
@@ -198,15 +221,14 @@ export function cloudHecPrepareStep(sender: string, compactIndex: string, hec: H
     rationale:
       `Splunk needs the Log10x App, two indexes and an HEC token before ${sender} sends to it. ` +
       'Set them up in Splunk Web as an admin of the stack, then check the token.',
-    actions: [createIndexesAction(compactIndex), installAppAction(), createTokenAction(compactIndex, sender), setMacroAction(compactIndex)],
-    after: cloudTokenCheck(hec, [compactIndex.startsWith('<') ? undefined : compactIndex], closing),
+    actions: [createIndexesAction(compactIndex), installAppAction(), createTokenAction(compactIndex), setMacroAction(compactIndex)],
+    after: cloudTokenCheck(hec, compactIndex.startsWith('<') ? undefined : compactIndex, closing),
     afterLabel: CLOUD_TOKEN_CHECK_LABEL,
   });
 }
 
 /** What the plan leaves on the stack, and how to remove it. `ownToken` is false where the token existed before the plan. */
 export function cloudTeardownStep(compactIndex: string, ownToken = true): PlanStep {
-  const others = 'Leave it when another source still sends compact events.';
   return handActionStep({
     title: 'Remove the Splunk side',
     rationale:
@@ -226,13 +248,13 @@ export function cloudTeardownStep(compactIndex: string, ownToken = true): PlanSt
           },
       {
         id: 'indexes',
-        instruction: `Delete the indexes \`${compactIndex}\` and \`tenx_dml\`.`,
-        more: `In Splunk Web, they are under Settings > Indexes. Splunk deletes the events with the index. ${others.replace('it', '`tenx_dml`')}`,
+        instruction: `Delete the indexes \`${compactIndex}\` and \`tenx_dml\` when no other source sends compact events to them.`,
+        more: 'In Splunk Web, both are under Settings > Indexes. Splunk deletes the events with the index. When another source still sends to them, leave both indexes and the app.',
       },
       {
         id: 'app',
-        instruction: 'Uninstall the Log10x App.',
-        more: `The Apps page of Splunk Web lists it. ${others}`,
+        instruction: 'Uninstall the Log10x App once both indexes are deleted.',
+        more: 'The app is listed on the Apps page of Splunk Web.',
       },
     ],
   });
@@ -248,12 +270,9 @@ export function newestEventsSearch(index: string): string {
   return `index=${index}${NO_TOKEN_CHECK} earliest=-60m | head 1 | eval compact=_raw | table _time compact | appendcols [search earliest=-60m \`tx\` index=${index} | head 1 | eval expanded=_raw | table expanded]`;
 }
 
-/**
- * One row on the last hour: the size of the events before and after `tx`, the template records and the license bytes.
- * `templatesChecked` is false where the plan's token check writes nothing to `tenx_dml`.
- */
-export function measuredHourSearch(index: string, templatesChecked = true): string {
-  return `earliest=-60m \`tx\` index=${index} | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=${index}${NO_TOKEN_CHECK} earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml${templatesChecked ? NO_TOKEN_CHECK : ''} earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=${index} OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, "measured", "no figure")`;
+/** One row on the last hour: the size of the events before and after `tx`, the template records and the license bytes. */
+export function measuredHourSearch(index: string): string {
+  return `earliest=-60m \`tx\` index=${index} | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=${index}${NO_TOKEN_CHECK} earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml${NO_TOKEN_CHECK} earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=${index} OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, "measured", "no figure")`;
 }
 
 /** Whether `tx` rebuilt the events of the last hour that are at least ten minutes old. */
@@ -315,13 +334,18 @@ export function cloudResultProbe(compactIndex: string): VerifyProbe {
         search: newestEventsSearch(compactIndex),
         expect:
           'One row, where `compact` starts with `~` and `expanded` is an original event. ' +
-          'The app loads new templates every five minutes, so run the search again after five minutes when `expanded` starts with `~` too.',
+          'The app loads new templates every five minutes, so run the search again after five minutes when `expanded` starts with `~` too. ' +
+          'The two columns show one example each and may be different events. ' +
+          'An empty result means that no compact event arrived in the last hour: send some events and run the search again.',
       },
       {
         search: measuredHourSearch(compactIndex),
         expect:
-          'One row whose `verdict` reads `measured`. `original_chars` is the length of the original events, `compact_chars` their length in Splunk and `template_chars` the length of the template records. ' +
-          '`license_bytes` is what Splunk counted against the license for both indexes.',
+          'One row whose `verdict` reads `measured`. Run the search once the first one shows an original event: while the templates are not loaded, `tx` returns compact text and `events_smaller_pct` is near 0. ' +
+          '`events_smaller_pct` compares the events alone, and `smaller_pct_with_templates` counts the template records as well. ' +
+          '`original_chars` is the length of the original events, `compact_chars` their length in Splunk and `template_chars` the length of the template records. ' +
+          '`license_bytes` is what Splunk counted against the license for both indexes, and reads 0 until Splunk has reported usage for the hour. ' +
+          'A `verdict` of `no figure` means that `tx` found no compact event in the last hour: check that the `tenx-events` macro names the index, send some events and run the search again.',
       },
     ],
     timeoutSec: 600,

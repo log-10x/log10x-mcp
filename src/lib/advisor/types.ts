@@ -52,7 +52,7 @@ export interface PlanStep {
   handEdit?: HandEdit;
   /**
    * Actions the reader does in Splunk Web, for pages that show each as a row, then the commands to run once they are done.
-   * `after` is the end of `commands`, and the entries before it describe the actions as comments; the text rendering uses `commands`.
+   * `commands` describes each action as comments and holds the entries of `after` in the same order; the text rendering uses `commands`.
    */
   handActions?: { actions: HandAction[]; after: string[]; /** Label of the block after the actions; empty when `after` is. */ afterLabel: string };
   /**

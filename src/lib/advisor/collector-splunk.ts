@@ -14,8 +14,11 @@ import type { PlanStep } from './types.js';
 import { SPLUNK_APP_SETUP_URL, fieldProfileModule, type SplunkFieldProfile } from './cribl.js';
 import {
   CLOUD_TOKEN_CHECK_LABEL,
+  HEC_ACK_OFF,
+  HOST_TOKEN_CHECK_LABEL,
   cloudHec,
   cloudTokenCheck,
+  createHostTokenAction,
   createIndexesAction,
   createTokenAction,
   handActionStep,
@@ -56,6 +59,8 @@ const SPLUNK_OWNER_COMMENTS = [
   '# Where systemd runs Splunk, restart its unit in place of the splunk command.',
   '# Set SPLUNK_HOME first; the command stops when it is not set.',
 ];
+
+export const HEC_ACK_COMMENT = `#    ${HEC_ACK_OFF}`;
 
 /** The Log10x App's package name on Splunkbase and its folder in Splunk's `etc/apps`. */
 const SPLUNK_APP_PACKAGE = 'tenx-for-splunk';
@@ -183,6 +188,15 @@ export function collectorSplunkTokenEnv(): string {
 
 /** The indexes, the token and the app, with commands on the Splunk host. */
 function collectorSplunkSide(compactIndex: string): PlanStep[] {
+  const tokenIndexes = 'The Collector names an index for each event it sends, so the token must be allowed to write to both.';
+  const tokenCheck = [
+    '# Check the token before the install, with the token in place of <HEC token>. Each answer is {"text":"Success","code":0}:',
+    ...[compactIndex, 'tenx_dml'].map(
+      (index) =>
+        `curl -k https://localhost:8088/services/collector/event -H "Authorization: Splunk <HEC token>" -d '{"event":"token check","sourcetype":"hec_token_check","index":"${index}"}'`,
+    ),
+    '#    The Collector drops the events Splunk refuses for a wrong token or index, so continue once each answer is Success.',
+  ];
   return [
     {
       title: 'Prepare Splunk',
@@ -196,14 +210,11 @@ function collectorSplunkSide(compactIndex: string): PlanStep[] {
         `#    ${compactIndex} and tenx_dml.`,
         '# In Splunk Web, Settings > Data inputs > HTTP Event Collector, enable HEC under Global Settings, then New Token:',
         `#    allowed indexes ${compactIndex} and tenx_dml.`,
-        '#    The Collector names an index for each event it sends, so the token must be allowed to write to both.',
-        '# Check the token before the install, with the token in place of <HEC token>. Each answer is {"text":"Success","code":0}:',
-        ...[compactIndex, 'tenx_dml'].map(
-          (index) =>
-            `curl -k https://localhost:8088/services/collector/event -H "Authorization: Splunk <HEC token>" -d '{"event":"token check","sourcetype":"hec_token_check","index":"${index}"}'`,
-        ),
-        '#    The Collector drops the events Splunk refuses for a wrong token or index, so continue once both answer.',
+        `#    ${tokenIndexes}`,
+        HEC_ACK_COMMENT,
+        ...tokenCheck,
       ],
+      handActions: { actions: [createHostTokenAction(compactIndex, tokenIndexes)], after: tokenCheck, afterLabel: HOST_TOKEN_CHECK_LABEL },
     },
     {
       title: 'Install the Log10x App',
@@ -223,6 +234,7 @@ function collectorSplunkSide(compactIndex: string): PlanStep[] {
         '#    The app rebuilds the original events at search time through its tx macro, which reads only the indexes tenx-events names.',
         `# The rest of the app's setup: ${SPLUNK_APP_SETUP_URL}`,
       ],
+      handActions: { actions: [setMacroAction(compactIndex)], after: [], afterLabel: '' },
     },
   ];
 }
@@ -236,11 +248,11 @@ function collectorCloudSteps(compactIndex: string, opts: CollectorSplunkOptions)
         'Splunk needs two indexes, and an HEC token that may write to both, before the Collector sends compact events to it. ' +
         'The Log10x Receiver, which the plan adds to each OpenTelemetry Collector pod, turns each event into a compact event and sends the text that the events of one pattern share once, as a template record. ' +
         'Set them up in Splunk Web as an admin of the stack, then check the token.',
-      actions: [createIndexesAction(compactIndex), createTokenAction(compactIndex, 'The Collector')],
+      actions: [createIndexesAction(compactIndex), createTokenAction(compactIndex)],
       after: cloudTokenCheck(
         cloudHec(opts),
-        [compactIndex, 'tenx_dml'],
-        '#    The Collector drops the events Splunk refuses for a wrong token or index, so continue once both answer.',
+        compactIndex,
+        '#    The Collector drops the events Splunk refuses for a wrong token or index, so continue once each answer is Success.',
       ),
       afterLabel: CLOUD_TOKEN_CHECK_LABEL,
     }),
