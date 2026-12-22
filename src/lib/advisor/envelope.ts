@@ -72,13 +72,14 @@ export interface AdvisePlanSummary {
    *   - 'upgrade-existing' — sidecar goes INTO the user's existing
    *     forwarder release. The wizard does NOT deploy a second one.
    *   - 'fresh-release'   — new release name + namespace.
+   *   - 'beside-existing': a second release; the existing one stays as it is.
    * Optional for back-compat with summaries built before the field
    * existed.
    */
-  install_mode?: 'upgrade-existing' | 'fresh-release';
+  install_mode?: 'upgrade-existing' | 'fresh-release' | 'beside-existing';
   /**
-   * When install_mode === 'upgrade-existing', the detected existing
-   * release the plan upgrades in-place. Lets agents say "this
+   * The existing release the plan upgrades in-place, or leaves as it is
+   * with install_mode 'beside-existing'. Lets agents say "this
    * upgrades release X" without comparing fields.
    */
   existing_helm_release?: { name: string; namespace: string };

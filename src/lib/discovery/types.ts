@@ -415,6 +415,10 @@ export interface WizardSession {
   releaseName?: string;
   /** Target namespace override. */
   namespace?: string;
+  /** What a Fluent Bit or Fluentd Receiver plan does with the release that runs. */
+  existingReleaseRoute?: 'beside' | 'in-place';
+  /** The namespace whose container logs a second release reads. */
+  logsNamespace?: string;
   /**
    * License JWT — minted from `/api/v1/license` (signed-in, user-scoped)
    * or `/api/v1/license/demo` (anonymous, 14-day). The wizard fills this

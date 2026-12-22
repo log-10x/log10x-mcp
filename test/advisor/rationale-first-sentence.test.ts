@@ -67,9 +67,14 @@ async function everyPlan(): Promise<Array<{ name: string; steps: PlanStep[]; ver
         // A Fluentd plan replaces the whole config of a release, so an existing one is refused and keeps only its teardown.
         await add(
           `${forwarder} to ${destination}${existing ? ', upgrade' : ''}`,
-          { forwarder, destination, outputHost, optimize: destination === 'splunk', ...(existing ? { snapshot: snapshot(forwarder) } : { releaseName: 'tenx-lab' }) },
+          { forwarder, destination, outputHost, optimize: destination === 'splunk', ...(existing ? { snapshot: snapshot(forwarder), existingReleaseRoute: 'in-place' } : { releaseName: 'tenx-lab' }) },
           !(existing && forwarder === 'fluentd'),
         );
+      }
+      if (forwarder === 'fluentbit' || forwarder === 'fluentd') {
+        await add(`${forwarder} to ${destination}, beside`, {
+          forwarder, destination, outputHost, optimize: destination === 'splunk', namespace: undefined, existingRelease: { name: 'mine', namespace: 'logging' }, logsNamespace: 'shop',
+        });
       }
     }
   }

@@ -1,0 +1,1028 @@
+{
+ "mock": {
+  "app": "receiver",
+  "snapshotId": "beside",
+  "forwarder": "fluentbit",
+  "releaseName": "fb",
+  "namespace": "logging",
+  "context": "lab",
+  "licenseKind": "builtin",
+  "installMode": "upgrade-existing",
+  "existingHelmRelease": {
+   "name": "fb",
+   "namespace": "logging"
+  },
+  "preflight": [
+   {
+    "name": "kubectl",
+    "status": "ok",
+    "detail": "context `lab`"
+   },
+   {
+    "name": "namespace",
+    "status": "ok",
+    "detail": "`logging` exists"
+   },
+   {
+    "name": "forwarder alignment",
+    "status": "warn",
+    "detail": "no Fluent Bit release found in the cluster: the plan installs a new one"
+   },
+   {
+    "name": "existing release for upgrade",
+    "status": "ok",
+    "detail": "`fb` exists in `logging`: this plan upgrades it in-place with --reuse-values"
+   },
+   {
+    "name": "license",
+    "status": "ok",
+    "detail": "no license configured: the Receiver runs on the built-in Free tier (up to 10 nodes, no expiry, airgapped) and logs that it does at startup. Nothing to mint, store or mount. To license it later, re-run the wizard with `license_source: \"signin\"` or `\"paste\"`; the plan then adds a step that creates the license Secret."
+   },
+   {
+    "name": "destination-expander",
+    "status": "unknown",
+    "detail": "Compaction is only lossless end to end when the destination can expand the compact events again at read time, and that expander is a separate install on the destination, not part of this release: the [Log10x App](https://doc.log10x.com/apps/receiver/compact/splunk/), which expands them in Splunk, or the [l1es plugin](https://doc.log10x.com/apps/receiver/compact/elasticsearch/) for self-managed Elasticsearch 8.17.0 / OpenSearch 2.19.0. Install it before you compact anything the destination is searched on, or those searches return compact events. Managed and serverless platforms (Datadog, CloudWatch, Elastic Cloud Serverless) have nowhere to install one. Compaction is not offered on ClickHouse, where it measured about 7% of table bytes and the bill is compute. Use tier_down or offload on all of these instead of compaction."
+   }
+  ],
+  "install": [
+   {
+    "title": "Create the Log10x Receiver policy ConfigMap",
+    "rationale": "The Log10x Receiver needs a policy to start, and the placeholder policy limits no service, so every event passes as it was read. The ConfigMap `log10x-action-intent` stores the policy, and a Role lets the pods in `logging` read it.",
+    "commands": [
+     "cat <<'POLICY_EOF' | kubectl apply -f -\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: log10x-action-intent\n  namespace: logging\n  labels:\n    app.kubernetes.io/managed-by: log10x-mcp\n    app.kubernetes.io/component: engine-policy\ndata:\n  caps.csv: |\n    container,cap\n    tenx-seed,1::install seed\n  actions.csv: |\n    container,action\n    tenx-seed,pass::install seed\n  totals.csv: |\n    container,total\n    tenx-seed,1::install seed\n  config-generation.csv: |\n    key,value\n    generation,seed\n  regulator-unit: bytes\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: log10x-policy-reader\n  namespace: logging\nrules:\n  - apiGroups: [\"\"]\n    resources: [\"configmaps\"]\n    resourceNames: [\"log10x-action-intent\"]\n    verbs: [\"get\"]\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: log10x-policy-reader\n  namespace: logging\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: log10x-policy-reader\nsubjects:\n  - apiGroup: rbac.authorization.k8s.io\n    kind: Group\n    name: system:serviceaccounts:logging\nPOLICY_EOF"
+    ]
+   },
+   {
+    "title": "Write the Helm values file",
+    "rationale": "The values add the Receiver to each Fluent Bit pod, pass every event through it, and send the events it returns to a test output (`mock`).",
+    "files": [
+     {
+      "path": "fb-values.yaml",
+      "contents": "# Receiver overlay for Fluent Bit (upstream fluent/fluent-bit chart).\n# Layer on top of your existing values:\n#   helm upgrade --install <release> fluent/fluent-bit \\\n#     -f your-existing-fluent-bit-values.yaml \\\n#     -f <release>-values.yaml --namespace <namespace>\n\nextraContainers:\n  - name: log10x\n    image: <engine image>\n    imagePullPolicy: IfNotPresent\n    securityContext:\n      runAsNonRoot: true\n      runAsUser: 1000\n      readOnlyRootFilesystem: true\n      allowPrivilegeEscalation: false\n    args:\n      - \"@run/input/forwarder/fluentbit\"\n      - \"@apps/receiver\"\n      - \"groupJoinLines\"\n      - \"false\"\n    env:\n      - name: K8S_NAMESPACE\n        valueFrom:\n          fieldRef:\n            fieldPath: metadata.namespace\n      - name: K8S_ENABLED\n        value: \"true\"\n      - name: K8S_CONFIGMAP\n        value: log10x-action-intent\n      - name: CAP_LOOKUP_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/caps.csv\n      - name: ACTION_LOOKUP_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/actions.csv\n      - name: CONFIG_GENERATION_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/config-generation.csv\n      - name: TOTAL_LOOKUP_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/totals.csv\n    volumeMounts:\n      - name: tenx-tmp\n        mountPath: /tmp\n    resources:\n      requests: { cpu: 100m, memory: 256Mi }\n      limits:   { cpu: 500m, memory: 512Mi }\n\nextraVolumes:\n  - name: tenx-tmp\n    emptyDir: {}\n\n# Replaces the service settings, inputs, filters and outputs of the release's\n# config, or of the chart's default one, so each event passes through the\n# Receiver once: Fluent Bit tails the container logs as kube.*,\n# sends them to the Receiver on 127.0.0.1:24224, takes them back on :24225\n# as tenx.*, and sends tenx.* to the destination.\nconfig:\n  service: |\n    [SERVICE]\n        Daemon Off\n        Flush {{ .Values.flush }}\n        Log_Level {{ .Values.logLevel }}\n        Parsers_File /fluent-bit/etc/parsers.conf\n        Parsers_File /fluent-bit/etc/conf/custom_parsers.conf\n        Parsers_File /fluent-bit/etc/conf/tenx_parsers.conf\n        HTTP_Server On\n        HTTP_Listen 0.0.0.0\n        HTTP_Port {{ .Values.metricsPort }}\n        Health_Check On\n\n  # Reads back the time the container runtime gave each line.\n  extraFiles:\n    tenx_parsers.conf: |\n      [PARSER]\n          Name tenx_record_time\n          Format regex\n          Regex ^(?<time>.+)$\n          Time_Key time\n          Time_Format %Y-%m-%dT%H:%M:%S.%L%z\n\n  inputs: |\n    [INPUT]\n        Name tail\n        Path /var/log/containers/*.log\n        # The logs of these pods themselves, which would feed back.\n        Exclude_Path /var/log/containers/*_logging_fluent-bit-*.log,/var/log/containers/*_logging_log10x-*.log\n        multiline.parser docker, cri\n        Tag kube.*\n        Mem_Buf_Limit 5MB\n        Skip_Long_Lines On\n\n    # Events back from the Receiver, tagged tenx.*.\n    [INPUT]\n        Name forward\n        Listen 0.0.0.0\n        Port 24225\n        Tag_Prefix tenx.\n\n  filters: |\n    # An event comes back with the time the Receiver read in its text or\n    # handled it, so the time of the container runtime travels in a field.\n    [FILTER]\n        Name modify\n        Match kube.*\n        Copy time tenx_record_time\n\n    [FILTER]\n        Name kubernetes\n        Match kube.*\n        Merge_Log On\n        Keep_Log Off\n        K8S-Logging.Parser On\n        K8S-Logging.Exclude On\n\n    # An empty line is no event. A record with no log field is kept.\n    [FILTER]\n        Name grep\n        Match kube.*\n        Exclude log \\A[\\r\\n]*\\z\n\n    # The Receiver's connection notice has its own tag and no log field.\n    [FILTER]\n        Name grep\n        Match tenx.tenx-stdout\n        Regex log .\n\n    # Gives each returned event its container runtime time and drops the field.\n    [FILTER]\n        Name parser\n        Match tenx.*\n        Key_Name tenx_record_time\n        Parser tenx_record_time\n        Reserve_Data On\n\n  outputs: |\n    # Send every event to the Receiver.\n    [OUTPUT]\n        Name forward\n        Match kube.*\n        Host 127.0.0.1\n        Port 24224\n        Retry_Limit False\n\n    # Destination for processed tenx.* events. Replace with your real\n    # destination (es, splunk, kafka, s3, ...): this stdout block is\n    # safe for dogfooding.\n    [OUTPUT]\n        Name stdout\n        Match tenx.*\n        Format json_lines\n",
+      "language": "yaml"
+     }
+    ],
+    "commands": []
+   },
+   {
+    "title": "Upgrade the Fluent Bit release",
+    "rationale": "Adds the Receiver to the pods of the existing release `fb` in `logging`. The release keeps its chart version and the values the plan does not set.",
+    "commands": [
+     "# The upgrade replaces the service settings, inputs, filters and outputs of the\n# release's config. Its events stop reaching the outputs it has now, and go to\n# the output of the plan.\n# It also replaces these lists of the release's values: extraContainers,\n# extraVolumes.\n# The release keeps its other values. The teardown rolls all of it back.\n# This saves the values the release has now, to compare with those of the plan.\n[ -s fb-values-before-receiver.yaml ] || (umask 077; helm -n logging get values fb -o yaml > fb-values-before-receiver.yaml)",
+     "# The revision the teardown returns the release to.\n[ -s fb-revision-before-receiver ] || helm -n logging status fb | awk '/^REVISION:/ {print $2}' > fb-revision-before-receiver",
+     "# The chart version the release runs, so the upgrade changes only values.\n# Continue once this prints the version.\n[ -s fb-chart-version-before-receiver ] || helm -n logging list --filter '^fb$' -o yaml | sed -n 's/^ *chart: fluent-bit-//p' > fb-chart-version-before-receiver; cat fb-chart-version-before-receiver",
+     "helm upgrade fb fluent/fluent-bit \\\n  -n logging \\\n  --version \"$(cat fb-chart-version-before-receiver)\" \\\n  --reuse-values \\\n  -f fb-values.yaml"
+    ]
+   },
+   {
+    "title": "Wait for the Fluent Bit pods to be Ready",
+    "rationale": "The checks of the plan read from running pods.",
+    "commands": [
+     "# The release runs a DaemonSet, a Deployment or a StatefulSet. The commands for the other two find nothing, which is expected.",
+     "kubectl -n logging rollout status daemonset -l app.kubernetes.io/instance=fb --timeout=5m || true",
+     "kubectl -n logging rollout status deployment -l app.kubernetes.io/instance=fb --timeout=5m || true",
+     "kubectl -n logging rollout status statefulset -l app.kubernetes.io/instance=fb --timeout=10m || true"
+    ],
+    "expectDurationSec": 600
+   }
+  ],
+  "verify": [
+   {
+    "name": "pods-ready",
+    "question": "Are the Fluent Bit pods Ready?",
+    "commands": [
+     "kubectl -n logging wait --for=condition=Ready pod -l app.kubernetes.io/instance=fb --timeout=5m"
+    ],
+    "expectOutput": "condition met",
+    "timeoutSec": 300
+   },
+   {
+    "name": "sidecar-alive",
+    "question": "Does each Fluent Bit pod run the Receiver?",
+    "commands": [
+     "kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{range .items[*]}{.metadata.name}{\" log10x ready=\"}{.status.containerStatuses[?(@.name==\"log10x\")].ready}{\"\\n\"}{end}'"
+    ],
+    "expectOutput": "log10x ready=true"
+   },
+   {
+    "name": "forwarder-handoff",
+    "question": "Does Fluent Bit send its events to the Receiver?",
+    "commands": [
+     "# Fluent Bit counts the events each output has sent. forward.N is the output to the Receiver on 127.0.0.1:24224, read from each pod's metrics port (the chart's metricsPort, 2020).",
+     "for p in $(kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].metadata.name}'); do echo \"$p $(kubectl get --raw \"/api/v1/namespaces/logging/pods/$p:2020/proxy/api/v1/metrics/prometheus\" | grep -E '^fluentbit_output_proc_records_total\\{name=\"forward\\.[0-9]+\"\\}')\"; done"
+    ],
+    "expectOutput": "forward\\.[0-9]+\"\\} [1-9]",
+    "timeoutSec": 120
+   },
+   {
+    "name": "tenx-mock-events",
+    "question": "Does the stdout output print the events the Receiver returns?",
+    "commands": [
+     "# The number of events in the last log lines:",
+     "kubectl -n logging logs -l app.kubernetes.io/instance=fb -c fluent-bit --tail=500 | grep -cE '^\\{\"date\":[0-9]'"
+    ],
+    "expectOutput": "^[1-9]",
+    "timeoutSec": 120
+   }
+  ],
+  "teardown": [
+   {
+    "title": "Roll back the Helm release",
+    "rationale": "Returns `fb` to the revision the upgrade step recorded: the chart version and values it had before the plan, with no Receiver. Changes made to the release after the plan are reverted too.",
+    "commands": [
+     "# If the file is missing, take the revision from: helm -n logging history fb\nhelm -n logging rollback fb \"$(cat fb-revision-before-receiver)\" --wait --timeout 10m && rm -f fb-revision-before-receiver fb-chart-version-before-receiver fb-values-before-receiver.yaml"
+    ]
+   },
+   {
+    "title": "Delete the cluster objects the plan created",
+    "rationale": "The rollback leaves the objects the plan created outside the release. The commands delete the policy ConfigMap with its Role and RoleBinding.",
+    "commands": [
+     "kubectl -n logging delete configmap log10x-action-intent --ignore-not-found",
+     "kubectl -n logging delete role,rolebinding log10x-policy-reader --ignore-not-found"
+    ]
+   },
+   {
+    "title": "Verify the Receiver is gone",
+    "rationale": "Each command prints nothing once the Fluent Bit pods run without the Receiver and what the plan created is deleted.",
+    "commands": [
+     "kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].spec.containers[*].image}' | tr ' ' '\\n' | grep 'log10x/' || true",
+     "kubectl -n logging get configmap/log10x-action-intent role/log10x-policy-reader rolebinding/log10x-policy-reader --ignore-not-found"
+    ]
+   }
+  ],
+  "notes": [
+   "The destination is `mock`: the forwarder writes each event to its own output for a test. For production, use `elasticsearch`, `splunk`, `datadog` or `cloudwatch`.",
+   "This plan upgrades the existing Helm release `fb` in `logging` to add the Log10x Receiver to its pods. It replaces the service settings, inputs, filters and outputs of the release's config, until the teardown rolls the release back. Its events stop reaching the outputs it has now, and go to the output of the plan. The release keeps its other values and its chart version; the plan deploys no second Fluent Bit."
+  ],
+  "blockers": [],
+  "gitopsExplainer": {
+   "headline": "Compaction is a per-source switch: the chart `optimize` flag makes the Receiver send every event it sees as a compact event, smaller on a destination whose Log10x expander is installed (see the prerequisite below; run log10x_measure_compaction for the ratio on the real stream). The compactReceiver cap file is the exception list under that switch: with compactReceiverDefault true, a CSV keyed by the pattern name lists the patterns to keep as full text. Wire GitOps once and edit the list as PRs; the Receiver reloads the CSV without a pod restart.",
+   "whenToEnable": [
+    "You compact the source and want to keep specific patterns in full text (audit, compliance, debug).",
+    "You want decisions to evolve over time without redeploying the Receiver.",
+    "You want the MCP to manage the cap-file via PRs (review-able, reversible)."
+   ],
+   "whenToSkip": [
+    "You will turn on the chart `optimize` feature flag later to compact every event of this source. Install the destination expander first (see the prerequisite below).",
+    "You will not be using the Receiver at all (this section is for the Receiver only)."
+   ],
+   "repoLayout": [
+    {
+     "path": "pipelines/run/receive/compact/compact-cap.csv",
+     "comment": "the exception list: one row per pattern, keyed by the pattern name (message_pattern, the first column of log10x_top_patterns), boolean true|false value; in-place writes hot-reload (no restart)"
+    },
+    {
+     "path": "pipelines/run/receive/compact/compact-object-cap.js",
+     "comment": "predicate logic: JS change → pipeline restart (rarely needed; CSV covers most cases)"
+    }
+   ],
+   "envVars": [
+    {
+     "name": "GH_FILES_ENABLED",
+     "value": "true",
+     "required": true,
+     "note": "switch for the GitHub puller of the files `paths` lists (on this Receiver version GH_ENABLED pulls the regulator policy folder `log10x/policy/` instead, which this repo does not carry)"
+    },
+    {
+     "name": "GH_REPO",
+     "value": "your-org/your-config-repo",
+     "required": true,
+     "note": "owner/name of the GitOps config repo (forked from log-10x/config recommended)"
+    },
+    {
+     "name": "GH_TOKEN",
+     "value": "<github PAT>",
+     "required": true,
+     "note": "PAT with Contents: Read scope; store as a k8s Secret + reference via valueFrom"
+    },
+    {
+     "name": "GH_BRANCH",
+     "value": "main",
+     "required": false,
+     "note": "branch to pull from"
+    },
+    {
+     "name": "GH_SYNC_INTERVAL",
+     "value": "30s",
+     "required": false,
+     "note": "the Receiver re-fetches the repo this often"
+    },
+    {
+     "name": "compactReceiverLookupFile",
+     "value": "pipelines/run/receive/compact/compact-cap.csv",
+     "required": true,
+     "note": "must match the path inside your GitOps repo; one row per pattern, keyed by the pattern name (message_pattern), boolean true|false value"
+    },
+    {
+     "name": "compactReceiverDefault",
+     "value": "true",
+     "required": false,
+     "note": "`true`: a listed pattern with value false keeps its full text, every other pattern compacts (the exception list under the chart `optimize` flag). `false`: only listed patterns with value true compact."
+    }
+   ],
+   "mcpHandoff": {
+    "tool": "log10x_configure_engine",
+    "example": "log10x_configure_engine \\\n  gitops_repo=your-org/your-config-repo \\\n  service=payment-service \\\n  target_percent=30 \\\n  destination=datadog"
+   },
+   "caveats": [
+    "Compaction is only lossless end to end when the destination can expand the compact events again at read time, and that expander is a separate install on the destination, not part of this release: the [Log10x App](https://doc.log10x.com/apps/receiver/compact/splunk/), which expands them in Splunk, or the [l1es plugin](https://doc.log10x.com/apps/receiver/compact/elasticsearch/) for self-managed Elasticsearch 8.17.0 / OpenSearch 2.19.0. Install it before you compact anything the destination is searched on, or those searches return compact events. Managed and serverless platforms (Datadog, CloudWatch, Elastic Cloud Serverless) have nowhere to install one. Compaction is not offered on ClickHouse, where it measured about 7% of table bytes and the bill is compute. Use tier_down or offload on all of these instead of compaction.",
+    "The `paths` glob in `pipelines/gitops/config.yaml` is `test/*.csv`, and it is a YAML list, which does not read environment variables, so `GH_PATH` does not change it. Fork the config repo and edit `paths` to cover `pipelines/run/receive/compact/*`.",
+    "Customers running multiple Receiver pods all watching the same GitOps repo will see fan-out: a single PR triggers reload on every pod within a poll window. That is the intended behavior: kept here as a heads-up for capacity planning.",
+    "Hot-reload requires in-place writes (the gitops pattern). Do not source the cap-file via a Kubernetes ConfigMap mount: CM swaps the file via a symlink rename, which the Receiver's stat-based watcher will not see."
+   ]
+  }
+ },
+ "elasticsearch": {
+  "app": "receiver",
+  "snapshotId": "beside",
+  "forwarder": "fluentbit",
+  "releaseName": "fb",
+  "namespace": "logging",
+  "context": "lab",
+  "licenseKind": "builtin",
+  "installMode": "upgrade-existing",
+  "existingHelmRelease": {
+   "name": "fb",
+   "namespace": "logging"
+  },
+  "preflight": [
+   {
+    "name": "kubectl",
+    "status": "ok",
+    "detail": "context `lab`"
+   },
+   {
+    "name": "namespace",
+    "status": "ok",
+    "detail": "`logging` exists"
+   },
+   {
+    "name": "forwarder alignment",
+    "status": "warn",
+    "detail": "no Fluent Bit release found in the cluster: the plan installs a new one"
+   },
+   {
+    "name": "existing release for upgrade",
+    "status": "ok",
+    "detail": "`fb` exists in `logging`: this plan upgrades it in-place with --reuse-values"
+   },
+   {
+    "name": "license",
+    "status": "ok",
+    "detail": "no license configured: the Receiver runs on the built-in Free tier (up to 10 nodes, no expiry, airgapped) and logs that it does at startup. Nothing to mint, store or mount. To license it later, re-run the wizard with `license_source: \"signin\"` or `\"paste\"`; the plan then adds a step that creates the license Secret."
+   },
+   {
+    "name": "elasticsearch access",
+    "status": "unknown",
+    "detail": "`https://es.corp.example:9200` needs a user, a password and its CA certificate, as Elasticsearch 8 does by default. The plan stores them in the Secret `elasticsearch-log-output`. For a cluster with no TLS and no login, as Elasticsearch 7 runs by default, give the host as `http://es.corp.example:9200`."
+   },
+   {
+    "name": "destination-expander",
+    "status": "ok",
+    "detail": "not needed: this plan sends full events, which the destination reads as they are."
+   }
+  ],
+  "install": [
+   {
+    "title": "Create the Log10x Receiver policy ConfigMap",
+    "rationale": "The Log10x Receiver needs a policy to start, and the placeholder policy limits no service, so every event passes as it was read. The ConfigMap `log10x-action-intent` stores the policy, and a Role lets the pods in `logging` read it.",
+    "commands": [
+     "cat <<'POLICY_EOF' | kubectl apply -f -\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: log10x-action-intent\n  namespace: logging\n  labels:\n    app.kubernetes.io/managed-by: log10x-mcp\n    app.kubernetes.io/component: engine-policy\ndata:\n  caps.csv: |\n    container,cap\n    tenx-seed,1::install seed\n  actions.csv: |\n    container,action\n    tenx-seed,pass::install seed\n  totals.csv: |\n    container,total\n    tenx-seed,1::install seed\n  config-generation.csv: |\n    key,value\n    generation,seed\n  regulator-unit: bytes\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: log10x-policy-reader\n  namespace: logging\nrules:\n  - apiGroups: [\"\"]\n    resources: [\"configmaps\"]\n    resourceNames: [\"log10x-action-intent\"]\n    verbs: [\"get\"]\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: log10x-policy-reader\n  namespace: logging\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: log10x-policy-reader\nsubjects:\n  - apiGroup: rbac.authorization.k8s.io\n    kind: Group\n    name: system:serviceaccounts:logging\nPOLICY_EOF"
+    ]
+   },
+   {
+    "title": "Store the Elasticsearch login",
+    "rationale": "Fluent Bit logs in to `https://es.corp.example:9200` with the user, password and certificate authority in the Secret `elasticsearch-log-output`. The user needs the `write`, `create_index`, `auto_configure` and `view_index_metadata` privileges on the log indices and the `monitor` cluster privilege. Run the command in your own terminal: it asks for each value and keeps it out of terminal history.",
+    "commands": [
+     "# The CA file is config/certs/http_ca.crt for the certificate Elasticsearch 8 creates, the CA of your own certificate, or your system's CA bundle for a public one.",
+     "printf 'User: '; read -r U; printf 'Password: '; read -rs P; printf '\\nFull path of the CA file: '; read -r C; [ -n \"$U\" ] && [ -n \"$P\" ] && [ -s \"$C\" ] && kubectl create secret generic elasticsearch-log-output -n logging --from-file=username=<(printf '%s' \"$U\") --from-file=password=<(printf '%s' \"$P\") --from-file=ca.crt=\"$C\" || echo 'No Secret was created: a value is empty, the file is missing, or kubectl reported an error.'; unset U P C"
+    ]
+   },
+   {
+    "title": "Write the Helm values file",
+    "rationale": "The values add the Receiver to each Fluent Bit pod, pass every event through it, and send the events it returns to Elasticsearch. The login and the certificate authority come from the Secret `elasticsearch-log-output`.",
+    "files": [
+     {
+      "path": "fb-values.yaml",
+      "contents": "# Receiver overlay for Fluent Bit (upstream fluent/fluent-bit chart).\n# Layer on top of your existing values:\n#   helm upgrade --install <release> fluent/fluent-bit \\\n#     -f your-existing-fluent-bit-values.yaml \\\n#     -f <release>-values.yaml --namespace <namespace>\n\nextraContainers:\n  - name: log10x\n    image: <engine image>\n    imagePullPolicy: IfNotPresent\n    securityContext:\n      runAsNonRoot: true\n      runAsUser: 1000\n      readOnlyRootFilesystem: true\n      allowPrivilegeEscalation: false\n    args:\n      - \"@run/input/forwarder/fluentbit\"\n      - \"@apps/receiver\"\n      - \"groupJoinLines\"\n      - \"false\"\n    env:\n      - name: K8S_NAMESPACE\n        valueFrom:\n          fieldRef:\n            fieldPath: metadata.namespace\n      - name: K8S_ENABLED\n        value: \"true\"\n      - name: K8S_CONFIGMAP\n        value: log10x-action-intent\n      - name: CAP_LOOKUP_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/caps.csv\n      - name: ACTION_LOOKUP_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/actions.csv\n      - name: CONFIG_GENERATION_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/config-generation.csv\n      - name: TOTAL_LOOKUP_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/totals.csv\n    volumeMounts:\n      - name: tenx-tmp\n        mountPath: /tmp\n    resources:\n      requests: { cpu: 100m, memory: 256Mi }\n      limits:   { cpu: 500m, memory: 512Mi }\n\nextraVolumes:\n  - name: tenx-tmp\n    emptyDir: {}\n  - name: log-output\n    secret:\n      secretName: elasticsearch-log-output\n      items:\n        - key: ca.crt\n          path: ca.crt\n\n# Helm replaces lists whole: add any env entries your values already set.\nenv:\n  - name: ES_USERNAME\n    valueFrom:\n      secretKeyRef:\n        name: elasticsearch-log-output\n        key: username\n  - name: ES_PASSWORD\n    valueFrom:\n      secretKeyRef:\n        name: elasticsearch-log-output\n        key: password\n\n# Helm replaces lists whole: add any extraVolumeMounts entries your values already set.\nextraVolumeMounts:\n  - name: log-output\n    mountPath: /etc/log-output\n    readOnly: true\n\n# Replaces the service settings, inputs, filters and outputs of the release's\n# config, or of the chart's default one, so each event passes through the\n# Receiver once: Fluent Bit tails the container logs as kube.*,\n# sends them to the Receiver on 127.0.0.1:24224, takes them back on :24225\n# as tenx.*, and sends tenx.* to the destination.\nconfig:\n  service: |\n    [SERVICE]\n        Daemon Off\n        Flush {{ .Values.flush }}\n        Log_Level {{ .Values.logLevel }}\n        Parsers_File /fluent-bit/etc/parsers.conf\n        Parsers_File /fluent-bit/etc/conf/custom_parsers.conf\n        Parsers_File /fluent-bit/etc/conf/tenx_parsers.conf\n        HTTP_Server On\n        HTTP_Listen 0.0.0.0\n        HTTP_Port {{ .Values.metricsPort }}\n        Health_Check On\n        # Events wait on the pod's disk while Elasticsearch is away. Each output\n        # keeps up to 1 GB, then drops its oldest events. A retry comes within about 30 s.\n        storage.path /fluent-bit/buffer\n        storage.max_chunks_up 32\n        scheduler.cap 30\n\n  # Reads back the time the container runtime gave each line.\n  extraFiles:\n    tenx_parsers.conf: |\n      [PARSER]\n          Name tenx_record_time\n          Format regex\n          Regex ^(?<time>.+)$\n          Time_Key time\n          Time_Format %Y-%m-%dT%H:%M:%S.%L%z\n\n  inputs: |\n    [INPUT]\n        Name tail\n        Path /var/log/containers/*.log\n        # The logs of these pods themselves, which would feed back.\n        Exclude_Path /var/log/containers/*_logging_fluent-bit-*.log,/var/log/containers/*_logging_log10x-*.log\n        multiline.parser docker, cri\n        Tag kube.*\n        Mem_Buf_Limit 5MB\n        Skip_Long_Lines On\n\n    # Events back from the Receiver, tagged tenx.*.\n    [INPUT]\n        Name forward\n        Listen 0.0.0.0\n        Port 24225\n        Tag_Prefix tenx.\n        storage.type filesystem\n\n  filters: |\n    # An event comes back with the time the Receiver read in its text or\n    # handled it, so the time of the container runtime travels in a field.\n    [FILTER]\n        Name modify\n        Match kube.*\n        Copy time tenx_record_time\n\n    [FILTER]\n        Name kubernetes\n        Match kube.*\n        Merge_Log On\n        Keep_Log Off\n        K8S-Logging.Parser On\n        K8S-Logging.Exclude On\n\n    # An empty line is no event. A record with no log field is kept.\n    [FILTER]\n        Name grep\n        Match kube.*\n        Exclude log \\A[\\r\\n]*\\z\n\n    # The Receiver's connection notice has its own tag and no log field.\n    [FILTER]\n        Name grep\n        Match tenx.tenx-stdout\n        Regex log .\n\n    # Gives each returned event its container runtime time and drops the field.\n    [FILTER]\n        Name parser\n        Match tenx.*\n        Key_Name tenx_record_time\n        Parser tenx_record_time\n        Reserve_Data On\n\n  outputs: |\n    # Send every event to the Receiver.\n    [OUTPUT]\n        Name forward\n        Match kube.*\n        Host 127.0.0.1\n        Port 24224\n        Retry_Limit False\n\n    # Writes the daily indices logstash-YYYY.MM.DD.\n    [OUTPUT]\n        Name es\n        Match tenx.*\n        Host es.corp.example\n        Port 9200\n        HTTP_User ${ES_USERNAME}\n        HTTP_Passwd ${ES_PASSWORD}\n        TLS On\n        TLS.Verify On\n        TLS.CA_File /etc/log-output/ca.crt\n        Logstash_Format On\n        # Elasticsearch 8 refuses a document type; 7 accepts its absence.\n        Suppress_Type_Name On\n        # Elasticsearch reads a dot in a name as an object, so the labels app\n        # and app.kubernetes.io/name would conflict.\n        Replace_Dots On\n        Trace_Error On\n        Retry_Limit False\n        storage.total_limit_size 1G\n",
+      "language": "yaml"
+     }
+    ],
+    "commands": []
+   },
+   {
+    "title": "Upgrade the Fluent Bit release",
+    "rationale": "Adds the Receiver to the pods of the existing release `fb` in `logging`. The release keeps its chart version and the values the plan does not set.",
+    "commands": [
+     "# The upgrade replaces the service settings, inputs, filters and outputs of the\n# release's config. Its events stop reaching the outputs it has now, and go to\n# the output of the plan.\n# It also replaces these lists of the release's values: extraContainers,\n# extraVolumes, env, extraVolumeMounts.\n# The release keeps its other values. The teardown rolls all of it back.\n# This saves the values the release has now, to compare with those of the plan.\n[ -s fb-values-before-receiver.yaml ] || (umask 077; helm -n logging get values fb -o yaml > fb-values-before-receiver.yaml)",
+     "# The revision the teardown returns the release to.\n[ -s fb-revision-before-receiver ] || helm -n logging status fb | awk '/^REVISION:/ {print $2}' > fb-revision-before-receiver",
+     "# The chart version the release runs, so the upgrade changes only values.\n# Continue once this prints the version.\n[ -s fb-chart-version-before-receiver ] || helm -n logging list --filter '^fb$' -o yaml | sed -n 's/^ *chart: fluent-bit-//p' > fb-chart-version-before-receiver; cat fb-chart-version-before-receiver",
+     "helm upgrade fb fluent/fluent-bit \\\n  -n logging \\\n  --version \"$(cat fb-chart-version-before-receiver)\" \\\n  --reuse-values \\\n  -f fb-values.yaml"
+    ]
+   },
+   {
+    "title": "Wait for the Fluent Bit pods to be Ready",
+    "rationale": "The checks of the plan read from running pods.",
+    "commands": [
+     "# The release runs a DaemonSet, a Deployment or a StatefulSet. The commands for the other two find nothing, which is expected.",
+     "kubectl -n logging rollout status daemonset -l app.kubernetes.io/instance=fb --timeout=5m || true",
+     "kubectl -n logging rollout status deployment -l app.kubernetes.io/instance=fb --timeout=5m || true",
+     "kubectl -n logging rollout status statefulset -l app.kubernetes.io/instance=fb --timeout=10m || true"
+    ],
+    "expectDurationSec": 600
+   }
+  ],
+  "verify": [
+   {
+    "name": "pods-ready",
+    "question": "Are the Fluent Bit pods Ready?",
+    "commands": [
+     "kubectl -n logging wait --for=condition=Ready pod -l app.kubernetes.io/instance=fb --timeout=5m"
+    ],
+    "expectOutput": "condition met",
+    "timeoutSec": 300
+   },
+   {
+    "name": "sidecar-alive",
+    "question": "Does each Fluent Bit pod run the Receiver?",
+    "commands": [
+     "kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{range .items[*]}{.metadata.name}{\" log10x ready=\"}{.status.containerStatuses[?(@.name==\"log10x\")].ready}{\"\\n\"}{end}'"
+    ],
+    "expectOutput": "log10x ready=true"
+   },
+   {
+    "name": "forwarder-handoff",
+    "question": "Does Fluent Bit send its events to the Receiver?",
+    "commands": [
+     "# Fluent Bit counts the events each output has sent. forward.N is the output to the Receiver on 127.0.0.1:24224, read from each pod's metrics port (the chart's metricsPort, 2020).",
+     "for p in $(kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].metadata.name}'); do echo \"$p $(kubectl get --raw \"/api/v1/namespaces/logging/pods/$p:2020/proxy/api/v1/metrics/prometheus\" | grep -E '^fluentbit_output_proc_records_total\\{name=\"forward\\.[0-9]+\"\\}')\"; done"
+    ],
+    "expectOutput": "forward\\.[0-9]+\"\\} [1-9]",
+    "timeoutSec": 120
+   },
+   {
+    "name": "destination-delivery",
+    "question": "Do events from Fluent Bit reach Elasticsearch? These are the events the Receiver returned, and the delivered count is above 0.",
+    "commands": [
+     "# Fluent Bit counts the events each output has delivered. The output to the Receiver is forward.0; the next output is the destination.",
+     "for p in $(kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].metadata.name}'); do echo \"$p $(kubectl get --raw \"/api/v1/namespaces/logging/pods/$p:2020/proxy/api/v1/metrics/prometheus\" | grep -E '^fluentbit_output_proc_records_total\\{name=\"es\\.[0-9]+\"\\}')\"; done"
+    ],
+    "expectOutput": "name=\"es\\.[0-9]+\"\\} [1-9]",
+    "timeoutSec": 120
+   }
+  ],
+  "teardown": [
+   {
+    "title": "Roll back the Helm release",
+    "rationale": "Returns `fb` to the revision the upgrade step recorded: the chart version and values it had before the plan, with no Receiver. Changes made to the release after the plan are reverted too.",
+    "commands": [
+     "# If the file is missing, take the revision from: helm -n logging history fb\nhelm -n logging rollback fb \"$(cat fb-revision-before-receiver)\" --wait --timeout 10m && rm -f fb-revision-before-receiver fb-chart-version-before-receiver fb-values-before-receiver.yaml"
+    ]
+   },
+   {
+    "title": "Delete the cluster objects the plan created",
+    "rationale": "The rollback leaves the objects the plan created outside the release. The commands delete the policy ConfigMap with its Role and RoleBinding and the Secret `elasticsearch-log-output`.",
+    "commands": [
+     "kubectl -n logging delete configmap log10x-action-intent --ignore-not-found",
+     "kubectl -n logging delete role,rolebinding log10x-policy-reader --ignore-not-found",
+     "kubectl -n logging delete secret elasticsearch-log-output --ignore-not-found"
+    ]
+   },
+   {
+    "title": "Verify the Receiver is gone",
+    "rationale": "Each command prints nothing once the Fluent Bit pods run without the Receiver and what the plan created is deleted.",
+    "commands": [
+     "kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].spec.containers[*].image}' | tr ' ' '\\n' | grep 'log10x/' || true",
+     "kubectl -n logging get configmap/log10x-action-intent role/log10x-policy-reader rolebinding/log10x-policy-reader secret/elasticsearch-log-output --ignore-not-found"
+    ]
+   }
+  ],
+  "notes": [
+   "This plan upgrades the existing Helm release `fb` in `logging` to add the Log10x Receiver to its pods. It replaces the service settings, inputs, filters and outputs of the release's config, until the teardown rolls the release back. Its events stop reaching the outputs it has now, and go to the output of the plan. The release keeps its other values and its chart version; the plan deploys no second Fluent Bit."
+  ],
+  "blockers": []
+ },
+ "datadog": {
+  "app": "receiver",
+  "snapshotId": "beside",
+  "forwarder": "fluentbit",
+  "releaseName": "fb",
+  "namespace": "logging",
+  "context": "lab",
+  "licenseKind": "builtin",
+  "installMode": "upgrade-existing",
+  "existingHelmRelease": {
+   "name": "fb",
+   "namespace": "logging"
+  },
+  "preflight": [
+   {
+    "name": "kubectl",
+    "status": "ok",
+    "detail": "context `lab`"
+   },
+   {
+    "name": "namespace",
+    "status": "ok",
+    "detail": "`logging` exists"
+   },
+   {
+    "name": "forwarder alignment",
+    "status": "warn",
+    "detail": "no Fluent Bit release found in the cluster: the plan installs a new one"
+   },
+   {
+    "name": "existing release for upgrade",
+    "status": "ok",
+    "detail": "`fb` exists in `logging`: this plan upgrades it in-place with --reuse-values"
+   },
+   {
+    "name": "license",
+    "status": "ok",
+    "detail": "no license configured: the Receiver runs on the built-in Free tier (up to 10 nodes, no expiry, airgapped) and logs that it does at startup. Nothing to mint, store or mount. To license it later, re-run the wizard with `license_source: \"signin\"` or `\"paste\"`; the plan then adds a step that creates the license Secret."
+   },
+   {
+    "name": "datadog access",
+    "status": "unknown",
+    "detail": "the plan sends to the Datadog site `datadoghq.eu` and needs an API key of that organization, which it stores in the Secret `datadog-log-output`."
+   },
+   {
+    "name": "destination-expander",
+    "status": "ok",
+    "detail": "not needed: this plan sends full events, which the destination reads as they are."
+   }
+  ],
+  "install": [
+   {
+    "title": "Create the Log10x Receiver policy ConfigMap",
+    "rationale": "The Log10x Receiver needs a policy to start, and the placeholder policy limits no service, so every event passes as it was read. The ConfigMap `log10x-action-intent` stores the policy, and a Role lets the pods in `logging` read it.",
+    "commands": [
+     "cat <<'POLICY_EOF' | kubectl apply -f -\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: log10x-action-intent\n  namespace: logging\n  labels:\n    app.kubernetes.io/managed-by: log10x-mcp\n    app.kubernetes.io/component: engine-policy\ndata:\n  caps.csv: |\n    container,cap\n    tenx-seed,1::install seed\n  actions.csv: |\n    container,action\n    tenx-seed,pass::install seed\n  totals.csv: |\n    container,total\n    tenx-seed,1::install seed\n  config-generation.csv: |\n    key,value\n    generation,seed\n  regulator-unit: bytes\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: log10x-policy-reader\n  namespace: logging\nrules:\n  - apiGroups: [\"\"]\n    resources: [\"configmaps\"]\n    resourceNames: [\"log10x-action-intent\"]\n    verbs: [\"get\"]\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: log10x-policy-reader\n  namespace: logging\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: log10x-policy-reader\nsubjects:\n  - apiGroup: rbac.authorization.k8s.io\n    kind: Group\n    name: system:serviceaccounts:logging\nPOLICY_EOF"
+    ]
+   },
+   {
+    "title": "Store the Datadog API key",
+    "rationale": "Fluent Bit reads the Datadog API key from the Secret `datadog-log-output`, so the key stays out of the values file. Use a key of the organization on `datadoghq.eu`: a key of another Datadog site is refused. Run the command in your own terminal: it asks for each value and keeps it out of terminal history.",
+    "commands": [
+     "printf 'Datadog API key: '; read -rs K; echo; [ -n \"$K\" ] && printf '%s' \"$K\" | kubectl create secret generic datadog-log-output -n logging --from-file=api-key=/dev/stdin || echo 'No Secret was created: a value is empty, the file is missing, or kubectl reported an error.'; unset K"
+    ]
+   },
+   {
+    "title": "Write the Helm values file",
+    "rationale": "The values add the Receiver to each Fluent Bit pod, pass every event through it, and send the events it returns to Datadog. The API key comes from the Secret `datadog-log-output`.",
+    "files": [
+     {
+      "path": "fb-values.yaml",
+      "contents": "# Receiver overlay for Fluent Bit (upstream fluent/fluent-bit chart).\n# Layer on top of your existing values:\n#   helm upgrade --install <release> fluent/fluent-bit \\\n#     -f your-existing-fluent-bit-values.yaml \\\n#     -f <release>-values.yaml --namespace <namespace>\n\nextraContainers:\n  - name: log10x\n    image: <engine image>\n    imagePullPolicy: IfNotPresent\n    securityContext:\n      runAsNonRoot: true\n      runAsUser: 1000\n      readOnlyRootFilesystem: true\n      allowPrivilegeEscalation: false\n    args:\n      - \"@run/input/forwarder/fluentbit\"\n      - \"@apps/receiver\"\n      - \"symbolMessageHashField\"\n      - \"tenx_hash\"\n      - \"groupJoinLines\"\n      - \"false\"\n    env:\n      - name: K8S_NAMESPACE\n        valueFrom:\n          fieldRef:\n            fieldPath: metadata.namespace\n      - name: K8S_ENABLED\n        value: \"true\"\n      - name: K8S_CONFIGMAP\n        value: log10x-action-intent\n      - name: CAP_LOOKUP_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/caps.csv\n      - name: ACTION_LOOKUP_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/actions.csv\n      - name: CONFIG_GENERATION_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/config-generation.csv\n      - name: TOTAL_LOOKUP_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/totals.csv\n    volumeMounts:\n      - name: tenx-tmp\n        mountPath: /tmp\n    resources:\n      requests: { cpu: 100m, memory: 256Mi }\n      limits:   { cpu: 500m, memory: 512Mi }\n\nextraVolumes:\n  - name: tenx-tmp\n    emptyDir: {}\n\n# Helm replaces lists whole: add any env entries your values already set.\nenv:\n  - name: DD_API_KEY\n    valueFrom:\n      secretKeyRef:\n        name: datadog-log-output\n        key: api-key\n\n# Replaces the service settings, inputs, filters and outputs of the release's\n# config, or of the chart's default one, so each event passes through the\n# Receiver once: Fluent Bit tails the container logs as kube.*,\n# sends them to the Receiver on 127.0.0.1:24224, takes them back on :24225\n# as tenx.*, and sends tenx.* to the destination.\nconfig:\n  service: |\n    [SERVICE]\n        Daemon Off\n        Flush {{ .Values.flush }}\n        Log_Level {{ .Values.logLevel }}\n        Parsers_File /fluent-bit/etc/parsers.conf\n        Parsers_File /fluent-bit/etc/conf/custom_parsers.conf\n        Parsers_File /fluent-bit/etc/conf/tenx_parsers.conf\n        HTTP_Server On\n        HTTP_Listen 0.0.0.0\n        HTTP_Port {{ .Values.metricsPort }}\n        Health_Check On\n        # Events wait on the pod's disk while Datadog is away. Each output\n        # keeps up to 1 GB, then drops its oldest events. A retry comes within about 30 s.\n        storage.path /fluent-bit/buffer\n        storage.max_chunks_up 32\n        scheduler.cap 30\n\n  # Reads back the time the container runtime gave each line.\n  extraFiles:\n    tenx_parsers.conf: |\n      [PARSER]\n          Name tenx_record_time\n          Format regex\n          Regex ^(?<time>.+)$\n          Time_Key time\n          Time_Format %Y-%m-%dT%H:%M:%S.%L%z\n\n  inputs: |\n    [INPUT]\n        Name tail\n        Path /var/log/containers/*.log\n        # The logs of these pods themselves, which would feed back.\n        Exclude_Path /var/log/containers/*_logging_fluent-bit-*.log,/var/log/containers/*_logging_log10x-*.log\n        multiline.parser docker, cri\n        Tag kube.*\n        Mem_Buf_Limit 5MB\n        Skip_Long_Lines On\n\n    # Events back from the Receiver, tagged tenx.*.\n    [INPUT]\n        Name forward\n        Listen 0.0.0.0\n        Port 24225\n        Tag_Prefix tenx.\n        storage.type filesystem\n\n  filters: |\n    # An event comes back with the time the Receiver read in its text or\n    # handled it, so the time of the container runtime travels in a field.\n    [FILTER]\n        Name modify\n        Match kube.*\n        Copy time tenx_record_time\n\n    [FILTER]\n        Name kubernetes\n        Match kube.*\n        Merge_Log On\n        Keep_Log Off\n        K8S-Logging.Parser On\n        K8S-Logging.Exclude On\n\n    # An empty line is no event. A record with no log field is kept.\n    [FILTER]\n        Name grep\n        Match kube.*\n        Exclude log \\A[\\r\\n]*\\z\n\n    # The Receiver's connection notice has its own tag and no log field.\n    [FILTER]\n        Name grep\n        Match tenx.tenx-stdout\n        Regex log .\n\n    # Gives each returned event its container runtime time and drops the field.\n    [FILTER]\n        Name parser\n        Match tenx.*\n        Key_Name tenx_record_time\n        Parser tenx_record_time\n        Reserve_Data On\n\n    # Datadog groups logs by ddsource, service and hostname. Each event gets its\n    # container's name as source and service, unless it carries its own, and its\n    # node as host.\n    [FILTER]\n        Name nest\n        Match tenx.*\n        Operation lift\n        Nested_under kubernetes\n        Add_prefix tenx_k8s_\n\n    [FILTER]\n        Name modify\n        Match tenx.*\n        Copy tenx_k8s_container_name ddsource\n        Copy tenx_k8s_container_name service\n        Hard_copy tenx_k8s_host hostname\n\n    [FILTER]\n        Name nest\n        Match tenx.*\n        Operation nest\n        Wildcard tenx_k8s_*\n        Nest_under kubernetes\n        Remove_prefix tenx_k8s_\n\n  outputs: |\n    # Send every event to the Receiver.\n    [OUTPUT]\n        Name forward\n        Match kube.*\n        Host 127.0.0.1\n        Port 24224\n        Retry_Limit False\n\n    [OUTPUT]\n        Name datadog\n        Match tenx.*\n        Host http-intake.logs.datadoghq.eu\n        Port 443\n        TLS On\n        apikey ${DD_API_KEY}\n        Retry_Limit False\n        storage.total_limit_size 1G\n",
+      "language": "yaml"
+     }
+    ],
+    "commands": []
+   },
+   {
+    "title": "Upgrade the Fluent Bit release",
+    "rationale": "Adds the Receiver to the pods of the existing release `fb` in `logging`. The release keeps its chart version and the values the plan does not set.",
+    "commands": [
+     "# The upgrade replaces the service settings, inputs, filters and outputs of the\n# release's config. Its events stop reaching the outputs it has now, and go to\n# the output of the plan.\n# It also replaces these lists of the release's values: extraContainers,\n# extraVolumes, env.\n# The release keeps its other values. The teardown rolls all of it back.\n# This saves the values the release has now, to compare with those of the plan.\n[ -s fb-values-before-receiver.yaml ] || (umask 077; helm -n logging get values fb -o yaml > fb-values-before-receiver.yaml)",
+     "# The revision the teardown returns the release to.\n[ -s fb-revision-before-receiver ] || helm -n logging status fb | awk '/^REVISION:/ {print $2}' > fb-revision-before-receiver",
+     "# The chart version the release runs, so the upgrade changes only values.\n# Continue once this prints the version.\n[ -s fb-chart-version-before-receiver ] || helm -n logging list --filter '^fb$' -o yaml | sed -n 's/^ *chart: fluent-bit-//p' > fb-chart-version-before-receiver; cat fb-chart-version-before-receiver",
+     "helm upgrade fb fluent/fluent-bit \\\n  -n logging \\\n  --version \"$(cat fb-chart-version-before-receiver)\" \\\n  --reuse-values \\\n  -f fb-values.yaml"
+    ]
+   },
+   {
+    "title": "Wait for the Fluent Bit pods to be Ready",
+    "rationale": "The checks of the plan read from running pods.",
+    "commands": [
+     "# The release runs a DaemonSet, a Deployment or a StatefulSet. The commands for the other two find nothing, which is expected.",
+     "kubectl -n logging rollout status daemonset -l app.kubernetes.io/instance=fb --timeout=5m || true",
+     "kubectl -n logging rollout status deployment -l app.kubernetes.io/instance=fb --timeout=5m || true",
+     "kubectl -n logging rollout status statefulset -l app.kubernetes.io/instance=fb --timeout=10m || true"
+    ],
+    "expectDurationSec": 600
+   }
+  ],
+  "verify": [
+   {
+    "name": "pods-ready",
+    "question": "Are the Fluent Bit pods Ready?",
+    "commands": [
+     "kubectl -n logging wait --for=condition=Ready pod -l app.kubernetes.io/instance=fb --timeout=5m"
+    ],
+    "expectOutput": "condition met",
+    "timeoutSec": 300
+   },
+   {
+    "name": "sidecar-alive",
+    "question": "Does each Fluent Bit pod run the Receiver?",
+    "commands": [
+     "kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{range .items[*]}{.metadata.name}{\" log10x ready=\"}{.status.containerStatuses[?(@.name==\"log10x\")].ready}{\"\\n\"}{end}'"
+    ],
+    "expectOutput": "log10x ready=true"
+   },
+   {
+    "name": "forwarder-handoff",
+    "question": "Does Fluent Bit send its events to the Receiver?",
+    "commands": [
+     "# Fluent Bit counts the events each output has sent. forward.N is the output to the Receiver on 127.0.0.1:24224, read from each pod's metrics port (the chart's metricsPort, 2020).",
+     "for p in $(kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].metadata.name}'); do echo \"$p $(kubectl get --raw \"/api/v1/namespaces/logging/pods/$p:2020/proxy/api/v1/metrics/prometheus\" | grep -E '^fluentbit_output_proc_records_total\\{name=\"forward\\.[0-9]+\"\\}')\"; done"
+    ],
+    "expectOutput": "forward\\.[0-9]+\"\\} [1-9]",
+    "timeoutSec": 120
+   },
+   {
+    "name": "destination-delivery",
+    "question": "Do events from Fluent Bit reach Datadog? These are the events the Receiver returned, and the delivered count is above 0.",
+    "commands": [
+     "# Fluent Bit counts the events each output has delivered. The output to the Receiver is forward.0; the next output is the destination.",
+     "for p in $(kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].metadata.name}'); do echo \"$p $(kubectl get --raw \"/api/v1/namespaces/logging/pods/$p:2020/proxy/api/v1/metrics/prometheus\" | grep -E '^fluentbit_output_proc_records_total\\{name=\"datadog\\.[0-9]+\"\\}')\"; done"
+    ],
+    "expectOutput": "name=\"datadog\\.[0-9]+\"\\} [1-9]",
+    "timeoutSec": 120
+   }
+  ],
+  "teardown": [
+   {
+    "title": "Roll back the Helm release",
+    "rationale": "Returns `fb` to the revision the upgrade step recorded: the chart version and values it had before the plan, with no Receiver. Changes made to the release after the plan are reverted too.",
+    "commands": [
+     "# If the file is missing, take the revision from: helm -n logging history fb\nhelm -n logging rollback fb \"$(cat fb-revision-before-receiver)\" --wait --timeout 10m && rm -f fb-revision-before-receiver fb-chart-version-before-receiver fb-values-before-receiver.yaml"
+    ]
+   },
+   {
+    "title": "Delete the cluster objects the plan created",
+    "rationale": "The rollback leaves the objects the plan created outside the release. The commands delete the policy ConfigMap with its Role and RoleBinding and the Secret `datadog-log-output`.",
+    "commands": [
+     "kubectl -n logging delete configmap log10x-action-intent --ignore-not-found",
+     "kubectl -n logging delete role,rolebinding log10x-policy-reader --ignore-not-found",
+     "kubectl -n logging delete secret datadog-log-output --ignore-not-found"
+    ]
+   },
+   {
+    "title": "Verify the Receiver is gone",
+    "rationale": "Each command prints nothing once the Fluent Bit pods run without the Receiver and what the plan created is deleted.",
+    "commands": [
+     "kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].spec.containers[*].image}' | tr ' ' '\\n' | grep 'log10x/' || true",
+     "kubectl -n logging get configmap/log10x-action-intent role/log10x-policy-reader rolebinding/log10x-policy-reader secret/datadog-log-output --ignore-not-found"
+    ]
+   }
+  ],
+  "notes": [
+   "This plan upgrades the existing Helm release `fb` in `logging` to add the Log10x Receiver to its pods. It replaces the service settings, inputs, filters and outputs of the release's config, until the teardown rolls the release back. Its events stop reaching the outputs it has now, and go to the output of the plan. The release keeps its other values and its chart version; the plan deploys no second Fluent Bit."
+  ],
+  "blockers": []
+ },
+ "cloudwatch": {
+  "app": "receiver",
+  "snapshotId": "beside",
+  "forwarder": "fluentbit",
+  "releaseName": "fb",
+  "namespace": "logging",
+  "context": "lab",
+  "licenseKind": "builtin",
+  "installMode": "upgrade-existing",
+  "existingHelmRelease": {
+   "name": "fb",
+   "namespace": "logging"
+  },
+  "preflight": [
+   {
+    "name": "kubectl",
+    "status": "ok",
+    "detail": "context `lab`"
+   },
+   {
+    "name": "namespace",
+    "status": "ok",
+    "detail": "`logging` exists"
+   },
+   {
+    "name": "forwarder alignment",
+    "status": "warn",
+    "detail": "no Fluent Bit release found in the cluster: the plan installs a new one"
+   },
+   {
+    "name": "existing release for upgrade",
+    "status": "ok",
+    "detail": "`fb` exists in `logging`: this plan upgrades it in-place with --reuse-values"
+   },
+   {
+    "name": "license",
+    "status": "ok",
+    "detail": "no license configured: the Receiver runs on the built-in Free tier (up to 10 nodes, no expiry, airgapped) and logs that it does at startup. Nothing to mint, store or mount. To license it later, re-run the wizard with `license_source: \"signin\"` or `\"paste\"`; the plan then adds a step that creates the license Secret."
+   },
+   {
+    "name": "cloudwatch access",
+    "status": "unknown",
+    "detail": "the pods need write access to the log group `/corp/logs` in `us-east-1`, from an IAM role or from an access key the plan stores in the Secret `cloudwatch-log-output`."
+   },
+   {
+    "name": "destination-expander",
+    "status": "ok",
+    "detail": "not needed: this plan sends full events, which the destination reads as they are."
+   }
+  ],
+  "install": [
+   {
+    "title": "Create the Log10x Receiver policy ConfigMap",
+    "rationale": "The Log10x Receiver needs a policy to start, and the placeholder policy limits no service, so every event passes as it was read. The ConfigMap `log10x-action-intent` stores the policy, and a Role lets the pods in `logging` read it.",
+    "commands": [
+     "cat <<'POLICY_EOF' | kubectl apply -f -\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: log10x-action-intent\n  namespace: logging\n  labels:\n    app.kubernetes.io/managed-by: log10x-mcp\n    app.kubernetes.io/component: engine-policy\ndata:\n  caps.csv: |\n    container,cap\n    tenx-seed,1::install seed\n  actions.csv: |\n    container,action\n    tenx-seed,pass::install seed\n  totals.csv: |\n    container,total\n    tenx-seed,1::install seed\n  config-generation.csv: |\n    key,value\n    generation,seed\n  regulator-unit: bytes\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: log10x-policy-reader\n  namespace: logging\nrules:\n  - apiGroups: [\"\"]\n    resources: [\"configmaps\"]\n    resourceNames: [\"log10x-action-intent\"]\n    verbs: [\"get\"]\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: log10x-policy-reader\n  namespace: logging\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: log10x-policy-reader\nsubjects:\n  - apiGroup: rbac.authorization.k8s.io\n    kind: Group\n    name: system:serviceaccounts:logging\nPOLICY_EOF"
+    ]
+   },
+   {
+    "title": "Give the pods access to CloudWatch Logs",
+    "rationale": "Fluent Bit needs permission to write to the log group `/corp/logs` in CloudWatch Logs. The permissions are `logs:CreateLogGroup`, `logs:CreateLogStream`, `logs:PutLogEvents`, `logs:DescribeLogGroups` and `logs:DescribeLogStreams` in `us-east-1`. Where the nodes or the pods' ServiceAccount already have an IAM role with them, skip this step. Otherwise it stores the access key of an IAM user in the Secret `cloudwatch-log-output`. Run the command in your own terminal: it asks for each value and keeps it out of terminal history.",
+    "commands": [
+     "printf 'Access key ID: '; read -r I; printf 'Secret access key: '; read -rs K; echo; [ -n \"$I\" ] && [ -n \"$K\" ] && kubectl create secret generic cloudwatch-log-output -n logging --from-file=access-key-id=<(printf '%s' \"$I\") --from-file=secret-access-key=<(printf '%s' \"$K\") || echo 'No Secret was created: a value is empty, the file is missing, or kubectl reported an error.'; unset I K"
+    ]
+   },
+   {
+    "title": "Write the Helm values file",
+    "rationale": "The values add the Receiver to each Fluent Bit pod, pass every event through it, and send the events it returns to CloudWatch Logs. The access key, if the pods have no IAM role, comes from the Secret `cloudwatch-log-output`.",
+    "files": [
+     {
+      "path": "fb-values.yaml",
+      "contents": "# Receiver overlay for Fluent Bit (upstream fluent/fluent-bit chart).\n# Layer on top of your existing values:\n#   helm upgrade --install <release> fluent/fluent-bit \\\n#     -f your-existing-fluent-bit-values.yaml \\\n#     -f <release>-values.yaml --namespace <namespace>\n\nextraContainers:\n  - name: log10x\n    image: <engine image>\n    imagePullPolicy: IfNotPresent\n    securityContext:\n      runAsNonRoot: true\n      runAsUser: 1000\n      readOnlyRootFilesystem: true\n      allowPrivilegeEscalation: false\n    args:\n      - \"@run/input/forwarder/fluentbit\"\n      - \"@apps/receiver\"\n      - \"groupJoinLines\"\n      - \"false\"\n    env:\n      - name: K8S_NAMESPACE\n        valueFrom:\n          fieldRef:\n            fieldPath: metadata.namespace\n      - name: K8S_ENABLED\n        value: \"true\"\n      - name: K8S_CONFIGMAP\n        value: log10x-action-intent\n      - name: CAP_LOOKUP_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/caps.csv\n      - name: ACTION_LOOKUP_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/actions.csv\n      - name: CONFIG_GENERATION_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/config-generation.csv\n      - name: TOTAL_LOOKUP_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/totals.csv\n    volumeMounts:\n      - name: tenx-tmp\n        mountPath: /tmp\n    resources:\n      requests: { cpu: 100m, memory: 256Mi }\n      limits:   { cpu: 500m, memory: 512Mi }\n\nextraVolumes:\n  - name: tenx-tmp\n    emptyDir: {}\n\n# Helm replaces lists whole: add any env entries your values already set.\nenv:\n  - name: K8S_NODE_NAME\n    valueFrom:\n      fieldRef:\n        fieldPath: spec.nodeName\n  - name: AWS_ACCESS_KEY_ID\n    valueFrom:\n      secretKeyRef:\n        name: cloudwatch-log-output\n        key: access-key-id\n        optional: true\n  - name: AWS_SECRET_ACCESS_KEY\n    valueFrom:\n      secretKeyRef:\n        name: cloudwatch-log-output\n        key: secret-access-key\n        optional: true\n\n# Replaces the service settings, inputs, filters and outputs of the release's\n# config, or of the chart's default one, so each event passes through the\n# Receiver once: Fluent Bit tails the container logs as kube.*,\n# sends them to the Receiver on 127.0.0.1:24224, takes them back on :24225\n# as tenx.*, and sends tenx.* to the destination.\nconfig:\n  service: |\n    [SERVICE]\n        Daemon Off\n        Flush {{ .Values.flush }}\n        Log_Level {{ .Values.logLevel }}\n        Parsers_File /fluent-bit/etc/parsers.conf\n        Parsers_File /fluent-bit/etc/conf/custom_parsers.conf\n        Parsers_File /fluent-bit/etc/conf/tenx_parsers.conf\n        HTTP_Server On\n        HTTP_Listen 0.0.0.0\n        HTTP_Port {{ .Values.metricsPort }}\n        Health_Check On\n        # Events wait on the pod's disk while CloudWatch Logs is away. Each output\n        # keeps up to 1 GB, then drops its oldest events. A retry comes within about 30 s.\n        storage.path /fluent-bit/buffer\n        storage.max_chunks_up 32\n        scheduler.cap 30\n\n  # Reads back the time the container runtime gave each line.\n  extraFiles:\n    tenx_parsers.conf: |\n      [PARSER]\n          Name tenx_record_time\n          Format regex\n          Regex ^(?<time>.+)$\n          Time_Key time\n          Time_Format %Y-%m-%dT%H:%M:%S.%L%z\n\n  inputs: |\n    [INPUT]\n        Name tail\n        Path /var/log/containers/*.log\n        # The logs of these pods themselves, which would feed back.\n        Exclude_Path /var/log/containers/*_logging_fluent-bit-*.log,/var/log/containers/*_logging_log10x-*.log\n        multiline.parser docker, cri\n        Tag kube.*\n        Mem_Buf_Limit 5MB\n        Skip_Long_Lines On\n\n    # Events back from the Receiver, tagged tenx.*.\n    [INPUT]\n        Name forward\n        Listen 0.0.0.0\n        Port 24225\n        Tag_Prefix tenx.\n        storage.type filesystem\n\n  filters: |\n    # An event comes back with the time the Receiver read in its text or\n    # handled it, so the time of the container runtime travels in a field.\n    [FILTER]\n        Name modify\n        Match kube.*\n        Copy time tenx_record_time\n\n    [FILTER]\n        Name kubernetes\n        Match kube.*\n        Merge_Log On\n        Keep_Log Off\n        K8S-Logging.Parser On\n        K8S-Logging.Exclude On\n\n    # An empty line is no event. A record with no log field is kept.\n    [FILTER]\n        Name grep\n        Match kube.*\n        Exclude log \\A[\\r\\n]*\\z\n\n    # The Receiver's connection notice has its own tag and no log field.\n    [FILTER]\n        Name grep\n        Match tenx.tenx-stdout\n        Regex log .\n\n    # Gives each returned event its container runtime time and drops the field.\n    [FILTER]\n        Name parser\n        Match tenx.*\n        Key_Name tenx_record_time\n        Parser tenx_record_time\n        Reserve_Data On\n\n  outputs: |\n    # Send every event to the Receiver.\n    [OUTPUT]\n        Name forward\n        Match kube.*\n        Host 127.0.0.1\n        Port 24224\n        Retry_Limit False\n\n    [OUTPUT]\n        Name cloudwatch_logs\n        Match tenx.*\n        region us-east-1\n        log_group_name /corp/logs\n        # One stream per node and log file.\n        log_stream_prefix ${K8S_NODE_NAME}-\n        auto_create_group On\n        Retry_Limit False\n        storage.total_limit_size 1G\n",
+      "language": "yaml"
+     }
+    ],
+    "commands": []
+   },
+   {
+    "title": "Upgrade the Fluent Bit release",
+    "rationale": "Adds the Receiver to the pods of the existing release `fb` in `logging`. The release keeps its chart version and the values the plan does not set.",
+    "commands": [
+     "# The upgrade replaces the service settings, inputs, filters and outputs of the\n# release's config. Its events stop reaching the outputs it has now, and go to\n# the output of the plan.\n# It also replaces these lists of the release's values: extraContainers,\n# extraVolumes, env.\n# The release keeps its other values. The teardown rolls all of it back.\n# This saves the values the release has now, to compare with those of the plan.\n[ -s fb-values-before-receiver.yaml ] || (umask 077; helm -n logging get values fb -o yaml > fb-values-before-receiver.yaml)",
+     "# The revision the teardown returns the release to.\n[ -s fb-revision-before-receiver ] || helm -n logging status fb | awk '/^REVISION:/ {print $2}' > fb-revision-before-receiver",
+     "# The chart version the release runs, so the upgrade changes only values.\n# Continue once this prints the version.\n[ -s fb-chart-version-before-receiver ] || helm -n logging list --filter '^fb$' -o yaml | sed -n 's/^ *chart: fluent-bit-//p' > fb-chart-version-before-receiver; cat fb-chart-version-before-receiver",
+     "helm upgrade fb fluent/fluent-bit \\\n  -n logging \\\n  --version \"$(cat fb-chart-version-before-receiver)\" \\\n  --reuse-values \\\n  -f fb-values.yaml"
+    ]
+   },
+   {
+    "title": "Wait for the Fluent Bit pods to be Ready",
+    "rationale": "The checks of the plan read from running pods.",
+    "commands": [
+     "# The release runs a DaemonSet, a Deployment or a StatefulSet. The commands for the other two find nothing, which is expected.",
+     "kubectl -n logging rollout status daemonset -l app.kubernetes.io/instance=fb --timeout=5m || true",
+     "kubectl -n logging rollout status deployment -l app.kubernetes.io/instance=fb --timeout=5m || true",
+     "kubectl -n logging rollout status statefulset -l app.kubernetes.io/instance=fb --timeout=10m || true"
+    ],
+    "expectDurationSec": 600
+   }
+  ],
+  "verify": [
+   {
+    "name": "pods-ready",
+    "question": "Are the Fluent Bit pods Ready?",
+    "commands": [
+     "kubectl -n logging wait --for=condition=Ready pod -l app.kubernetes.io/instance=fb --timeout=5m"
+    ],
+    "expectOutput": "condition met",
+    "timeoutSec": 300
+   },
+   {
+    "name": "sidecar-alive",
+    "question": "Does each Fluent Bit pod run the Receiver?",
+    "commands": [
+     "kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{range .items[*]}{.metadata.name}{\" log10x ready=\"}{.status.containerStatuses[?(@.name==\"log10x\")].ready}{\"\\n\"}{end}'"
+    ],
+    "expectOutput": "log10x ready=true"
+   },
+   {
+    "name": "forwarder-handoff",
+    "question": "Does Fluent Bit send its events to the Receiver?",
+    "commands": [
+     "# Fluent Bit counts the events each output has sent. forward.N is the output to the Receiver on 127.0.0.1:24224, read from each pod's metrics port (the chart's metricsPort, 2020).",
+     "for p in $(kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].metadata.name}'); do echo \"$p $(kubectl get --raw \"/api/v1/namespaces/logging/pods/$p:2020/proxy/api/v1/metrics/prometheus\" | grep -E '^fluentbit_output_proc_records_total\\{name=\"forward\\.[0-9]+\"\\}')\"; done"
+    ],
+    "expectOutput": "forward\\.[0-9]+\"\\} [1-9]",
+    "timeoutSec": 120
+   },
+   {
+    "name": "destination-delivery",
+    "question": "Do events from Fluent Bit reach CloudWatch Logs? These are the events the Receiver returned, and the delivered count is above 0.",
+    "commands": [
+     "# Fluent Bit counts the events each output has delivered. The output to the Receiver is forward.0; the next output is the destination.",
+     "for p in $(kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].metadata.name}'); do echo \"$p $(kubectl get --raw \"/api/v1/namespaces/logging/pods/$p:2020/proxy/api/v1/metrics/prometheus\" | grep -E '^fluentbit_output_proc_records_total\\{name=\"cloudwatch_logs\\.[0-9]+\"\\}')\"; done"
+    ],
+    "expectOutput": "name=\"cloudwatch_logs\\.[0-9]+\"\\} [1-9]",
+    "timeoutSec": 120
+   }
+  ],
+  "teardown": [
+   {
+    "title": "Roll back the Helm release",
+    "rationale": "Returns `fb` to the revision the upgrade step recorded: the chart version and values it had before the plan, with no Receiver. Changes made to the release after the plan are reverted too.",
+    "commands": [
+     "# If the file is missing, take the revision from: helm -n logging history fb\nhelm -n logging rollback fb \"$(cat fb-revision-before-receiver)\" --wait --timeout 10m && rm -f fb-revision-before-receiver fb-chart-version-before-receiver fb-values-before-receiver.yaml"
+    ]
+   },
+   {
+    "title": "Delete the cluster objects the plan created",
+    "rationale": "The rollback leaves the objects the plan created outside the release. The commands delete the policy ConfigMap with its Role and RoleBinding and the Secret `cloudwatch-log-output`.",
+    "commands": [
+     "kubectl -n logging delete configmap log10x-action-intent --ignore-not-found",
+     "kubectl -n logging delete role,rolebinding log10x-policy-reader --ignore-not-found",
+     "kubectl -n logging delete secret cloudwatch-log-output --ignore-not-found"
+    ]
+   },
+   {
+    "title": "Verify the Receiver is gone",
+    "rationale": "Each command prints nothing once the Fluent Bit pods run without the Receiver and what the plan created is deleted.",
+    "commands": [
+     "kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].spec.containers[*].image}' | tr ' ' '\\n' | grep 'log10x/' || true",
+     "kubectl -n logging get configmap/log10x-action-intent role/log10x-policy-reader rolebinding/log10x-policy-reader secret/cloudwatch-log-output --ignore-not-found"
+    ]
+   }
+  ],
+  "notes": [
+   "This plan upgrades the existing Helm release `fb` in `logging` to add the Log10x Receiver to its pods. It replaces the service settings, inputs, filters and outputs of the release's config, until the teardown rolls the release back. Its events stop reaching the outputs it has now, and go to the output of the plan. The release keeps its other values and its chart version; the plan deploys no second Fluent Bit."
+  ],
+  "blockers": []
+ },
+ "splunk": {
+  "app": "receiver",
+  "snapshotId": "beside",
+  "forwarder": "fluentbit",
+  "releaseName": "fb",
+  "namespace": "logging",
+  "context": "lab",
+  "licenseKind": "builtin",
+  "installMode": "upgrade-existing",
+  "existingHelmRelease": {
+   "name": "fb",
+   "namespace": "logging"
+  },
+  "preflight": [
+   {
+    "name": "kubectl",
+    "status": "ok",
+    "detail": "context `lab`"
+   },
+   {
+    "name": "namespace",
+    "status": "ok",
+    "detail": "`logging` exists"
+   },
+   {
+    "name": "forwarder alignment",
+    "status": "warn",
+    "detail": "no Fluent Bit release found in the cluster: the plan installs a new one"
+   },
+   {
+    "name": "existing release for upgrade",
+    "status": "ok",
+    "detail": "`fb` exists in `logging`: this plan upgrades it in-place with --reuse-values"
+   },
+   {
+    "name": "license",
+    "status": "ok",
+    "detail": "no license configured: the Receiver runs on the built-in Free tier (up to 10 nodes, no expiry, airgapped) and logs that it does at startup. Nothing to mint, store or mount. To license it later, re-run the wizard with `license_source: \"signin\"` or `\"paste\"`; the plan then adds a step that creates the license Secret."
+   },
+   {
+    "name": "destination-expander",
+    "status": "unknown",
+    "detail": "Compaction needs the Log10x App installed on Splunk (its `tx` macro and dashboard hook expand compact events at search time). Confirm it is installed before compacting anything you search on: https://doc.log10x.com/apps/receiver/compact/splunk/."
+   }
+  ],
+  "install": [
+   {
+    "title": "Create the Log10x Receiver policy ConfigMap",
+    "rationale": "The Log10x Receiver needs a policy to start, and the placeholder policy limits no service, so every event passes and is compacted. The ConfigMap `log10x-action-intent` stores the policy, and a Role lets the pods in `logging` read it.",
+    "commands": [
+     "cat <<'POLICY_EOF' | kubectl apply -f -\napiVersion: v1\nkind: ConfigMap\nmetadata:\n  name: log10x-action-intent\n  namespace: logging\n  labels:\n    app.kubernetes.io/managed-by: log10x-mcp\n    app.kubernetes.io/component: engine-policy\ndata:\n  caps.csv: |\n    container,cap\n    tenx-seed,1::install seed\n  actions.csv: |\n    container,action\n    tenx-seed,pass::install seed\n  totals.csv: |\n    container,total\n    tenx-seed,1::install seed\n  config-generation.csv: |\n    key,value\n    generation,seed\n  regulator-unit: bytes\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: Role\nmetadata:\n  name: log10x-policy-reader\n  namespace: logging\nrules:\n  - apiGroups: [\"\"]\n    resources: [\"configmaps\"]\n    resourceNames: [\"log10x-action-intent\"]\n    verbs: [\"get\"]\n---\napiVersion: rbac.authorization.k8s.io/v1\nkind: RoleBinding\nmetadata:\n  name: log10x-policy-reader\n  namespace: logging\nroleRef:\n  apiGroup: rbac.authorization.k8s.io\n  kind: Role\n  name: log10x-policy-reader\nsubjects:\n  - apiGroup: rbac.authorization.k8s.io\n    kind: Group\n    name: system:serviceaccounts:logging\nPOLICY_EOF"
+    ]
+   },
+   {
+    "title": "Prepare Splunk",
+    "rationale": "Splunk needs the Log10x App, two indexes and an HEC token before Fluent Bit sends to it. Run the commands on the Splunk instance and set the indexes, the token and the macro in Splunk Web as the comments show.",
+    "commands": [
+     "# The Receiver sends each event as a compact event: the id of its template, the text that every event of one kind shares, and the event's own values.",
+     "# It sends each template once, as a template record, to the index tenx_dml.",
+     "# 1. Install the Log10x App: download its package, tenx-for-splunk, from Splunkbase, then unpack it and restart Splunk.",
+     "#    Run this as the user that owns Splunk's var folder: Splunk 10 refuses a restart as root.",
+     "#    Where systemd runs Splunk, restart its unit in place of the splunk command.",
+     "#    Set SPLUNK_HOME first; the command stops when it is not set.",
+     "tar -xzf tenx-for-splunk-<version>.tar.gz -C \"${SPLUNK_HOME:?}/etc/apps\" && \"$SPLUNK_HOME/bin/splunk\" restart",
+     "# 2. In Splunk Web, Settings > Indexes > New Index, create the index for compact events and the index for template records:",
+     "#    app_compact and tenx_dml.",
+     "# 3. In Splunk Web, Settings > Data inputs > HTTP Event Collector, enable HEC under Global Settings, then New Token:",
+     "#    allowed indexes app_compact and tenx_dml.",
+     "#    The Fluent Bit outputs name both indexes, so the token must be allowed to write to each.",
+     "# 4. In Splunk Web, Settings > Advanced search > Search macros, set the Log10x App's tenx-events macro to:",
+     "#    index=app_compact (sourcetype::tenx_encoded OR tenx_sourcetype::*)",
+     "#    If the macro already names an index, keep that one and add this one with OR:",
+     "#    (index=<existing index> OR index=app_compact) (sourcetype::tenx_encoded OR tenx_sourcetype::*)",
+     "#    The app rebuilds the original events at search time through its tx macro, which reads only the indexes tenx-events names.",
+     "# 5. Check the token before the install, with the token in place of <HEC token>. The answer is {\"text\":\"Success\",\"code\":0}:",
+     "curl -k https://localhost:8088/services/collector/event -H \"Authorization: Splunk <HEC token>\" -d '{\"event\":\"token check\",\"sourcetype\":\"hec_token_check\",\"index\":\"app_compact\"}'",
+     "#    Fluent Bit drops the events Splunk refuses for a wrong token, so continue once this answers.",
+     "# The rest of the app's setup: https://doc.log10x.com/apps/receiver/compact/splunk/"
+    ]
+   },
+   {
+    "title": "Write the Helm values file",
+    "rationale": "The values add the Receiver to each Fluent Bit pod, pass every event through it, and send the events it returns to Splunk over HEC. In both Splunk outputs, replace `splunk.example.com` with the HEC host and `<HEC token>` with the HEC token created in Splunk Web, and for a lab HEC with Splunk's self-signed certificate set `TLS.Verify Off`.",
+    "files": [
+     {
+      "path": "fb-values.yaml",
+      "contents": "# Receiver overlay for Fluent Bit (upstream fluent/fluent-bit chart).\n# Layer on top of your existing values:\n#   helm upgrade --install <release> fluent/fluent-bit \\\n#     -f your-existing-fluent-bit-values.yaml \\\n#     -f <release>-values.yaml --namespace <namespace>\n\nextraContainers:\n  - name: log10x\n    image: <engine image>\n    imagePullPolicy: IfNotPresent\n    securityContext:\n      runAsNonRoot: true\n      runAsUser: 1000\n      readOnlyRootFilesystem: true\n      allowPrivilegeEscalation: false\n    args:\n      - \"@run/input/forwarder/fluentbit\"\n      - \"@apps/receiver\"\n      - \"receiverOptimize\"\n      - \"true\"\n      - \"varMaxRecurIndexes\"\n      - \"0\"\n      - \"timestampZone\"\n      - \"UTC\"\n      - \"timestampMaxPerObject\"\n      - \"1\"\n      - \"groupJoinLines\"\n      - \"false\"\n    env:\n      - name: K8S_NAMESPACE\n        valueFrom:\n          fieldRef:\n            fieldPath: metadata.namespace\n      - name: K8S_ENABLED\n        value: \"true\"\n      - name: K8S_CONFIGMAP\n        value: log10x-action-intent\n      - name: CAP_LOOKUP_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/caps.csv\n      - name: ACTION_LOOKUP_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/actions.csv\n      - name: CONFIG_GENERATION_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/config-generation.csv\n      - name: TOTAL_LOOKUP_FILE\n        value: /tmp/tenx/kubernetes/$(K8S_NAMESPACE)/log10x-action-intent/totals.csv\n    volumeMounts:\n      - name: tenx-tmp\n        mountPath: /tmp\n    resources:\n      requests: { cpu: 100m, memory: 256Mi }\n      limits:   { cpu: 500m, memory: 512Mi }\n\nextraVolumes:\n  - name: tenx-tmp\n    emptyDir: {}\n\n# Replaces the service settings, inputs, filters and outputs of the release's\n# config, or of the chart's default one, so each event passes through the\n# Receiver once: Fluent Bit tails the container logs as kube.*,\n# sends them to the Receiver on 127.0.0.1:24224, takes them back on :24225\n# as tenx.*, and sends tenx.* to the destination.\nconfig:\n  service: |\n    [SERVICE]\n        Daemon Off\n        Flush {{ .Values.flush }}\n        Log_Level {{ .Values.logLevel }}\n        Parsers_File /fluent-bit/etc/parsers.conf\n        Parsers_File /fluent-bit/etc/conf/custom_parsers.conf\n        Parsers_File /fluent-bit/etc/conf/tenx_parsers.conf\n        HTTP_Server On\n        HTTP_Listen 0.0.0.0\n        HTTP_Port {{ .Values.metricsPort }}\n        Health_Check On\n        # Events wait on the pod's disk while Splunk is away. Each output\n        # keeps up to 1 GB, then drops its oldest events. A retry comes within about 30 s.\n        storage.path /fluent-bit/buffer\n        storage.max_chunks_up 32\n        scheduler.cap 30\n\n  # Reads back the time the container runtime gave each line.\n  extraFiles:\n    tenx_parsers.conf: |\n      [PARSER]\n          Name tenx_record_time\n          Format regex\n          Regex ^(?<time>.+)$\n          Time_Key time\n          Time_Format %Y-%m-%dT%H:%M:%S.%L%z\n\n  inputs: |\n    [INPUT]\n        Name tail\n        Path /var/log/containers/*.log\n        # The logs of these pods themselves, which would feed back.\n        Exclude_Path /var/log/containers/*_logging_fluent-bit-*.log,/var/log/containers/*_logging_log10x-*.log\n        Path_Key source\n        multiline.parser docker, cri\n        Tag kube.*\n        Mem_Buf_Limit 5MB\n        Skip_Long_Lines On\n\n    # Events back from the Receiver, tagged tenx.*.\n    [INPUT]\n        Name forward\n        Listen 0.0.0.0\n        Port 24225\n        Tag_Prefix tenx.\n        storage.type filesystem\n\n  filters: |\n    # An event comes back with the time the Receiver read in its text or\n    # handled it, so the time of the container runtime travels in a field.\n    [FILTER]\n        Name modify\n        Match kube.*\n        Copy time tenx_record_time\n\n    [FILTER]\n        Name kubernetes\n        Match kube.*\n        Merge_Log Off\n        K8S-Logging.Parser On\n        K8S-Logging.Exclude On\n\n    # An empty line is no event. A record with no log field is kept.\n    [FILTER]\n        Name grep\n        Match kube.*\n        Exclude log \\A[\\r\\n]*\\z\n\n    # The Receiver's connection notice has its own tag and no log field.\n    [FILTER]\n        Name grep\n        Match tenx.tenx-stdout\n        Regex log .\n\n    # Gives each returned event its container runtime time and drops the field.\n    [FILTER]\n        Name parser\n        Match tenx.*\n        Key_Name tenx_record_time\n        Parser tenx_record_time\n        Reserve_Data On\n\n    [FILTER]\n        Name          nest\n        Match_Regex   ^tenx\\.(?!tenx-template).*\n        Operation     lift\n        Nested_under  kubernetes\n        Add_prefix    k8s_\n\n    # tenx_time=sender keeps\n    # the event's time; without it the Log10x App reads one from its text.\n    [FILTER]\n        Name          modify\n        Match_Regex   ^tenx\\.(?!tenx-template).*\n        Add           tenx_time sender\n\n  outputs: |\n    # Send every event to the Receiver.\n    [OUTPUT]\n        Name forward\n        Match kube.*\n        Host 127.0.0.1\n        Port 24224\n        Retry_Limit False\n\n    # For a lab HEC with Splunk's default self-signed certificate, set\n    # TLS.Verify Off in both Splunk outputs. Production keeps On.\n    # Fluent Bit sends a batch again after a connection error, a 408, a 429 or a 5xx.\n    # It drops a batch HEC refuses with another 4xx, such as 403 for a bad token.\n\n    # Template records go to tenx_dml, where the Log10x App reads them.\n    [OUTPUT]\n        Name              splunk\n        Match             tenx.tenx-template\n        Host              splunk.example.com\n        Port              8088\n        TLS               On\n        TLS.Verify        On\n        Splunk_Token      <HEC token>\n        event_index       tenx_dml\n        event_sourcetype  tenx_dml_raw_json\n        Retry_Limit       False\n        storage.total_limit_size 1G\n\n    # Compact events. host is the node, source the container's log file, and\n    # the Kubernetes metadata goes as indexed fields.\n    [OUTPUT]\n        Name              splunk\n        Match_Regex       ^tenx\\.(?!tenx-template).*\n        Host              splunk.example.com\n        Port              8088\n        TLS               On\n        TLS.Verify        On\n        Splunk_Token      <HEC token>\n        event_index       app_compact\n        event_sourcetype  tenx_encoded\n        event_host        $k8s_host\n        event_source      $source\n        event_key         $log\n        event_field       tenx_time $tenx_time\n        event_field       stream $stream\n        event_field       k8s_namespace_name $k8s_namespace_name\n        event_field       k8s_pod_name $k8s_pod_name\n        event_field       k8s_pod_id $k8s_pod_id\n        event_field       k8s_container_name $k8s_container_name\n        event_field       k8s_container_image $k8s_container_image\n        event_field       k8s_docker_id $k8s_docker_id\n        event_field       k8s_host $k8s_host\n        Retry_Limit       False\n        storage.total_limit_size 1G\n",
+      "language": "yaml"
+     }
+    ],
+    "commands": []
+   },
+   {
+    "title": "Upgrade the Fluent Bit release",
+    "rationale": "Adds the Receiver to the pods of the existing release `fb` in `logging`. The release keeps its chart version and the values the plan does not set.",
+    "commands": [
+     "# The upgrade replaces the service settings, inputs, filters and outputs of the\n# release's config. Its events stop reaching the outputs it has now, and go to\n# the output of the plan.\n# It also replaces these lists of the release's values: extraContainers,\n# extraVolumes.\n# The release keeps its other values. The teardown rolls all of it back.\n# This saves the values the release has now, to compare with those of the plan.\n[ -s fb-values-before-receiver.yaml ] || (umask 077; helm -n logging get values fb -o yaml > fb-values-before-receiver.yaml)",
+     "# The revision the teardown returns the release to.\n[ -s fb-revision-before-receiver ] || helm -n logging status fb | awk '/^REVISION:/ {print $2}' > fb-revision-before-receiver",
+     "# The chart version the release runs, so the upgrade changes only values.\n# Continue once this prints the version.\n[ -s fb-chart-version-before-receiver ] || helm -n logging list --filter '^fb$' -o yaml | sed -n 's/^ *chart: fluent-bit-//p' > fb-chart-version-before-receiver; cat fb-chart-version-before-receiver",
+     "helm upgrade fb fluent/fluent-bit \\\n  -n logging \\\n  --version \"$(cat fb-chart-version-before-receiver)\" \\\n  --reuse-values \\\n  -f fb-values.yaml"
+    ]
+   },
+   {
+    "title": "Wait for the Fluent Bit pods to be Ready",
+    "rationale": "The checks of the plan read from running pods.",
+    "commands": [
+     "# The release runs a DaemonSet, a Deployment or a StatefulSet. The commands for the other two find nothing, which is expected.",
+     "kubectl -n logging rollout status daemonset -l app.kubernetes.io/instance=fb --timeout=5m || true",
+     "kubectl -n logging rollout status deployment -l app.kubernetes.io/instance=fb --timeout=5m || true",
+     "kubectl -n logging rollout status statefulset -l app.kubernetes.io/instance=fb --timeout=10m || true"
+    ],
+    "expectDurationSec": 600
+   }
+  ],
+  "verify": [
+   {
+    "name": "pods-ready",
+    "question": "Are the Fluent Bit pods Ready?",
+    "commands": [
+     "kubectl -n logging wait --for=condition=Ready pod -l app.kubernetes.io/instance=fb --timeout=5m"
+    ],
+    "expectOutput": "condition met",
+    "timeoutSec": 300
+   },
+   {
+    "name": "sidecar-alive",
+    "question": "Does each Fluent Bit pod run the Receiver?",
+    "commands": [
+     "kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{range .items[*]}{.metadata.name}{\" log10x ready=\"}{.status.containerStatuses[?(@.name==\"log10x\")].ready}{\"\\n\"}{end}'"
+    ],
+    "expectOutput": "log10x ready=true"
+   },
+   {
+    "name": "forwarder-handoff",
+    "question": "Does Fluent Bit send its events to the Receiver?",
+    "commands": [
+     "# Fluent Bit counts the events each output has sent. forward.N is the output to the Receiver on 127.0.0.1:24224, read from each pod's metrics port (the chart's metricsPort, 2020).",
+     "for p in $(kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].metadata.name}'); do echo \"$p $(kubectl get --raw \"/api/v1/namespaces/logging/pods/$p:2020/proxy/api/v1/metrics/prometheus\" | grep -E '^fluentbit_output_proc_records_total\\{name=\"forward\\.[0-9]+\"\\}')\"; done"
+    ],
+    "expectOutput": "forward\\.[0-9]+\"\\} [1-9]",
+    "timeoutSec": 120
+   },
+   {
+    "name": "splunk-result",
+    "question": "How much smaller is the last hour of events in Splunk? The last row reads `measured`, and `events_smaller_pct` gives the answer in percent. `license_bytes` is what Splunk counted against the license.",
+    "commands": [
+     "# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; each of the two searches asks for the password.",
+     "# The first shows the newest compact event beside the newest event `tx` rebuilds.",
+     "# The second prints one row for the last hour. Lengths are in characters.",
+     "#   events: the compact events in app_compact.",
+     "#   original_chars: their length after `tx` expands them, the length of the original events.",
+     "#   compact_chars: their length as Splunk stores them.",
+     "#   template_chars: the length of the template records in tenx_dml. The Receiver sends one per template (again after it restarts), so their share falls as events arrive.",
+     "#   license_bytes: what Splunk counted against the license for both indexes.",
+     "#   events_smaller_pct, smaller_pct_with_templates: how much smaller the events are, without and with the template records.",
+     "#   verdict: measured once compact events have arrived, no figure before that.",
+     "# Expected: one row whose verdict reads measured, with compact_chars, the size of the events in Splunk, beside original_chars, their original size.",
+     "# A short run counts every template record in full, so smaller_pct_with_templates can be below zero on a first small run.",
+     "curl -sk -u \"$SPLUNK_USER\" \"https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export\" -d output_mode=csv --data-urlencode search='search index=app_compact earliest=-60m | head 1 | eval compact=_raw | table _time compact | appendcols [search earliest=-60m `tx` index=app_compact | head 1 | eval expanded=_raw | table expanded]' && \\\ncurl -sk -u \"$SPLUNK_USER\" \"https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export\" -d output_mode=csv --data-urlencode search='search earliest=-60m `tx` index=app_compact | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=app_compact earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=app_compact OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, \"measured\", \"no figure\")'"
+    ],
+    "expectOutput": "(^|,|\\n)\"?measured\"?(,|\\r?\\n|$)",
+    "timeoutSec": 120
+   }
+  ],
+  "teardown": [
+   {
+    "title": "Roll back the Helm release",
+    "rationale": "Returns `fb` to the revision the upgrade step recorded: the chart version and values it had before the plan, with no Receiver. Changes made to the release after the plan are reverted too.",
+    "commands": [
+     "# If the file is missing, take the revision from: helm -n logging history fb\nhelm -n logging rollback fb \"$(cat fb-revision-before-receiver)\" --wait --timeout 10m && rm -f fb-revision-before-receiver fb-chart-version-before-receiver fb-values-before-receiver.yaml"
+    ]
+   },
+   {
+    "title": "Delete the cluster objects the plan created",
+    "rationale": "The rollback leaves the objects the plan created outside the release. The commands delete the policy ConfigMap with its Role and RoleBinding.",
+    "commands": [
+     "kubectl -n logging delete configmap log10x-action-intent --ignore-not-found",
+     "kubectl -n logging delete role,rolebinding log10x-policy-reader --ignore-not-found"
+    ]
+   },
+   {
+    "title": "Verify the Receiver is gone",
+    "rationale": "Each command prints nothing once the Fluent Bit pods run without the Receiver and what the plan created is deleted.",
+    "commands": [
+     "kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].spec.containers[*].image}' | tr ' ' '\\n' | grep 'log10x/' || true",
+     "kubectl -n logging get configmap/log10x-action-intent role/log10x-policy-reader rolebinding/log10x-policy-reader --ignore-not-found"
+    ]
+   },
+   {
+    "title": "Remove the Splunk side",
+    "rationale": "Splunk keeps the indexes `app_compact` and `tenx_dml`, the HEC token and the Log10x App until an admin removes them. On a standalone instance, removing the app also removes its `tenx-events` macro value and its template store.",
+    "commands": [
+     "# In Splunk Web, delete the token under Settings > Data inputs > HTTP Event Collector,",
+     "# and the indexes app_compact and tenx_dml under Settings > Indexes.",
+     "# On the Splunk instance:",
+     "# Run this as the user that owns Splunk's var folder: Splunk 10 refuses a restart as root.",
+     "# Where systemd runs Splunk, restart its unit in place of the splunk command.",
+     "# Set SPLUNK_HOME first; the command stops when it is not set.",
+     "# It removes the app, its settings in each user's folder and its log files.",
+     "rm -rf \"${SPLUNK_HOME:?}/etc/apps/tenx-for-splunk\" && find \"$SPLUNK_HOME/etc/users\" -type d -name tenx-for-splunk -prune -exec rm -rf {} + && \"$SPLUNK_HOME/bin/splunk\" restart && find \"$SPLUNK_HOME/var/log/splunk\" -name 'tenx_*.log*' -delete"
+    ]
+   }
+  ],
+  "notes": [
+   "The plan names no original sourcetype, so `tx` returns the events with sourcetype `tenx_encoded`. Pass `splunk.sourcetype`, the sourcetype these logs have in Splunk when sent raw, and `tx` returns them with that one.",
+   "This plan upgrades the existing Helm release `fb` in `logging` to add the Log10x Receiver to its pods. It replaces the service settings, inputs, filters and outputs of the release's config, until the teardown rolls the release back. Its events stop reaching the outputs it has now, and go to the output of the plan. The release keeps its other values and its chart version; the plan deploys no second Fluent Bit."
+  ],
+  "blockers": [],
+  "gitopsExplainer": {
+   "headline": "Compaction is a per-source switch: the chart `optimize` flag makes the Receiver send every event it sees as a compact event, smaller on a destination whose Log10x expander is installed (see the prerequisite below; run log10x_measure_compaction for the ratio on the real stream). The compactReceiver cap file is the exception list under that switch: with compactReceiverDefault true, a CSV keyed by the pattern name lists the patterns to keep as full text. Wire GitOps once and edit the list as PRs; the Receiver reloads the CSV without a pod restart.",
+   "whenToEnable": [
+    "You compact the source and want to keep specific patterns in full text (audit, compliance, debug).",
+    "You want decisions to evolve over time without redeploying the Receiver.",
+    "You want the MCP to manage the cap-file via PRs (review-able, reversible)."
+   ],
+   "whenToSkip": [
+    "The chart `optimize` feature flag is already set on this plan, which compacts every event of this source. Add GitOps only if you need to keep specific patterns in full text (audit/compliance).",
+    "You will not be using the Receiver at all (this section is for the Receiver only)."
+   ],
+   "repoLayout": [
+    {
+     "path": "pipelines/run/receive/compact/compact-cap.csv",
+     "comment": "the exception list: one row per pattern, keyed by the pattern name (message_pattern, the first column of log10x_top_patterns), boolean true|false value; in-place writes hot-reload (no restart)"
+    },
+    {
+     "path": "pipelines/run/receive/compact/compact-object-cap.js",
+     "comment": "predicate logic: JS change → pipeline restart (rarely needed; CSV covers most cases)"
+    }
+   ],
+   "envVars": [
+    {
+     "name": "GH_FILES_ENABLED",
+     "value": "true",
+     "required": true,
+     "note": "switch for the GitHub puller of the files `paths` lists (on this Receiver version GH_ENABLED pulls the regulator policy folder `log10x/policy/` instead, which this repo does not carry)"
+    },
+    {
+     "name": "GH_REPO",
+     "value": "your-org/your-config-repo",
+     "required": true,
+     "note": "owner/name of the GitOps config repo (forked from log-10x/config recommended)"
+    },
+    {
+     "name": "GH_TOKEN",
+     "value": "<github PAT>",
+     "required": true,
+     "note": "PAT with Contents: Read scope; store as a k8s Secret + reference via valueFrom"
+    },
+    {
+     "name": "GH_BRANCH",
+     "value": "main",
+     "required": false,
+     "note": "branch to pull from"
+    },
+    {
+     "name": "GH_SYNC_INTERVAL",
+     "value": "30s",
+     "required": false,
+     "note": "the Receiver re-fetches the repo this often"
+    },
+    {
+     "name": "compactReceiverLookupFile",
+     "value": "pipelines/run/receive/compact/compact-cap.csv",
+     "required": true,
+     "note": "must match the path inside your GitOps repo; one row per pattern, keyed by the pattern name (message_pattern), boolean true|false value"
+    },
+    {
+     "name": "compactReceiverDefault",
+     "value": "true",
+     "required": false,
+     "note": "`true`: a listed pattern with value false keeps its full text, every other pattern compacts (the exception list under the chart `optimize` flag). `false`: only listed patterns with value true compact."
+    }
+   ],
+   "mcpHandoff": {
+    "tool": "log10x_configure_engine",
+    "example": "log10x_configure_engine \\\n  gitops_repo=your-org/your-config-repo \\\n  service=payment-service \\\n  target_percent=30 \\\n  destination=datadog"
+   },
+   "caveats": [
+    "Compaction is only lossless end to end when the destination can expand the compact events again at read time, and that expander is a separate install on the destination, not part of this release: the [Log10x App](https://doc.log10x.com/apps/receiver/compact/splunk/), which expands them in Splunk, or the [l1es plugin](https://doc.log10x.com/apps/receiver/compact/elasticsearch/) for self-managed Elasticsearch 8.17.0 / OpenSearch 2.19.0. Install it before you compact anything the destination is searched on, or those searches return compact events. Managed and serverless platforms (Datadog, CloudWatch, Elastic Cloud Serverless) have nowhere to install one. Compaction is not offered on ClickHouse, where it measured about 7% of table bytes and the bill is compute. Use tier_down or offload on all of these instead of compaction.",
+    "The `paths` glob in `pipelines/gitops/config.yaml` is `test/*.csv`, and it is a YAML list, which does not read environment variables, so `GH_PATH` does not change it. Fork the config repo and edit `paths` to cover `pipelines/run/receive/compact/*`.",
+    "Customers running multiple Receiver pods all watching the same GitOps repo will see fan-out: a single PR triggers reload on every pod within a poll window. That is the intended behavior: kept here as a heads-up for capacity planning.",
+    "Hot-reload requires in-place writes (the gitops pattern). Do not source the cap-file via a Kubernetes ConfigMap mount: CM swaps the file via a symlink rename, which the Receiver's stat-based watcher will not see."
+   ]
+  }
+ }
+}

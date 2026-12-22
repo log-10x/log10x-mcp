@@ -366,7 +366,7 @@ for (const [fw, replaced, chart] of [
   ['vector', /sinks in the release's customConfig/, 'vector'],
 ] as const) {
   test(`${fw}: the upgrade of an existing release says what it replaces, saves the values and keeps the chart version`, async () => {
-    const p = await plan(fw, 'elasticsearch', HOSTS.elasticsearch, { snapshot: snapshot(fw), releaseName: undefined });
+    const p = await plan(fw, 'elasticsearch', HOSTS.elasticsearch, { snapshot: snapshot(fw), releaseName: undefined, existingReleaseRoute: 'in-place' });
     const { commands } = p.install.find((s) => s.title.startsWith('Upgrade the '))!;
     const at = (needle: string) => commands!.findIndex((c) => c.includes(needle));
     const upgrade = commands!.findIndex((c) => c.startsWith('helm upgrade mine '));
