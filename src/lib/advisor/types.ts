@@ -46,6 +46,11 @@ export interface PlanStep {
   /** Commands for one of several setups, each rendered as its own block under its label, after `commands`. */
   commandGroups?: Array<{ label: string; commands: string[] }>;
   /**
+   * An edit the reader makes by hand between two parts of `commands`, for pages that show it as a row.
+   * `before` and `after` are the entries of `commands` around the comments that describe the edit; the text rendering uses `commands`.
+   */
+  handEdit?: HandEdit;
+  /**
    * Optional single config blob to write to disk. The command list may
    * reference the resulting filename. Most steps emit at most one file;
    * use `files` (plural) when a step needs to write more than one
@@ -60,6 +65,18 @@ export interface PlanStep {
   files?: PlanFile[];
   /** If set, this step should succeed within this many seconds. Used for `wait` commands. */
   expectDurationSec?: number;
+}
+
+export interface HandEdit {
+  before: string[];
+  /** Label of the block before the edit; empty when `before` is. */
+  beforeLabel: string;
+  /** What to edit, as one sentence. */
+  instruction: string;
+  /** Where the setting is, and the cases the sentence leaves out. */
+  more: string;
+  after: string[];
+  afterLabel: string;
 }
 
 /** One verify probe — a specific fact that must hold after install. */

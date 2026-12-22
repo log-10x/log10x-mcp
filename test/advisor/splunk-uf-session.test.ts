@@ -301,7 +301,7 @@ test('per-host: values the plan cannot write safely are refused with the questio
 async function perHostPlan(): Promise<Record<string, any>> {
   return advise({
     forwarder: 'splunk-uf',
-    splunk_uf: { ...PER_HOST, log_path: '/srv/shop/logs/shop.log', compact_index: 'shop_compact', sourcetype: 'shop:app' },
+    splunk_uf: { ...PER_HOST, route: 'file-relay', log_path: '/srv/shop/logs/shop.log', compact_index: 'shop_compact', sourcetype: 'shop:app' },
   });
 }
 

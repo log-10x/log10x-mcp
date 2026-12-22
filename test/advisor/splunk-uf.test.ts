@@ -75,19 +75,19 @@ test('per-host files: the log path, index and sourcetype fill the recipe slots',
 });
 
 test('per-host plan: the Receiver runs the recipe arguments on the pinned image, the profile last', () => {
-  const parts = splunkUfRecipe({ placement: 'per-host', fieldProfile: 'kubernetes-json' });
+  const parts = splunkUfRecipe({ placement: 'per-host', route: 'file-relay', fieldProfile: 'kubernetes-json' });
   const run = commands(parts.install).find((c) => c.includes('--name tenx-receiver '))!;
   const w = words(run);
   assert.ok(w.includes(EDGE_MANIFEST_IMAGE));
   const args = w.slice(w.indexOf(EDGE_MANIFEST_IMAGE) + 1);
   assert.deepEqual(args, [...words(PH_TENX_COMMAND).slice(1), '@run/fields/kubernetes-json.yaml']);
-  const noProfile = splunkUfRecipe({ placement: 'per-host' });
+  const noProfile = splunkUfRecipe({ placement: 'per-host', route: 'file-relay' });
   const w2 = words(commands(noProfile.install).find((c) => c.includes('--name tenx-receiver '))!);
   assert.deepEqual(w2.slice(w2.indexOf(EDGE_MANIFEST_IMAGE) + 1), words(PH_TENX_COMMAND).slice(1));
 });
 
 test('per-host plan: the containers mount the folders the Fluent Bit files read and write', () => {
-  const parts = splunkUfRecipe({ placement: 'per-host', logPath: '/srv/app/logs/app.log' });
+  const parts = splunkUfRecipe({ placement: 'per-host', route: 'file-relay', logPath: '/srv/app/logs/app.log' });
   const runs = commands(parts.install).filter((c) => c.startsWith('docker run'));
   assert.equal(runs.length, 3);
   assert.match(runs[0], /--name tenx-fluentbit-back /);
@@ -99,7 +99,7 @@ test('per-host plan: the containers mount the folders the Fluent Bit files read 
 });
 
 test('per-host plan: the teardown removes the tail database with its write-ahead files', () => {
-  const rm = commands(splunkUfRecipe({ placement: 'per-host', logPath: '/srv/app/logs/app.log' }).teardown).filter((c) => c.startsWith('rm -rf')).at(-1)!;
+  const rm = commands(splunkUfRecipe({ placement: 'per-host', route: 'file-relay', logPath: '/srv/app/logs/app.log' }).teardown).filter((c) => c.startsWith('rm -rf')).at(-1)!;
   for (const f of ['app.log.db', 'app.log.db-shm', 'app.log.db-wal']) assert.ok(rm.split(' ').includes(`/srv/app/logs/${f}`), f);
 });
 
@@ -170,13 +170,13 @@ test('relay lines: neither placement writes the out_file form, so the app reads 
 
 test('placements: every placement returns its plan parts, and its recipe links its docs anchor', () => {
   for (const placement of SPLUNK_UF_PLACEMENTS) assert.ok(splunkUfRecipe({ placement }).install.length > 0, placement);
-  assert.ok(splunkUfRecipe({ placement: 'per-host' }).notes[0].includes(SPLUNK_UF_DOC_URL));
+  assert.ok(splunkUfRecipe({ placement: 'per-host', route: 'file-relay' }).notes[0].includes(SPLUNK_UF_DOC_URL));
   assert.ok(splunkUfRecipe({ placement: 'heavy-forwarder' }).notes[0].includes(SPLUNK_UF_HF_DOC_URL));
 });
 
 test('plans: verify and teardown name the same containers the install starts', () => {
   for (const placement of SPLUNK_UF_PLACEMENTS) {
-    const parts = splunkUfRecipe({ placement });
+    const parts = splunkUfRecipe({ placement, route: 'file-relay' });
     const started = commands(parts.install)
       .filter((c) => c.startsWith('docker run'))
       .map((c) => /--name (\S+)/.exec(c)![1]);
@@ -252,7 +252,7 @@ test('advise_install: the plan keeps answers across calls and fills the per-host
   const q1 = await advise({ forwarder: 'splunk-uf', splunk_uf: { placement: 'per-host' } });
   assertHostOsQuestion(q1);
   await advise({ snapshot_id: q1.snapshot_id, splunk_uf: { compact_index: 'k8s_compact', log_path: '/var/log/pods/app.log' } });
-  const plan = await advise({ snapshot_id: q1.snapshot_id, splunk_uf: { host_os: 'linux', sourcetype: '_json', field_profile: 'kubernetes-json' } });
+  const plan = await advise({ snapshot_id: q1.snapshot_id, splunk_uf: { host_os: 'linux', route: 'file-relay', sourcetype: '_json', field_profile: 'kubernetes-json' } });
   const md = linuxPlan(plan, 'per-host');
   assert.match(md, /\[monitor:\/\/\/var\/log\/tenx\/app\.log\]\nindex = k8s_compact\nsourcetype = tenx_encoded\n_meta = tenx_sourcetype::_json\n/);
   assert.match(md, /Path            \/var\/log\/pods\/app\.log\n/);
@@ -270,6 +270,7 @@ test('advise_install: Windows hosts get the docs link and no files', async () =>
     assert.equal(plan.install_file_count, 0);
     assert.equal(plan.blockers.length, 1);
     assert.match(plan.blockers[0], /Linux hosts/);
+    if (placement === 'per-host') assert.match(plan.blockers[0], /^A Windows host takes the file relay, because the Log10x add-on runs on Linux hosts only/);
     assert.ok(plan.blockers[0].includes(placement === 'per-host' ? SPLUNK_UF_DOC_URL : SPLUNK_UF_HF_DOC_URL));
     assert.doesNotMatch(String(plan.markdown), /```/);
   }
