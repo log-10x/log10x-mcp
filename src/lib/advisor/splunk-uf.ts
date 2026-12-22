@@ -789,10 +789,11 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       ? []
       : [{ ...sharedProbe('raw monitor off'), commands: [`/opt/splunk/bin/splunk search '| tstats count where ${rawCount}' -earliest_time -5m`] }]),
   ];
-  const stopAddOn = [`rm -rf ${PIPE_APP}/local`, RESTART_UF];
+  // The restart comes before the checkpoint folder is removed: a forwarder that has the add-on creates that folder again.
+  const stopAddOn = [`rm -rf ${PIPE_APP}`, RESTART_UF];
   const removeAll = (more: string[]): string[] => [
     'docker rm -f tenx-receiver',
-    `rm -rf ${[PIPE_APP, PIPE_CHECKPOINT, PIPE_SOCKET_FOLDER, PIPE_TMPFILES, ...more].join(' ')}`,
+    `rm -rf ${[PIPE_CHECKPOINT, PIPE_SOCKET_FOLDER, PIPE_TMPFILES, ...more].join(' ')}`,
   ];
   const skipFluentBit = '# Skip this block if Fluent Bit was on the host before the install.';
   const removeFluentBit: PlanStep = {
@@ -819,14 +820,14 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   const teardown: PlanStep[] = sample
     ? [
         {
-          title: 'Stop the Log10x add-on',
-          rationale: 'Restarts the forwarder without the settings of the add-on, which stops the add-on and its Fluent Bit.',
+          title: 'Remove the Log10x add-on',
+          rationale: 'Deletes the add-on and restarts the forwarder, which stops the Fluent Bit the add-on runs.',
           commands: stopAddOn,
         },
         {
-          title: 'Remove the add-on, the Receiver and the sample log',
+          title: 'Remove the Receiver and the sample log',
           rationale:
-            'Deletes what the test added to the host. ' +
+            'Deletes the Receiver, its socket folder, the files the add-on kept and the sample log. ' +
             `The checkpoint folder \`${PIPE_CHECKPOINT}\` holds the add-on's file positions and buffers. ` +
             `The indexed events stay in \`${index}\` and \`tenx_dml\`.`,
           commands: removeAll([dir]),
@@ -838,20 +839,20 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           title: 'Return the log file to the Universal Forwarder',
           rationale:
             `Returns \`${log}\` to the forwarder's own monitor and stops the add-on, in one restart. ` +
-            'Undo the change to the monitor, delete the settings of the add-on, then restart the forwarder. ' +
-            'Where the add-on reads other logs as well, delete the stanza of this log alone and keep the add-on. ' +
+            'Undo the change to the monitor, delete the add-on, then restart the forwarder. ' +
+            'Where the add-on reads other logs as well, delete the stanza of this log alone, keep the add-on and leave out the blocks that remove the rest. ' +
             'Acknowledgement goes back to the setting the forwarder had. ' +
             `The monitor resumes \`${log}\` where it stopped when the install turned it off and sends raw the lines written since, which Splunk already holds compact. ` +
             `To check, run \`| tstats count where ${rawCount}\` over the time the add-on ran: a count above 0 means those lines are indexed twice, and the search misses lines whose timestamp Splunk cannot parse. ` +
             'A user with the `delete_by_keyword` capability, which Splunk grants through the `can_delete` role and not to admin, can remove such lines from search with `| delete`. ' +
             'They stay on disk: `| delete` frees no disk space and does not undo the license usage of their indexing.',
           commands: [`# ${undoMonitorEdit(log)}`, ...stopAddOn],
-          handEdit: returnMonitorEdit(log, stopAddOn, 'Remove the settings of the add-on and restart the forwarder'),
+          handEdit: returnMonitorEdit(log, stopAddOn, 'Remove the add-on and restart the forwarder'),
         },
         {
-          title: 'Remove the add-on and the Receiver',
+          title: 'Remove the Receiver and the files of the add-on',
           rationale:
-            'Deletes what the plan added to the host. ' +
+            'Deletes the Receiver, its socket folder and the files the add-on kept. ' +
             `The checkpoint folder \`${PIPE_CHECKPOINT}\` holds the add-on's file positions and buffers.`,
           commands: removeAll([]),
         },
