@@ -128,7 +128,9 @@ function searchHeadGroup(index: string, before: string[], after: string[]): { la
   };
 }
 
-const EXPANSION_QUESTION = "Does the Log10x App's `tx` search macro, which rebuilds the original events from compact events, expand them?";
+const expansionQuestion = (where: string): string =>
+  'Does the `tx` search macro return the original events? ' +
+  `The Log10x App's macro rebuilds them from compact events; run the search on ${where}, where the count of expanded events is above 0.`;
 
 const INDEX_FILES_WHERE =
   'Write the first file on a standalone instance and restart it. ' +
@@ -438,7 +440,7 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     },
     {
       name: 'second folder',
-      question: `Does \`${folderB}\` receive compact events and template records? The last two compact events start with \`~\`.`,
+      question: `Are compact events and template records written on the host? The last two compact events in \`${folderB}\` start with \`~\`.`,
       commands: [`tail -n 2 ${relayed}`, `wc -l ${relayed} ${folderB}/templates.log`],
       expectOutput: '^~',
       timeoutSec: 120,
@@ -455,7 +457,7 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       name: 'expansion',
       question:
-        `${EXPANSION_QUESTION} Run on a search head; the count of expanded events is above 0.` +
+        expansionQuestion('a search head') +
         (sample ? ' The app loads new templates every 5 minutes, so rerun this after 5 minutes before reading a low count as a failure.' : ''),
       commands: [
         `/opt/splunk/bin/splunk search 'index=${index} sourcetype=tenx_encoded \`tx\` | head 100 | where NOT match(_raw, "^~") | stats count' -earliest_time 0`,
@@ -468,7 +470,7 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       : [
           {
             name: 'raw monitor off',
-            question: `Has the forwarder stopped sending \`${log}\` raw? Run on a search head once step 3 is ten minutes old; the count is 0.`,
+            question: `Has the forwarder stopped sending the log raw? Run on a search head once step 3 is ten minutes old; the count of raw events from \`${log}\` is 0.`,
             commands: [`/opt/splunk/bin/splunk search '| tstats count where index=* source="${log}"' -earliest_time -5m`],
             expectOutput: COUNT_ZERO,
             timeoutSec: 900,
@@ -841,14 +843,14 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     },
     {
       name: 'file destination',
-      question: `Does the heavy forwarder write the events of \`${sourcetype}\` to the file destination? The output lists files.`,
+      question: `Does the heavy forwarder write the routed events to files? The output lists files with the events of \`${sourcetype}\`.`,
       commands: [`find /opt/tenx/rfs -path '*/sourcetype=${hfPartitionGlob(sourcetype)}/*' -name '*.ndjson' | head -3`],
       expectOutput: '\\.ndjson',
       timeoutSec: 120,
     },
     {
       name: 'compact folder',
-      question: `Do compact events reach \`${events}\`? The line count is above 0.`,
+      question: `Are compact events written for the heavy forwarder to read? The line count of the files in \`${events}\` is above 0.`,
       commands: [`find ${events} -type f -exec cat {} + | wc -l`],
       expectOutput: COUNT_ABOVE_ZERO,
       timeoutSec: 120,
@@ -872,7 +874,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     },
     {
       name: 'expansion',
-      question: `${EXPANSION_QUESTION} Run on the search head; the count of expanded events is above 0.`,
+      question: expansionQuestion('the search head'),
       commands: [
         `/opt/splunk/bin/splunk search '${compactFilter} \`tx\` | head 100 | where NOT match(_raw, "^~") | stats count' -earliest_time 0`,
       ],

@@ -1,7 +1,7 @@
 /**
  * The homepage prints the first sentence of a step's rationale under the step
- * title, and lists the titles of a block above it. Every step of every plan is
- * read here by the same rule.
+ * title, lists the titles of a block above it, and shows the first question of
+ * a check as its row. Every plan is read here by the same rules.
  */
 
 import { test } from 'node:test';
@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 
 import { buildReporterPlan, type ReporterAdviseArgs } from '../../src/lib/advisor/reporter.js';
 import { splunkUfPlanParts, type SplunkUfPlanOptions } from '../../src/lib/advisor/splunk-uf.js';
-import type { PlanStep } from '../../src/lib/advisor/types.js';
+import type { PlanStep, VerifyProbe } from '../../src/lib/advisor/types.js';
 import { SNAPSHOT_SCHEMA_VERSION, type DiscoverySnapshot, type ForwarderKind } from '../../src/lib/discovery/types.js';
 
 function snapshot(existing?: ForwarderKind): DiscoverySnapshot {
@@ -35,8 +35,8 @@ function firstSentence(rationale: string): string {
   return FIRST_SENTENCE.exec(rationale.replace(/`/g, ''))?.[1] ?? '';
 }
 
-async function everyPlan(): Promise<Array<{ name: string; steps: PlanStep[] }>> {
-  const plans: Array<{ name: string; steps: PlanStep[] }> = [];
+async function everyPlan(): Promise<Array<{ name: string; steps: PlanStep[]; verify: VerifyProbe[] }>> {
+  const plans: Array<{ name: string; steps: PlanStep[]; verify: VerifyProbe[] }> = [];
   const hosts: SplunkUfPlanOptions[] = [
     { placement: 'per-host', logPath: '/var/log/app/app.log', compactIndex: 'app_compact', sourcetype: 'app:log' },
     { placement: 'per-host', compactIndex: 'app_compact', sampleLog: true },
@@ -44,7 +44,7 @@ async function everyPlan(): Promise<Array<{ name: string; steps: PlanStep[] }>> 
   ];
   for (const opts of hosts) {
     const parts = splunkUfPlanParts(opts)!;
-    plans.push({ name: `${opts.placement}${opts.sampleLog ? ' sample' : ''}`, steps: [...parts.install, ...parts.teardown] });
+    plans.push({ name: `${opts.placement}${opts.sampleLog ? ' sample' : ''}`, steps: [...parts.install, ...parts.teardown], verify: parts.verify });
   }
   const add = async (name: string, args: Partial<ReporterAdviseArgs> & { forwarder: ForwarderKind }, installs = true) => {
     const plan = await buildReporterPlan({
@@ -52,7 +52,7 @@ async function everyPlan(): Promise<Array<{ name: string; steps: PlanStep[] }>> 
       splunk: { hecUrl: 'https://splunk.example.com:8088/services/collector', compactIndex: 'app_compact' }, ...args,
     } as ReporterAdviseArgs);
     if (installs) assert.ok(plan.install.length > 0, `${name}: ${plan.blockers.join(' ')}`);
-    plans.push({ name, steps: [...plan.install, ...plan.teardown] });
+    plans.push({ name, steps: [...plan.install, ...plan.teardown], verify: plan.verify });
   };
   const outputs = {
     splunk: 'splunk.example.com', elasticsearch: 'es.example.com', datadog: 'datadoghq.com', cloudwatch: '/app/logs', mock: undefined,
@@ -116,5 +116,19 @@ test('titles and rationales of every plan use one name per thing', async () => {
         assert.doesNotMatch(`${step.title}\n${step.rationale}`, word, `${name} | ${step.title}`);
       }
     }
+  }
+});
+
+test('the first question of every check is short and complete, and names one check of its plan', async () => {
+  for (const { name, verify } of await everyPlan()) {
+    const rows = verify.map(({ question }) => {
+      const end = question.indexOf('? ');
+      return (end < 0 ? question : question.slice(0, end + 1)).replace(/`/g, '');
+    });
+    for (const row of rows) {
+      assert.ok(row.endsWith('?'), `${name} | ${row}`);
+      assert.ok(row.length <= 70, `${row.length}: ${name} | ${row}`);
+    }
+    assert.equal(new Set(rows).size, rows.length, `${name}: ${rows.join(' | ')}`);
   }
 });

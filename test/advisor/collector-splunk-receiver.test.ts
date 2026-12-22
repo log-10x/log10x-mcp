@@ -495,7 +495,7 @@ test('otel-collector to Splunk: a result probe shows one compact event beside it
   ]);
   assert.equal(probe!.expectOutput, 'measured');
   assert.doesNotMatch(probe!.question, /What did the test save|curl asks/);
-  assert.equal(probe!.question, 'How much smaller is the last hour of events in Splunk, and how many bytes did Splunk count against the license?');
+  assert.equal(probe!.question, 'How much smaller is the last hour of events in Splunk? The result also shows how many bytes Splunk counted against the license.');
   const comment = probe!.commands.filter((l) => l.startsWith('# ')).join('\n');
   for (const column of ['original_chars', 'compact_chars', 'template_chars', 'license_bytes', 'events_smaller_pct', 'smaller_pct_with_templates']) {
     assert.match(comment, new RegExp(column), column);
@@ -527,7 +527,7 @@ test('otel-collector to Splunk: reader-facing text glosses its terms and names e
   const app = mine.find((s) => s.title === 'Install the Log10x App')!.rationale;
   assert.match(app, /^The Log10x App from Splunkbase rebuilds the original events/);
   const expanded = plan.verify.find((p) => p.name === 'splunk-expanded')!.question;
-  assert.match(expanded, /`tx` search macro, which rebuilds/);
+  assert.match(expanded, /`tx` search macro .+\? The Log10x App's macro rebuilds/);
   const values = planFiles(plan).find((f) => f.path.endsWith('-values.yaml'))!.contents;
   assert.doesNotMatch(values.split('\n').filter((l) => l.trim().startsWith('#')).join('\n'), /log10x sidecar|the sidecar\b|\bLog10x (listens|answers|returns|is unreachable)/);
 });
@@ -560,7 +560,7 @@ test('otel-collector to Splunk: teardown names what stays on the Splunk side', a
 
 test('otel-collector to Splunk: every verify question is a question, and every probe has an expected output', async () => {
   for (const p of (await collectorPlan()).verify) {
-    assert.match(p.question, /\?$/, p.name);
+    assert.match(p.question, /^[^?]+\?( [A-Z][^?]+\.)?$/, p.name);
     assert.ok(p.expectOutput, p.name);
   }
 });

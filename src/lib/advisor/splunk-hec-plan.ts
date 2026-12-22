@@ -142,7 +142,7 @@ export function splunkResultProbe(compactIndex: string | undefined): VerifyProbe
   );
   return {
     name: 'splunk-result',
-    question: 'How much smaller is the last hour of events in Splunk, and how many bytes did Splunk count against the license?',
+    question: 'How much smaller is the last hour of events in Splunk? The result also shows how many bytes Splunk counted against the license.',
     commands: [
       '# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; each of the two searches asks for the password.',
       '# The first shows the newest compact event beside the newest event `tx` rebuilds.',

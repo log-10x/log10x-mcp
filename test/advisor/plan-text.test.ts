@@ -215,7 +215,7 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
       assert.ok(v.expectOutput, v.name);
       assert.doesNotThrow(() => new RegExp(v.expectOutput!), v.name);
       assert.doesNotMatch(v.question, /condition met|prints/, v.question);
-      assert.match(v.question, /^[^?]+\?$/, v.question);
+      assert.match(v.question, /^[^?]+\?( [A-Z][^?]+\.)?$/, v.question);
       for (const c of v.commands) {
         assert.doesNotMatch(c, /\| head -\d+$/, c);
         assert.doesNotMatch(c, /\\\\/, `no doubled backslash in ${c}`);
@@ -241,7 +241,7 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
   test(`${fw} to Splunk: the result probe pins the searches and keeps its question to one sentence`, async () => {
     const plan = await splunkPlan(fw);
     const result = plan.verify.find((v) => v.name === 'splunk-result')!;
-    assert.equal(result.question, 'How much smaller is the last hour of events in Splunk, and how many bytes did Splunk count against the license?');
+    assert.equal(result.question, 'How much smaller is the last hour of events in Splunk? The result also shows how many bytes Splunk counted against the license.');
     assert.ok(result.commands.some((c) => /^# Expected: one row whose verdict reads measured, with compact_chars, .+ beside original_chars, /.test(c)));
     assert.ok(result.commands.some((c) => /^# A short run counts every template record in full, .+ can be below zero/.test(c)));
     const re = new RegExp(result.expectOutput!);
@@ -421,7 +421,7 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
       const plan = await buildReporterPlan({
         snapshot: snapshot(), app: 'receiver', forwarder: fw, releaseName: 'tenx-lab', namespace: 'logging', destination, optimize: true, builtinLicense: true, backends: [],
       });
-      for (const v of plan.verify) assert.match(v.question, /^[^?]+\?$/, v.question);
+      for (const v of plan.verify) assert.match(v.question, /^[^?]+\?( [A-Z][^?]+\.)?$/, v.question);
     });
   }
 }

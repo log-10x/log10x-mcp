@@ -308,7 +308,7 @@ test('both plans: the commands introduce the Receiver, set the macro and explain
     assert.equal(head.label, 'Search head, or the standalone instance');
     const text = head.commands.join('\n');
     assert.match(text, /tenx-events macro to:\n#    index=shop_compact \(sourcetype::tenx_encoded OR tenx_sourcetype::\*\)\n#    The app's tx macro, dashboards and Field Replay read only/, placement);
-    assert.ok(parts.verify.some((p) => p.question.includes("Log10x App's `tx` search macro, which rebuilds the original events")), placement);
+    assert.ok(parts.verify.some((p) => p.question.startsWith("Does the `tx` search macro return the original events? The Log10x App's macro rebuilds them from compact events")), placement);
     const all = JSON.stringify(parts);
     assert.doesNotMatch(all, /Splunk app\b|\bshell\b|\bsidecar\b/, placement);
   }
