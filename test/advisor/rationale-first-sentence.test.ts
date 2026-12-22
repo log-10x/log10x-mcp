@@ -8,6 +8,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 
 import { buildReporterPlan, type ReporterAdviseArgs } from '../../src/lib/advisor/reporter.js';
+import { buildRetrieverPlan, type RetrieverAdviseArgs } from '../../src/lib/advisor/retriever.js';
 import { splunkUfPlanParts, type SplunkUfPlanOptions } from '../../src/lib/advisor/splunk-uf.js';
 import type { PlanStep, VerifyProbe } from '../../src/lib/advisor/types.js';
 import { SNAPSHOT_SCHEMA_VERSION, type DiscoverySnapshot, type ForwarderKind } from '../../src/lib/discovery/types.js';
@@ -35,8 +36,8 @@ function firstSentence(rationale: string): string {
   return FIRST_SENTENCE.exec(rationale.replace(/`/g, ''))?.[1] ?? '';
 }
 
-async function everyPlan(): Promise<Array<{ name: string; steps: PlanStep[]; verify: VerifyProbe[] }>> {
-  const plans: Array<{ name: string; steps: PlanStep[]; verify: VerifyProbe[] }> = [];
+async function everyPlan(): Promise<Array<{ name: string; steps: PlanStep[]; verify: VerifyProbe[]; plan: unknown }>> {
+  const plans: Array<{ name: string; steps: PlanStep[]; verify: VerifyProbe[]; plan: unknown }> = [];
   const hosts: SplunkUfPlanOptions[] = [
     { placement: 'per-host', logPath: '/var/log/app/app.log', compactIndex: 'app_compact', sourcetype: 'app:log' },
     { placement: 'per-host', compactIndex: 'app_compact', sampleLog: true },
@@ -44,7 +45,7 @@ async function everyPlan(): Promise<Array<{ name: string; steps: PlanStep[]; ver
   ];
   for (const opts of hosts) {
     const parts = splunkUfPlanParts(opts)!;
-    plans.push({ name: `${opts.placement}${opts.sampleLog ? ' sample' : ''}`, steps: [...parts.install, ...parts.teardown], verify: parts.verify });
+    plans.push({ name: `${opts.placement}${opts.sampleLog ? ' sample' : ''}`, steps: [...parts.install, ...parts.teardown], verify: parts.verify, plan: parts });
   }
   const add = async (name: string, args: Partial<ReporterAdviseArgs> & { forwarder: ForwarderKind }, installs = true) => {
     const plan = await buildReporterPlan({
@@ -52,7 +53,7 @@ async function everyPlan(): Promise<Array<{ name: string; steps: PlanStep[]; ver
       splunk: { hecUrl: 'https://splunk.example.com:8088/services/collector', compactIndex: 'app_compact' }, ...args,
     } as ReporterAdviseArgs);
     if (installs) assert.ok(plan.install.length > 0, `${name}: ${plan.blockers.join(' ')}`);
-    plans.push({ name, steps: [...plan.install, ...plan.teardown], verify: plan.verify });
+    plans.push({ name, steps: [...plan.install, ...plan.teardown], verify: plan.verify, plan });
   };
   const outputs = {
     splunk: 'splunk.example.com', elasticsearch: 'es.example.com', datadog: 'datadoghq.com', cloudwatch: '/app/logs', mock: undefined,
@@ -86,6 +87,33 @@ async function everyPlan(): Promise<Array<{ name: string; steps: PlanStep[]; ver
   return plans;
 }
 
+async function retrieverPlans(): Promise<Array<{ name: string; steps: PlanStep[]; plan: unknown }>> {
+  const queue = (name: string) => `https://sqs.us-east-1.amazonaws.com/111/retriever-${name}-queue`;
+  const azure = { storageProvider: 'azure' as const, storageAccount: 'tenxlogs', resourceGroup: 'rg', location: 'eastus', aksCluster: 'aks' };
+  const variants: Array<[string, Partial<RetrieverAdviseArgs>]> = [
+    ['Retriever on AWS', {
+      inputBucket: 'logs', indexBucket: 'logs-index', irsaRoleArn: 'arn:aws:iam::111:role/retriever',
+      sqsUrls: { index: queue('index'), query: queue('query'), subquery: queue('subquery'), stream: queue('stream') },
+    }],
+    ['Retriever on Azure', { ...azure, inputBucket: 'logs', azureClientId: 'client', azureTenantId: 'tenant' }],
+    ['Retriever on Azure, own container', { ...azure, inputBucket: 'mylogs', azureClientId: 'client', azureTenantId: 'tenant' }],
+    ['Retriever on Azure, no identity', { ...azure, inputBucket: 'logs' }],
+  ];
+  const plans = [];
+  for (const [name, args] of variants) {
+    const plan = await buildRetrieverPlan({ snapshot: snapshot(), namespace: 'logging', licenseJwt: 'eyJ.test.jwt', ...args });
+    assert.ok(plan.install.length > 0 || name.endsWith('no identity'), `${name}: ${plan.blockers.join(' ')}`);
+    plans.push({ name, steps: [...plan.install, ...plan.teardown], plan });
+  }
+  return plans;
+}
+
+/** Every string of a plan: titles, rationales, commands, files, notes, checks and blockers. */
+function strings(value: unknown): string[] {
+  if (typeof value === 'string') return [value];
+  return value !== null && typeof value === 'object' ? Object.values(value).flatMap(strings) : [];
+}
+
 test('the first sentence of every rationale stands alone under its step title', async () => {
   for (const { name, steps } of await everyPlan()) {
     for (const step of steps) {
@@ -101,7 +129,7 @@ test('the first sentence of every rationale stands alone under its step title', 
 });
 
 test('every step title reads as an item of a list', async () => {
-  for (const { name, steps } of await everyPlan()) {
+  for (const { name, steps } of [...(await everyPlan()), ...(await retrieverPlans())]) {
     for (const { title } of steps) {
       assert.match(title, /^[A-Z][a-z]+ /, `${name} | ${title}`);
       assert.doesNotMatch(title, /[+.]|\bvia\b|\boverlay\b|\brollout\b/, `${name} | ${title}`);
@@ -131,4 +159,20 @@ test('the first question of every check is short and complete, and names one che
     }
     assert.equal(new Set(rows).size, rows.length, `${name}: ${rows.join(' | ')}`);
   }
+});
+
+test('no plan text names a step by its number', async () => {
+  for (const { name, plan } of [...(await everyPlan()), ...(await retrieverPlans())]) {
+    for (const text of strings(plan)) {
+      const at = /.{0,60}\bsteps? \d.{0,20}/i.exec(text);
+      assert.equal(at, null, `${name}: ${at?.[0]}`);
+    }
+  }
+});
+
+test('the per-host removal step opens with the comment the homepage shows as a change to make by hand', () => {
+  const parts = splunkUfPlanParts({ placement: 'per-host', logPath: '/var/log/app/app.log' })!;
+  const removal = parts.teardown.find((s) => s.title === 'Return the log file to the Universal Forwarder')!;
+  // The homepage's own pattern, tested on the first command.
+  assert.match(removal.commands[0], /^# In the forwarder's own monitor of .* undo the change/);
 });

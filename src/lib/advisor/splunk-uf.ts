@@ -377,7 +377,7 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
               'The btool command lists every monitor stanza with the file that sets it. ' +
               'Set `disabled = 1` on a stanza for the log file itself. ' +
               `A stanza for a folder above it, or a wildcard that matches it, keeps its other files: add \`${blacklistRegex(log)}\` to its \`blacklist\`. The pattern also takes the log's rotated copies named like ${rotatedNames(file)}, with or without \`.gz\`, \`.bz2\` or \`.xz\`, the Fluent Bit tail database beside it and the Fluent Bit buffers in its folder. ` +
-              `Add the same pattern to a stanza for \`/var/log\` or another folder above \`${folderB}\`, so the forwarder reads \`${folderB}\` only through step 5. ` +
+              `Add the same pattern to a stanza for \`/var/log\` or another folder above \`${folderB}\`, so the forwarder reads \`${folderB}\` only through the app \`tenx_relay\`. ` +
               'Then restart the forwarder.',
             commands: [
               '# List every monitor with the file that sets it:',
@@ -501,14 +501,14 @@ function perHostParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           title: 'Return the log file to the Universal Forwarder',
           rationale:
             `Returns \`${log}\` to the forwarder's own monitor, and removes the containers and files the plan added to the host. ` +
-            `Remove the app \`tenx_relay\` from the Universal Forwarder, undo the change of step 3 to its monitor of \`${log}\`, then restart it. ` +
+            `Remove the app \`tenx_relay\` from the Universal Forwarder, undo the change that stopped the forwarder's own monitor of \`${log}\`, then restart it. ` +
             'Remove the containers and the folder of compact events. ' +
-            `The forwarder may resume \`${log}\` where it stopped in step 3 of the install and send raw the lines written since, which Splunk already holds compact. ` +
+            `The forwarder may resume \`${log}\` where it stopped when the install turned that monitor off, and send raw the lines written since, which Splunk already holds compact. ` +
             `To check, run \`| tstats count where index=* source="${log}"\` over the time the relay ran: a count above 0 means those lines are indexed twice, and the search misses lines whose timestamp Splunk cannot parse. ` +
             'A user with the `delete_by_keyword` capability, which Splunk grants through the `can_delete` role and not to admin, can remove such lines from search with `| delete`. ' +
               'They stay on disk: `| delete` frees no disk space and does not undo the license usage of their indexing.',
           commands: [
-            `# In the forwarder's own monitor of ${log}, undo the change of step 3 of the install.`,
+            `# In the forwarder's own monitor of ${log}, undo the change that stopped it: remove disabled = 1, or the pattern added to blacklist.`,
             'rm -rf /opt/splunkforwarder/etc/apps/tenx_relay',
             RESTART_UF,
             'docker rm -f tenx-fluentbit tenx-receiver tenx-fluentbit-back',
@@ -898,7 +898,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         'The second runs the clean-up script with zero minutes until the compact folder is empty: it deletes each file the heavy forwarder reports as finished reading. ' +
         'Each stops with status 1 after 30 minutes and lists what holds it, and the second does not start when the first stops. ' +
         'It stops at once when Splunk refuses the login in `' + HF_AUTH + '`. ' +
-        'Go on to step 3 once both end with status 0, or once each file left is accounted for.',
+        'Remove the containers and files once both end with status 0, or once each file left is accounted for.',
       commands: [
         '# The first wait ends when every routed event has passed through the Receiver, the second when Splunk has read every compact file.',
         '# Each stops after 30 minutes and lists what is left. Continue once both end without a list.',
@@ -912,7 +912,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       title: 'Remove Fluent Bit, the Receiver and the files',
       rationale:
         'Removes what the plan added to the host of the heavy forwarder, and restarts the heavy forwarder without it. ' +
-        'Remove the containers, the jobs, the route app and the `_indexers` package of step 2, restart the heavy forwarder, then delete the paths the plan created under `/opt/tenx` and the folder itself. ' +
+        'Remove the containers, the jobs, the route app and the `_indexers` package of the Log10x App, restart the heavy forwarder, then delete the paths the plan created under `/opt/tenx` and the folder itself. ' +
         'Where another Receiver sends compact events through this heavy forwarder, leave `' + HF_INDEXERS_APP + '` in place. ' +
         'Keep the Log10x App on the search head and the `tenx_dml` index for the compact events already indexed.',
       commands: [

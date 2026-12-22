@@ -228,6 +228,9 @@ export const RETRIEVER_CLUSTER_NAME = 'all-in-one';
  */
 export const AZURE_PROVISION_SCRIPT = `${RETRIEVER_CHART_NAME}/scripts/azure/provision-retriever.sh`;
 
+/** The step that runs the script, which a note of the plan names. */
+const AZURE_PROVISION_STEP_TITLE = 'Pull the chart and provision the Azure resources';
+
 /**
  * Where a query's results land, and the shape of the path. `<index-path>` is
  * the script's `--index-path` (default `tenx`); the literal `tenx` segment
@@ -575,7 +578,7 @@ export async function buildRetrieverPlan(args: RetrieverAdviseArgs): Promise<Adv
   }
   notes.push(
     isAzure
-      ? `Retriever infra on Azure (storage account, blob containers, Storage Queues, managed identity and its blob/queue data roles, the Event Grid BlobCreated subscription, and the federated credential) is provisioned by the chart's own script, NOT by this advisor. The script ships inside the chart tarball at \`${AZURE_PROVISION_SCRIPT}\`, reached with \`helm pull ${RETRIEVER_CHART_REF} --version ${RETRIEVER_CHART_VERSION} --untar\`. Step 1 below does both.`
+      ? `Retriever infra on Azure (storage account, blob containers, Storage Queues, managed identity and its blob/queue data roles, the Event Grid BlobCreated subscription, and the federated credential) is provisioned by the chart's own script, NOT by this advisor. The script ships inside the chart tarball at \`${AZURE_PROVISION_SCRIPT}\`, reached with \`helm pull ${RETRIEVER_CHART_REF} --version ${RETRIEVER_CHART_VERSION} --untar\`. The step "${AZURE_PROVISION_STEP_TITLE}" does both.`
       : 'Retriever infra (S3 buckets, SQS queues, IAM role + IRSA binding, CloudWatch log groups) is provisioned via the Terraform module, NOT by this advisor. The plan below assumes infra already exists.'
   );
   if (isAzure) {
@@ -955,7 +958,7 @@ async function runPreflight(
       detail:
         infra.azureClientId && infra.azureTenantId
           ? `client id \`${infra.azureClientId}\`, tenant \`${infra.azureTenantId}\``
-          : 'no federated managed identity supplied. Run the provisioning script in step 1, then pass `azure_client_id` and `azure_tenant_id` from what it prints',
+          : 'no federated managed identity supplied. Run the provisioning script that comes with the chart, then pass `azure_client_id` and `azure_tenant_id` from what it prints',
     });
 
     for (const key of ['index', 'query', 'subquery', 'stream'] as const) {
@@ -1085,7 +1088,7 @@ function buildInstallSteps(opts: {
   const steps: PlanStep[] = [];
 
   steps.push({
-    title: 'Add Retriever Helm repo',
+    title: 'Add the Retriever Helm repository',
     rationale: `Makes the ${RETRIEVER_CHART_REF} chart available to \`helm install\`.`,
     commands: [
       `helm repo add ${RETRIEVER_CHART_ALIAS} ${RETRIEVER_CHART_REPO}`,
@@ -1095,7 +1098,7 @@ function buildInstallSteps(opts: {
   });
 
   steps.push({
-    title: 'Create target namespace',
+    title: 'Create the Kubernetes namespace',
     rationale: `The Retriever installs into \`${opts.namespace}\`.`,
     commands: [
       `kubectl create namespace ${opts.namespace} --dry-run=client -o yaml | kubectl apply -f -`,
@@ -1104,7 +1107,7 @@ function buildInstallSteps(opts: {
 
   const valuesFile = `${opts.releaseName}-values.yaml`;
   steps.push({
-    title: 'Write Helm values',
+    title: 'Write the Helm values file',
     rationale: 'Wires the tenx block, IRSA ServiceAccount, S3 buckets, and all four SQS queue URLs into the chart.',
     file: {
       path: valuesFile,
@@ -1115,7 +1118,7 @@ function buildInstallSteps(opts: {
   });
 
   steps.push({
-    title: 'Install via Helm',
+    title: 'Install the Retriever',
     rationale: 'Deploys the indexer + query-handler + stream-worker + filter CronJobs.',
     commands: [
       `helm upgrade --install ${opts.releaseName} ${RETRIEVER_CHART_REF} \\\n  -n ${opts.namespace} --create-namespace \\\n  -f ${valuesFile}`,
@@ -1123,7 +1126,7 @@ function buildInstallSteps(opts: {
   });
 
   steps.push({
-    title: 'Wait for rollout',
+    title: 'Wait for the Retriever pods to be Ready',
     rationale: 'Blocks until indexer + query-handler + stream-worker report Ready.',
     commands: [
       `kubectl -n ${opts.namespace} rollout status deployment -l app.kubernetes.io/instance=${opts.releaseName} --timeout=10m || true`,
@@ -1241,7 +1244,7 @@ function buildAzureInstallSteps(opts: {
   const resultsPrefix = `${indexPath}/tenx/app/qr/`;
 
   steps.push({
-    title: 'Pull the chart and provision the Azure resources',
+    title: AZURE_PROVISION_STEP_TITLE,
     rationale:
       `The script lives inside the chart tarball, at \`${AZURE_PROVISION_SCRIPT}\`, so the pull comes first. ` +
       `One run creates the storage account (flat namespace), the two blob containers ` +
@@ -1279,7 +1282,7 @@ function buildAzureInstallSteps(opts: {
   });
 
   steps.push({
-    title: 'Create target namespace',
+    title: 'Create the Kubernetes namespace',
     rationale: `The Retriever installs into \`${opts.namespace}\`.`,
     commands: [
       `kubectl create namespace ${opts.namespace} --dry-run=client -o yaml | kubectl apply -f -`,
@@ -1287,7 +1290,7 @@ function buildAzureInstallSteps(opts: {
   });
 
   steps.push({
-    title: 'Write Helm values',
+    title: 'Write the Helm values file',
     rationale:
       'Carries the chart\'s `storage.provider: azure` block: the account, both containers, the four Storage ' +
       'Queue names, and workload-identity auth. `fullnameOverride` is the release name, which is what makes the ' +
@@ -1305,7 +1308,7 @@ function buildAzureInstallSteps(opts: {
   });
 
   steps.push({
-    title: 'Install via Helm',
+    title: 'Install the Retriever',
     rationale:
       'Deploys the indexer, the query handler and the stream worker against Blob and the Storage Queues. ' +
       `Both values files are passed, \`${provisionedValuesFile}\` second, so what the script recorded about ` +
@@ -1317,7 +1320,7 @@ function buildAzureInstallSteps(opts: {
   });
 
   steps.push({
-    title: 'Wait for rollout',
+    title: 'Wait for the Retriever pods to be Ready',
     rationale:
       `The chart labels the pod \`${RETRIEVER_POD_SELECTOR}\` and names the container ` +
       `\`${RETRIEVER_CONTAINER}\`. A selector on \`app.kubernetes.io/instance\` matches nothing here, so it ` +
@@ -1335,11 +1338,11 @@ function buildAzureInstallSteps(opts: {
   // subscription before this step can index anything.
   const inputContainerIsScriptDefault = opts.inputContainer === AZURE_SCRIPT_INPUT_CONTAINER;
   const uploadContainerNote = inputContainerIsScriptDefault
-    ? `\`${AZURE_SCRIPT_INPUT_CONTAINER}\` is the container step 1 created, and the BlobCreated subscription ` +
+    ? `\`${AZURE_SCRIPT_INPUT_CONTAINER}\` is the container the provisioning script created, and the BlobCreated subscription ` +
       'the same run created is filtered to it.'
-    : `\`${opts.inputContainer}\` is not the container step 1 created. The script creates ` +
+    : `\`${opts.inputContainer}\` is not the container the provisioning script created. The script creates ` +
       `\`${AZURE_SCRIPT_INPUT_CONTAINER}\` and filters the BlobCreated subscription to it, so this upload ` +
-      `raises no event the indexer hears. Re-run the provisioning command in step 1 with ` +
+      `raises no event the indexer hears. Re-run the provisioning command with ` +
       `\`--input-container ${opts.inputContainer}\` before this step, or upload into ` +
       `\`${AZURE_SCRIPT_INPUT_CONTAINER}\` instead.`;
 
@@ -1748,12 +1751,12 @@ function buildTeardownSteps(
       commands: [`helm -n ${namespace} uninstall ${releaseName}`],
     },
     {
-      title: 'Clean up derived resources',
+      title: 'Delete the volume claims of the release',
       rationale: 'Helm does not reap PVCs or Secrets created outside the release.',
       commands: [`kubectl -n ${namespace} delete pvc -l ${selector} --ignore-not-found`],
     },
     {
-      title: 'Verify nothing remains',
+      title: 'Verify the release and its objects are gone',
       rationale: isAzure
         ? 'Confirms no workload is lingering. The pod label and the Service name are checked separately: the ' +
           'chart labels the pods and names the Service, and the Service object carries no `app` label.'
@@ -1782,7 +1785,7 @@ function buildTeardownSteps(
     });
   } else {
     steps.push({
-      title: '(Optional) teardown AWS infra',
+      title: 'Destroy the AWS infrastructure if it is no longer needed',
       rationale:
         'If you\'re fully removing the Retriever, tear down the Terraform module that created the S3 buckets, SQS queues, and IAM role. Skipping this leaves empty AWS infra behind (zero-cost for SQS idle, pennies for S3 storage).',
       commands: [

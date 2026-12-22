@@ -780,7 +780,7 @@ test('an input container the script never created is called out at the upload st
   const upload = plan.install.find((s) => s.title.includes('Upload a log'))!;
   assert.ok(upload, 'the upload step is missing');
   assert.ok(
-    upload.rationale.includes('is not the container step 1 created'),
+    upload.rationale.includes('is not the container the provisioning script created'),
     `the upload step targets a container that does not exist and says nothing: ${upload.rationale}`,
   );
   assert.ok(
@@ -791,7 +791,7 @@ test('an input container the script never created is called out at the upload st
   const defaultPlan = await azurePlan();
   const defaultUpload = defaultPlan.install.find((s) => s.title.includes('Upload a log'))!;
   assert.ok(
-    !defaultUpload.rationale.includes('is not the container step 1 created'),
+    !defaultUpload.rationale.includes('is not the container the provisioning script created'),
     'the container the script creates is warned about anyway',
   );
   assert.ok(
