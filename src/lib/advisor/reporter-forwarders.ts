@@ -85,6 +85,7 @@ import {
   collectorSplunkTrailingModules,
 } from './collector-splunk.js';
 import { splunkHecPrepareStep, splunkResultProbe } from './splunk-hec-plan.js';
+import { allExpandedSearch, cloudHec, cloudResultProbe, isSplunkCloud, trialCertificateComment, webProbe } from './splunk-deployment.js';
 import type { VerifyProbe } from './types.js';
 
 export type OutputDestination = 'mock' | 'elasticsearch' | 'splunk' | 'datadog' | 'cloudwatch';
@@ -1340,7 +1341,7 @@ ${destOutput}
     },
     preInstallSteps: ({ namespace, destination, outputHost, awsRegion, optimize, splunk, beside }) =>
       destination === 'splunk' && optimize === true
-        ? [splunkHecPrepareStep('Fluent Bit', splunk?.compactIndex)]
+        ? [splunkHecPrepareStep('Fluent Bit', splunk)]
         : logOutputSteps({ destination, outputHost, awsRegion, namespace, forwarderLabel: 'Fluent Bit', beside }),
     verifyProbes: ({ releaseName, namespace, destination, optimize, splunk }) => {
       const sel = k8sRecommendedSelector(releaseName);
@@ -1376,7 +1377,7 @@ ${destOutput}
         });
       }
       // Splunk outputs print no event to the Fluent Bit log, so Splunk shows the result.
-      if (optimize && destination === 'splunk') probes.push(splunkResultProbe(splunk?.compactIndex));
+      if (optimize && destination === 'splunk') probes.push(splunkResultProbe(splunk));
       return probes;
     },
   },
@@ -1780,7 +1781,7 @@ bash "%~dp0post-render.sh"
     extraHelmFlags: () => ['--post-renderer ./tenx-kustomize/post-render.sh'],
     preInstallSteps: ({ namespace, destination, outputHost, awsRegion, optimize, splunk, beside }) =>
       destination === 'splunk' && optimize === true
-        ? [splunkHecPrepareStep('Fluentd', splunk?.compactIndex)]
+        ? [splunkHecPrepareStep('Fluentd', splunk)]
         : logOutputSteps({ destination, outputHost, awsRegion, namespace, forwarderLabel: 'Fluentd', beside }),
     verifyProbes: ({ releaseName, namespace, destination, optimize, splunk }) => {
       const sel = k8sRecommendedSelector(releaseName);
@@ -1819,7 +1820,7 @@ bash "%~dp0post-render.sh"
         });
       }
       // Splunk outputs print no event to the Fluentd log, so Splunk shows the result.
-      if (optimize && destination === 'splunk') probes.push(splunkResultProbe(splunk?.compactIndex));
+      if (optimize && destination === 'splunk') probes.push(splunkResultProbe(splunk));
       return probes;
     },
   },
@@ -2723,13 +2724,7 @@ ${fromTenx}
     verifyProbes: ({ releaseName, namespace, destination, optimize, splunk }) => {
       const sel = k8sRecommendedSelector(releaseName);
       const collectorMetrics = `for p in $(kubectl -n ${namespace} get pod -l ${sel} -o jsonpath='{.items[*].metadata.name}'); do kubectl get --raw "/api/v1/namespaces/${namespace}/pods/$p:8888/proxy/metrics"; done`;
-      const probes: Array<{
-        name: string;
-        question: string;
-        commands: string[];
-        expectOutput?: string;
-        timeoutSec?: number;
-      }> = [
+      const probes: VerifyProbe[] = [
         {
           name: 'pods-ready',
           question: 'Are all OpenTelemetry Collector pods Ready?',
@@ -2792,7 +2787,15 @@ ${fromTenx}
             expectOutput: 'no failed records',
             timeoutSec: 120,
           },
-          {
+          isSplunkCloud(splunk) ? webProbe({
+            name: 'splunk-expanded',
+            question: 'Does the `tx` search macro return every original event? Run the search in Splunk Web; the Log10x App\'s macro rebuilds each original event from its compact one.',
+            searches: [{
+              search: allExpandedSearch(ci),
+              expect: 'One row whose `verdict` reads `all expanded`. The search reads the events of the last hour that are at least ten minutes old, so run it ten minutes after the first events.',
+            }],
+            timeoutSec: 900,
+          }) : {
             name: 'splunk-expanded',
             question: 'Does the `tx` search macro return every original event? The result reads `all expanded`. The Log10x App\'s macro rebuilds each original event from its compact one.',
             commands: [
@@ -2813,7 +2816,7 @@ ${fromTenx}
             timeoutSec: 120,
           },
           // Last, so the plan ends on the result of the test.
-          {
+          isSplunkCloud(splunk) ? cloudResultProbe(ci) : {
             name: 'splunk-result',
             question: 'How much smaller is the last hour of events in Splunk? The last row reads `measured`, and `events_smaller_pct` gives the answer in percent. `license_bytes` is what Splunk counted against the license.',
             commands: [
@@ -2822,8 +2825,8 @@ ${fromTenx}
               '# events and original_chars: the events of the last hour after tx rebuilds them. compact_chars: the same events as indexed.',
               '# template_chars: the template records, sent once per pattern. license_bytes: what Splunk counted against the license for both indexes.',
               '# events_smaller_pct and smaller_pct_with_templates: how much smaller the compact events are, without and with the template records.',
-              `curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search index=${ci} earliest=-60m | head 1 | eval compact=_raw | table _time compact | appendcols [search earliest=-60m \`tx\` index=${ci} | head 1 | eval expanded=_raw | table expanded]' && \\
-curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search earliest=-60m \`tx\` index=${ci} | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=${ci} earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=${ci} OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, "measured", "no figure")'`,
+              `curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search index=${ci} NOT sourcetype=hec_token_check earliest=-60m | head 1 | eval compact=_raw | table _time compact | appendcols [search earliest=-60m \`tx\` index=${ci} | head 1 | eval expanded=_raw | table expanded]' && \\
+curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search earliest=-60m \`tx\` index=${ci} | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=${ci} NOT sourcetype=hec_token_check earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml NOT sourcetype=hec_token_check earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=${ci} OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, "measured", "no figure")'`,
             ],
             expectOutput: 'measured',
             timeoutSec: 120,
@@ -3237,13 +3240,16 @@ function renderFluentBitDestinationOutput(
         storage.total_limit_size 1G`;
   }
   if (destination === 'splunk' && optimize) {
-    const host = outputHost ?? 'splunk-hec.example.com';
+    const cloud = isSplunkCloud(splunk);
+    const hec = cloudHec(splunk);
+    const host = hec?.host ?? outputHost ?? 'splunk-hec.example.com';
+    const port = hec?.port ?? '8088';
     const token = splunkHecToken ?? 'REPLACE_WITH_HEC_TOKEN';
     const fields = [...(splunk?.sourcetype ? ['tenx_sourcetype'] : []), SPLUNK_TIME_FIELD, ...SPLUNK_K8S_FIELDS]
       .map((f) => `        event_field       ${f} $${f}`)
       .join('\n');
-    return `    # For a lab HEC with Splunk's default self-signed certificate, set
-    # TLS.Verify Off in both Splunk outputs. Production keeps On.
+    return `${cloud ? `${trialCertificateComment('TLS.Verify Off in both Splunk outputs', '    ')}` : `    # For a lab HEC with Splunk's default self-signed certificate, set
+    # TLS.Verify Off in both Splunk outputs. Production keeps On.`}
     # Fluent Bit sends a batch again after a connection error, a 408, a 429 or a 5xx.
     # It drops a batch HEC refuses with another 4xx, such as 403 for a bad token.
 
@@ -3252,7 +3258,7 @@ function renderFluentBitDestinationOutput(
         Name              splunk
         Match             tenx.tenx-template
         Host              ${host}
-        Port              8088
+        Port              ${port}
         TLS               On
         TLS.Verify        On
         Splunk_Token      ${token}
@@ -3268,7 +3274,7 @@ function renderFluentBitDestinationOutput(
         Name              splunk
         Match_Regex       ^tenx\\.(?!tenx-template).*
         Host              ${host}
-        Port              8088
+        Port              ${port}
         TLS               On
         TLS.Verify        On
         Splunk_Token      ${token}${compactIndex ? `
@@ -3396,9 +3402,9 @@ ${limits.map((l) => `    ${l}`).join('\n')}
 }
 
 /** The body of a Fluentd `<match>` that posts HEC event envelopes with the built-in http output. */
-function fluentdHecOutput(id: string, outputHost?: string, splunkHecToken?: string): string {
+function fluentdHecOutput(id: string, outputHost?: string, splunkHecToken?: string, cloudBase?: string): string {
   return `@type http
-  endpoint https://${outputHost ?? 'splunk-hec.example.com'}:8088/services/collector/event
+  endpoint ${cloudBase ?? `https://${outputHost ?? 'splunk-hec.example.com'}:8088`}/services/collector/event
   headers {"Authorization":"Splunk ${splunkHecToken ?? 'REPLACE_WITH_HEC_TOKEN'}"}
   content_type application/json
   tls_verify_mode peer
@@ -3465,10 +3471,11 @@ ${fluentdDiskBuffer(FLUENTD_DESTINATION_ID, '5s')}
       )
       .join('\n');
     const fields = [...(splunk?.sourcetype ? ['tenx_sourcetype'] : []), SPLUNK_TIME_FIELD, ...SPLUNK_K8S_FIELDS].map((f) => `"${f}"`).join(', ');
-    const hec = (id: string) => fluentdHecOutput(id, outputHost, splunkHecToken);
+    const hec = (id: string) => fluentdHecOutput(id, outputHost, splunkHecToken, cloudHec(splunk)?.base);
     return `# Both outputs post to Splunk's HTTP Event Collector (HEC) with Fluentd's
-# built-in http output. For a lab HEC with Splunk's default self-signed
-# certificate, set tls_verify_mode none in both. Production keeps peer.
+${isSplunkCloud(splunk) ? `# built-in http output.
+${trialCertificateComment('tls_verify_mode none in both')}` : `# built-in http output. For a lab HEC with Splunk's default self-signed
+# certificate, set tls_verify_mode none in both. Production keeps peer.`}
 
 # Template records go to tenx_dml, where the Log10x App reads them.
 <filter tenx-template>

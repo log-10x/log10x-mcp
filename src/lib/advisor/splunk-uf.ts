@@ -11,6 +11,16 @@
  */
 
 import type { HandEdit, PlanFile, PlanStep, VerifyProbe } from './types.js';
+import {
+  APP_TIERS_URL,
+  createIndexesAction,
+  handActionStep,
+  installAppAction,
+  setMacroAction,
+  splunkDeploymentProblem,
+  webProbe,
+  type SplunkDeployment,
+} from './splunk-deployment.js';
 import { fieldProfileModule, type SplunkFieldProfile } from './cribl.js';
 import { EDGE_MANIFEST_IMAGE } from '../runtime-image.js';
 
@@ -41,6 +51,16 @@ export function splunkUfRouteProblem(route: string): string | undefined {
   return `${JSON.stringify(route)} is not a route of the per-host plan: use \`pipe\` for the Log10x add-on or \`file-relay\` for a second folder.`;
 }
 
+/** Why a placement has no plan for the place Splunk runs, or undefined when it has one. */
+export function splunkUfDeploymentProblem(placement: SplunkUfPlacement, deployment: string): string | undefined {
+  const unknown = splunkDeploymentProblem(deployment);
+  if (unknown) return unknown;
+  if (placement === 'heavy-forwarder' && deployment === 'splunk-cloud') {
+    return 'The plan beside a heavy forwarder covers Splunk Enterprise, not Splunk Cloud. For Splunk Cloud, run the Receiver on each Universal Forwarder host.';
+  }
+  return undefined;
+}
+
 export const SPLUNK_UF_HOST_OS = ['linux', 'windows'] as const;
 export type SplunkUfHostOs = (typeof SPLUNK_UF_HOST_OS)[number];
 
@@ -48,7 +68,6 @@ export const SPLUNK_UF_DOC_URL = 'https://doc.log10x.com/run/input/forwarder/spl
 export const SPLUNK_UF_FILE_RELAY_DOC_URL = `${SPLUNK_UF_DOC_URL}#file-relay`;
 export const SPLUNK_UF_HF_DOC_URL = `${SPLUNK_UF_DOC_URL}#receiver-beside-a-heavy-forwarder`;
 const SPLUNK_APP_SETUP_URL = 'https://doc.log10x.com/apps/receiver/compact/splunk/';
-const APP_TIERS_URL = 'https://github.com/log-10x/splunk-app/blob/main/tenx-for-splunk/README.md#what-to-install-on-each-tier';
 const ORIGINAL_SOURCETYPE_URL =
   'https://github.com/log-10x/splunk-app/blob/main/tenx-for-splunk/README.md#compact-events-under-the-original-sourcetype';
 
@@ -67,6 +86,8 @@ export interface SplunkUfPlanOptions {
   placement: SplunkUfPlacement;
   /** Per-host: how the compact events reach the Universal Forwarder. The pipe add-on when left out. */
   route?: SplunkUfRoute;
+  /** Where Splunk runs. When left out, the index step holds the files of a standalone instance and of an indexer cluster. */
+  splunkDeployment?: SplunkDeployment;
   /** Per-host: the Splunk index of the compact events. Heavy forwarder: the index the forwarders give the chosen sourcetype. */
   compactIndex?: string;
   /** Per-host: the sourcetype the events have when sent raw. Heavy forwarder: the sourcetype routed to the Receiver. */
@@ -121,6 +142,12 @@ function indexFiles(indexes: string[]): PlanFile[] {
   ];
 }
 
+/** The files or commands of the place Splunk runs, or of both when the caller names none. */
+function ofDeployment<T extends { label?: string }>(all: T[], deployment: SplunkDeployment | undefined): T[] {
+  if (deployment === undefined) return all;
+  return all.filter((x) => x.label === (deployment === 'indexer-cluster' ? CLUSTER_MANAGER : STANDALONE));
+}
+
 const INDEX_FILES_COMMANDS = [
   { label: STANDALONE, commands: ['/opt/splunk/bin/splunk restart'] },
   { label: CLUSTER_MANAGER, commands: ['/opt/splunk/bin/splunk apply cluster-bundle --answer-yes'] },
@@ -159,6 +186,13 @@ const expansionQuestion = (where: string): string =>
   'Does the `tx` search macro return the original events? ' +
   `Run it on ${where}; the count of expanded events is above 0. The Log10x App's macro rebuilds the original events from the compact ones.`;
 
+const INDEX_FILES_WHERE_CHOSEN: Partial<Record<SplunkDeployment, string>> = {
+  standalone: 'Write the file on the instance and restart it.',
+  'indexer-cluster':
+    'Write the file on the cluster manager (`master-apps` before Splunk 9.0), where `repFactor = auto` makes the peers replicate the indexes, ' +
+    'and push the configuration bundle; the manager restarts the peers when the bundle needs it.',
+};
+
 const INDEX_FILES_WHERE =
   'Write the first file on a standalone instance and restart it. ' +
   'On an indexer cluster, write the second file on the cluster manager instead (`master-apps` before Splunk 9.0), where `repFactor = auto` makes the peers replicate the indexes, ' +
@@ -171,6 +205,46 @@ const PH_DEFAULT_LOG = '/var/log/app/app.log';
 const PH_DEFAULT_INDEX = 'your_logs_index';
 const PH_DEFAULT_SOURCETYPE = 'your:original:sourcetype';
 const PH_FOLDER_B = '/var/log/tenx';
+
+const onCloud = (opts: Pick<SplunkUfPlanOptions, 'splunkDeployment'>): boolean => opts.splunkDeployment === 'splunk-cloud';
+
+/** The Splunk side of the per-host plans on Splunk Cloud. The forwarder keeps the credentials it sends to the stack with. */
+function cloudPrepareStep(index: string): PlanStep {
+  return handActionStep({
+    title: 'Prepare Splunk',
+    rationale:
+      'Splunk needs two indexes and the Log10x App before the Universal Forwarder sends compact events to it. ' +
+      'Set them up in Splunk Web as an admin of the stack. ' +
+      'The forwarder sends with the credentials it already has for the stack, so the plan needs no HEC token. ' +
+      `Where it sends through a heavy forwarder, install the app on that one too: ${APP_TIERS_URL}`,
+    actions: [createIndexesAction(index), installAppAction(), setMacroAction(index)],
+  });
+}
+
+const CLOUD_NOTES = [
+  'Run the commands on each host as root. Where systemd runs the Universal Forwarder, restart its unit, SplunkForwarder, in place of each splunk restart of the plan.',
+  'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the forwarder side against a standalone Splunk Enterprise instance.',
+];
+
+/** The check that the raw log no longer reaches Splunk; `where` selects its raw events. */
+function rawMonitorOff(opts: SplunkUfPlanOptions, log: string, where: string): VerifyProbe {
+  const first = 'Has the forwarder stopped sending the log raw?';
+  if (onCloud(opts)) {
+    return webProbe({
+      name: 'raw monitor off',
+      question: `${first} Run the search in Splunk Web ten minutes after the forwarder restart.`,
+      searches: [{ search: `| tstats count where ${where} earliest=-5m`, expect: `One row whose \`count\` is 0: no raw event of \`${log}\` arrived.` }],
+      timeoutSec: 900,
+    });
+  }
+  return {
+    name: 'raw monitor off',
+    question: `${first} Run it on a search head ten minutes after the forwarder restart; the count of raw events from \`${log}\` is 0.`,
+    commands: [`/opt/splunk/bin/splunk search '| tstats count where ${where}' -earliest_time -5m`],
+    expectOutput: COUNT_ZERO,
+    timeoutSec: 900,
+  };
+}
 
 /** The public sample log: Kubernetes container logs of the OpenTelemetry demo, one JSON record a line. */
 const SAMPLE_URL = 'https://github.com/log-10x/config/releases/download/otel-sample-v1/otel-sample-200mb.log';
@@ -404,17 +478,17 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           },
         ]
       : []),
-    {
+    onCloud(opts) ? cloudPrepareStep(index) : {
       title: 'Prepare Splunk',
       rationale:
         'Splunk needs two indexes and the Log10x App before the Universal Forwarder sends compact events to it. ' +
         `On the indexers, create the index \`tenx_dml\` for template records and the compact index \`${index}\`, leaving out the compact index when it exists. ` +
-        `${INDEX_FILES_WHERE} ` +
+        `${(opts.splunkDeployment && INDEX_FILES_WHERE_CHOSEN[opts.splunkDeployment]) ?? INDEX_FILES_WHERE} ` +
         `Install the Log10x App on the search heads and on the instances that parse the events, the indexers or the heavy forwarder the Universal Forwarder sends to, as its page shows: ${SPLUNK_APP_SETUP_URL}`,
-      files: indexFiles(['tenx_dml', index]),
+      files: ofDeployment(indexFiles(['tenx_dml', index]), opts.splunkDeployment),
       commands: receiverIntro('beside the Universal Forwarder'),
       commandGroups: [
-        ...INDEX_FILES_COMMANDS,
+        ...ofDeployment(INDEX_FILES_COMMANDS, opts.splunkDeployment),
         searchHeadGroup(index, [], [
           '# Install the app also where the events are parsed: on the indexers, or on the heavy forwarder the Universal Forwarder sends to.',
         ]),
@@ -516,7 +590,17 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       expectOutput: '^~',
       timeoutSec: 120,
     },
-    {
+    onCloud(opts) ? webProbe({
+      name: 'compact events',
+      question: 'Are the compact events indexed? Run the search in Splunk Web.',
+      searches: [{
+        search: `| tstats count where index=${index} sourcetype=tenx_encoded earliest=0`,
+        expect: sample
+          ? `One row whose \`count\` is ${SAMPLE_LINES}. A lower count above 0 means events are still arriving.`
+          : 'One row whose `count` is above 0.',
+      }],
+      timeoutSec: 600,
+    }) : {
       name: 'compact events',
       question: sample
         ? `Are the compact events indexed? Run on a search head; the full count is ${SAMPLE_LINES}, and a lower count above 0 means events are still arriving.`
@@ -525,7 +609,15 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       expectOutput: COUNT_ABOVE_ZERO,
       timeoutSec: 600,
     },
-    {
+    onCloud(opts) ? webProbe({
+      name: 'expansion',
+      question: "Does the `tx` search macro return the original events? Run the search in Splunk Web. The Log10x App's macro rebuilds the original events from the compact ones.",
+      searches: [{
+        search: `index=${index} sourcetype=tenx_encoded earliest=0 \`tx\` | head 100 | where NOT match(_raw, "^~") | stats count`,
+        expect: 'One row whose `count` of expanded events is above 0. The app loads new templates every five minutes, so run the search again after five minutes when the count is low.',
+      }],
+      timeoutSec: 600,
+    }) : {
       name: 'expansion',
       question:
         expansionQuestion('a search head') +
@@ -538,15 +630,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     },
     ...(sample
       ? []
-      : [
-          {
-            name: 'raw monitor off',
-            question: `Has the forwarder stopped sending the log raw? Run it on a search head ten minutes after the forwarder restart; the count of raw events from \`${log}\` is 0.`,
-            commands: [`/opt/splunk/bin/splunk search '| tstats count where index=* source="${log}"' -earliest_time -5m`],
-            expectOutput: COUNT_ZERO,
-            timeoutSec: 900,
-          },
-        ]),
+      : [rawMonitorOff(opts, log, `index=* source="${log}"`)]),
   ];
   const removeRelay = [
     'rm -rf /opt/splunkforwarder/etc/apps/tenx_relay',
@@ -603,8 +687,9 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             'The plan reads one log file. Each further file takes its own `tail` input and `file` output, and a source of another field profile takes its own set of containers.',
             `Rotate the files of \`${folderB}\` with the host's log rotation, as for the application's log.`,
           ]),
-      'On each host the heavy forwarder\'s index-time rules (index overrides, masks, `nullQueue` filters) do not apply to compact events. ' +
-        `To keep them, place the Receiver beside the heavy forwarder: ${SPLUNK_UF_HF_DOC_URL}`,
+      ...(onCloud(opts) ? CLOUD_NOTES : []),
+      'On each host the heavy forwarder\'s index-time rules (index overrides, masks, `nullQueue` filters) do not apply to compact events.' +
+        (onCloud(opts) ? '' : ` To keep them, place the Receiver beside the heavy forwarder: ${SPLUNK_UF_HF_DOC_URL}`),
     ],
     install,
     verify,
@@ -777,7 +862,12 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       expectOutput: '^\\s*(useACK = (true|1)\\s*)+$',
       timeoutSec: 60,
     },
-    {
+    onCloud(opts) ? webProbe({
+      name: 'template records',
+      question: 'Are the template records indexed? Run the search in Splunk Web.',
+      searches: [{ search: '| tstats count where index=tenx_dml sourcetype=tenx_dml_raw_json earliest=0', expect: 'One row whose `count` is above 0.' }],
+      timeoutSec: 600,
+    }) : {
       name: 'template records',
       question: 'Are the template records indexed? Run on a search head; the count is above 0.',
       commands: ["/opt/splunk/bin/splunk search '| tstats count where index=tenx_dml sourcetype=tenx_dml_raw_json' -earliest_time 0"],
@@ -788,7 +878,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     sharedProbe('expansion'),
     ...(sample
       ? []
-      : [{ ...sharedProbe('raw monitor off'), commands: [`/opt/splunk/bin/splunk search '| tstats count where ${rawCount}' -earliest_time -5m`] }]),
+      : [rawMonitorOff(opts, log, rawCount)]),
   ];
   // The restart comes before the checkpoint folder is removed: a forwarder that has the add-on creates that folder again.
   const stopAddOn = [`rm -rf ${PIPE_APP}`, RESTART_UF];
@@ -803,10 +893,17 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       'Skip it if Fluent Bit was on the host before the install, or if anything else on the host uses it.',
     commands: [
       '# Skip this block if Fluent Bit was on the host before the install.',
-      'if command -v apt-get >/dev/null; then apt-get purge -y fluent-bit && rm -rf /etc/fluent-bit /etc/apt/sources.list.d/fluent-bit.list /usr/share/keyrings/fluentbit-keyring.gpg; ' +
-        'elif command -v dnf >/dev/null; then dnf remove -y fluent-bit && rm -rf /etc/fluent-bit /etc/yum.repos.d/fluent-bit.repo; ' +
-        'elif command -v yum >/dev/null; then yum remove -y fluent-bit && rm -rf /etc/fluent-bit /etc/yum.repos.d/fluent-bit.repo; ' +
-        'else echo "Remove the package fluent-bit with the package manager of the host."; fi',
+      [
+        'if command -v apt-get >/dev/null; then',
+        '  apt-get purge -y fluent-bit && rm -rf /etc/fluent-bit /etc/apt/sources.list.d/fluent-bit.list /usr/share/keyrings/fluentbit-keyring.gpg',
+        'elif command -v dnf >/dev/null; then',
+        '  dnf remove -y fluent-bit && rm -rf /etc/fluent-bit /etc/yum.repos.d/fluent-bit.repo',
+        'elif command -v yum >/dev/null; then',
+        '  yum remove -y fluent-bit && rm -rf /etc/fluent-bit /etc/yum.repos.d/fluent-bit.repo',
+        'else',
+        '  echo "Remove the package fluent-bit with the package manager of the host."',
+        'fi',
+      ].join('\n'),
     ],
   };
   const teardown: PlanStep[] = sample
@@ -860,6 +957,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             'The plan reads one log file, and each line is one event. Each further source takes its own stanza and its own Receiver on another socket; `event_start` in a stanza joins the lines of a multi-line event.',
             'Where a deployment server manages the forwarders, install the add-on in its `deployment-apps` folder: a push replaces the whole app on the forwarder, `local` included.',
           ]),
+      ...(onCloud(opts) ? CLOUD_NOTES : []),
       relay.notes[relay.notes.length - 1],
     ],
     install,
@@ -1054,21 +1152,31 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   const appPackage = `${appWork}/tenx-for-splunk.tgz`;
   const recent = '_index_earliest=-24h';
   const compactFilter = `index=${index} (sourcetype=tenx_encoded OR tenx_sourcetype::*) ${recent}`;
+  const chosen = opts.splunkDeployment;
+  // A search head apart from the indexers takes the plain file as well, which a cluster plan labels for it.
+  const searchHeadFile = chosen === 'indexer-cluster' ? 'Search head' : STANDALONE;
+  const indexFilesHere = [
+    ...ofDeployment(indexFiles(['tenx_dml']), chosen),
+    ...(chosen === 'indexer-cluster' ? ofDeployment(indexFiles(['tenx_dml']), 'standalone').map((f) => ({ ...f, label: searchHeadFile })) : []),
+  ];
   const install: PlanStep[] = [
     {
       title: 'Prepare the indexers and the search head',
       rationale:
         'Splunk needs an index for template records and the Log10x App before the heavy forwarder sends compact events to it. ' +
         `On the indexers, create the index \`tenx_dml\` for template records. The compact events stay in \`${index}\`, the index the forwarders give the events. ` +
-        `${INDEX_FILES_WHERE} ` +
-        'Create `tenx_dml` on the search head as well, with the first file, since the app writes copies of the templates there. ' +
+        (chosen === undefined
+          ? `${INDEX_FILES_WHERE} Create \`tenx_dml\` on the search head as well, with the first file, since the app writes copies of the templates there. `
+          : chosen === 'indexer-cluster'
+            ? `${INDEX_FILES_WHERE_CHOSEN[chosen]!.replace('Write the file', 'Write the first file')} Write the second file on the search head, since the app writes copies of the templates there. `
+            : `${INDEX_FILES_WHERE_CHOSEN[chosen]} `) +
         `Install the Log10x App on the search head as its page shows: ${SPLUNK_APP_SETUP_URL}`,
-      files: indexFiles(['tenx_dml']),
+      files: indexFilesHere,
       commands: receiverIntro('beside the heavy forwarder'),
       commandGroups: [
-        ...INDEX_FILES_COMMANDS,
-        searchHeadGroup(index, [
-          `# On a search head apart from the indexers, write the file labelled "${STANDALONE}" as well: the app keeps copies of the templates in tenx_dml there.`,
+        ...ofDeployment(INDEX_FILES_COMMANDS, chosen),
+        searchHeadGroup(index, chosen === 'standalone' ? [] : [
+          `# On a search head apart from the indexers, write the file labelled "${searchHeadFile}" as well: the app keeps copies of the templates in tenx_dml there.`,
         ], []),
       ],
     },
@@ -1284,9 +1392,10 @@ export function splunkUfRecipe(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   return (opts.route ?? SPLUNK_UF_DEFAULT_ROUTE) === 'file-relay' ? fileRelayParts(opts) : pipeParts(opts);
 }
 
-/** The plan parts of a placement, for callers that bundle the advisor library. Undefined for a route `splunkUfRouteProblem` refuses. */
+/** The plan parts of a placement, for callers that bundle the advisor library. Undefined for a route `splunkUfRouteProblem` refuses or a deployment `splunkUfDeploymentProblem` refuses. */
 export function splunkUfPlanParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts | undefined {
   if (opts.route !== undefined && splunkUfRouteProblem(opts.route)) return undefined;
+  if (opts.splunkDeployment !== undefined && splunkUfDeploymentProblem(opts.placement, opts.splunkDeployment)) return undefined;
   return splunkUfRecipe(opts);
 }
 

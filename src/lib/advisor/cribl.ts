@@ -10,6 +10,15 @@
  */
 
 import type { PlanFile, PlanStep } from './types.js';
+import {
+  allowIndexesAction,
+  createIndexesAction,
+  handActionStep,
+  installAppAction,
+  isSplunkCloud,
+  setMacroAction,
+  type SplunkDeployment,
+} from './splunk-deployment.js';
 
 /** Field profiles the edge image ships under `@run/fields/`, one per Splunk source type family. */
 export const SPLUNK_FIELD_PROFILES = [
@@ -33,6 +42,8 @@ export interface CriblPlanOptions {
   splunkDestination?: string;
   /** Field profile for the chosen sources, loaded as the engine's last argument. */
   fieldProfile?: SplunkFieldProfile;
+  /** Where Splunk runs. The plan builder sets it from its `splunkDeployment`. */
+  deployment?: SplunkDeployment;
 }
 
 /** Cribl Stream runs the objects in a Worker Group, Cribl Edge in a Fleet. */
@@ -179,16 +190,24 @@ export function criblPlanSteps(opts: CriblPlanOptions = {}, product: CriblProduc
   const group = GROUP_NAME[product];
   const compactIndex = opts.compactIndex ?? PLACEHOLDER_INDEX;
   const destination = opts.splunkDestination ?? PLACEHOLDER_DESTINATION;
+  const needs = 'Splunk needs two indexes, an HEC token that may write to both and the Log10x App before Cribl sends compact events to it. ';
+  const prepare: PlanStep = isSplunkCloud(opts)
+    ? handActionStep({
+        title: 'Prepare Splunk',
+        rationale: `${needs}Set them up in Splunk Web as an admin of the stack.`,
+        actions: [createIndexesAction(compactIndex), installAppAction(), allowIndexesAction(compactIndex, destination), setMacroAction(compactIndex)],
+      })
+    : {
+        title: 'Prepare Splunk',
+        rationale:
+          needs +
+          `Create the index \`tenx_dml\` for template records and the compact index \`${compactIndex}\`, ` +
+          `and allow both on the HEC token of the Splunk HEC Destination \`${destination}\`. ` +
+          `Install the Log10x App and set it up as its page shows: ${SPLUNK_APP_SETUP_URL}`,
+        commands: [],
+      };
   return [
-    {
-      title: 'Prepare Splunk',
-      rationale:
-        'Splunk needs two indexes, an HEC token that may write to both and the Log10x App before Cribl sends compact events to it. ' +
-        `Create the index \`tenx_dml\` for template records and the compact index \`${compactIndex}\`, ` +
-        `and allow both on the HEC token of the Splunk HEC Destination \`${destination}\`. ` +
-        `Install the Log10x App and set it up as its page shows: ${SPLUNK_APP_SETUP_URL}`,
-      commands: [],
-    },
+    prepare,
     {
       title: `Add the Log10x objects to the ${group} on the Leader`,
       rationale:

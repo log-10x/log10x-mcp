@@ -51,6 +51,11 @@ export interface PlanStep {
    */
   handEdit?: HandEdit;
   /**
+   * Actions the reader does in Splunk Web, for pages that show each as a row, then the commands to run once they are done.
+   * `after` is the end of `commands`, and the entries before it describe the actions as comments; the text rendering uses `commands`.
+   */
+  handActions?: { actions: HandAction[]; after: string[]; /** Label of the block after the actions; empty when `after` is. */ afterLabel: string };
+  /**
    * Optional single config blob to write to disk. The command list may
    * reference the resulting filename. Most steps emit at most one file;
    * use `files` (plural) when a step needs to write more than one
@@ -79,13 +84,28 @@ export interface HandEdit {
   afterLabel: string;
 }
 
+/** What an action in Splunk Web is about, the same wherever the action appears. */
+export type HandActionId = 'indexes' | 'app' | 'hec-token' | 'macro';
+
+/** One action in Splunk Web, with the two texts of a hand edit. Each id appears once in a step. */
+export type HandAction = { id: HandActionId } & Pick<HandEdit, 'instruction' | 'more'>;
+
+/** A search the reader runs in Splunk Web, and what its result reads when the check passes. */
+export interface WebSearch {
+  /** The SPL, with a line for each command. */
+  search: string;
+  expect: string;
+}
+
 /** One verify probe — a specific fact that must hold after install. */
 export interface VerifyProbe {
   name: string;
   /** One-line question being answered ("Are Reporter pods ready?"). */
   question: string;
-  /** Commands that, collectively, answer the question. */
+  /** Commands that, collectively, answer the question. Empty when `webSearches` does. */
   commands: string[];
+  /** Searches to run in Splunk Web, in order, for a check that has no command to run. */
+  webSearches?: WebSearch[];
   /**
    * Regex (as a string) the command output should match for success.
    * Optional — the advisor surfaces this so a subagent can grade its own

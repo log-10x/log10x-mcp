@@ -45,6 +45,9 @@ async function everyPlan(): Promise<Array<{ name: string; steps: PlanStep[]; ver
     { placement: 'per-host', route: 'file-relay', compactIndex: 'app_compact', sampleLog: true },
     { placement: 'heavy-forwarder', compactIndex: 'app', sourcetype: 'XmlWinEventLog' },
   ];
+  for (const splunkDeployment of ['standalone', 'indexer-cluster', 'splunk-cloud'] as const) {
+    hosts.push(...hosts.filter((o) => !o.splunkDeployment && !(splunkDeployment === 'splunk-cloud' && o.placement === 'heavy-forwarder')).map((o) => ({ ...o, splunkDeployment })));
+  }
   for (const opts of hosts) {
     const parts = splunkUfPlanParts(opts)!;
     plans.push({ name: `${opts.placement}${opts.route ? ` ${opts.route}` : ''}${opts.sampleLog ? ' sample' : ''}`, steps: [...parts.install, ...parts.teardown], verify: parts.verify, plan: parts });
@@ -82,6 +85,13 @@ async function everyPlan(): Promise<Array<{ name: string; steps: PlanStep[]; ver
   }
   for (const forwarder of ['cribl-stream', 'cribl-edge'] as ForwarderKind[]) {
     await add(forwarder, { forwarder, destination: 'splunk', optimize: true, releaseName: 'tenx-lab', cribl: { compactIndex: 'app_compact' } });
+  }
+  for (const forwarder of ['fluentbit', 'fluentd', 'otel-collector', 'cribl-stream', 'cribl-edge'] as ForwarderKind[]) {
+    for (const splunkDeployment of ['indexer-cluster', 'splunk-cloud'] as const) {
+      await add(`${forwarder}, ${splunkDeployment}`, {
+        forwarder, destination: 'splunk', optimize: true, releaseName: 'tenx-lab', splunkDeployment, cribl: { compactIndex: 'app_compact', splunkDestination: 'splunk_hec' },
+      });
+    }
   }
   const running = snapshot('fluentbit');
   running.kubectl.forwarders[0].runsReceiver = true;
