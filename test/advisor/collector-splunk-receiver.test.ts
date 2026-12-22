@@ -106,12 +106,15 @@ const SOURCETYPE_AND_INDEX_STATEMENTS = (sourcetype: string) => [
   'delete_key(attributes, "com.splunk.index") where attributes["tenx_tag"] == nil',
 ];
 
-// The statements of the "Sending to Splunk" recipe in the otel-collector forwarder doc.
+// The statements of the "Sending to Splunk" recipe in the otel-collector forwarder doc,
+// with the source and the host of an event read from a log file.
 const RECIPE_LOG_STATEMENTS = [
   'delete_key(attributes, "com.splunk.sourcetype") where attributes["tenx_tag"] == nil',
   'set(attributes["tenx_time"], "sender") where attributes["tenx_tag"] == nil',
   'merge_maps(attributes, attributes["fields"], "upsert") where attributes["fields"] != nil',
   'delete_key(attributes, "fields")',
+  'set(attributes["com.splunk.source"], attributes["log.file.path"]) where attributes["tenx_tag"] == nil and attributes["log.file.path"] != nil and attributes["com.splunk.source"] == nil and resource.attributes["com.splunk.source"] == nil',
+  'set(attributes["host.name"], "${env:TENX_NODE_NAME}") where attributes["tenx_tag"] == nil and attributes["log.file.path"] != nil and attributes["host.name"] == nil and resource.attributes["host.name"] == nil',
   'set(body, {"templateHash": attributes["templateHash"], "template": attributes["template"]}) where attributes["tenx_tag"] == "tenx-template"',
   'set(body["templateEncoding"], attributes["templateEncoding"]) where attributes["tenx_tag"] == "tenx-template" and attributes["templateEncoding"] != nil',
   'set(body["timestampFormat"], attributes["timestampFormat"]) where attributes["tenx_tag"] == "tenx-template" and attributes["timestampFormat"] != nil',
@@ -250,6 +253,7 @@ test('otel-collector to Splunk: the Collector reads the HEC token from the Secre
   const plan = await collectorPlan();
   assert.deepEqual(values(plan).extraEnvs, [
     { name: 'SPLUNK_HEC_TOKEN', valueFrom: { secretKeyRef: { name: 'splunk-hec-token', key: 'token' } } },
+    { name: 'TENX_NODE_NAME', valueFrom: { fieldRef: { fieldPath: 'spec.nodeName' } } },
   ]);
   const titles = plan.install.map((s) => s.title);
   const prepare = titles.indexOf('Prepare Splunk');
@@ -617,4 +621,18 @@ test('otel-collector to Splunk: the exporter log probe counts errors and passes 
     spawnSync('bash', ['-c', `kubectl() { printf '%s\\n' "$LINE"; }\n${probe.commands.join('\n')}`], { encoding: 'utf8', env: { ...process.env, LINE: line } }).stdout;
   assert.match(run(`t\tinfo\tinternal/retry_sender.go:136\tExporting failed. Will retry the request after interval.\t${component} "error": "503"`), /^no errors$/m);
   assert.doesNotMatch(run(`t\terror\tinternal/queue_sender.go:57\tExporting failed. Dropping data.\t${component}`), /no errors/);
+});
+
+test('otel-collector: the log files of the release\'s own pods are left out, whatever the destination', async () => {
+  for (const destination of ['splunk', 'mock', 'datadog'] as const) {
+    const v = values(await collectorPlan({ destination, optimize: destination === 'splunk' }));
+    assert.deepEqual(v.config.receivers.filelog.exclude, ['/var/log/pods/otel_*/opentelemetry-collector/*.log', '/var/log/pods/otel_*/log10x/*.log'], destination);
+  }
+});
+
+test('otel-collector to Splunk: the expansion check has a verdict of its own while no event is old enough', async () => {
+  const probe = (await collectorPlan()).verify.find((p) => p.name === 'splunk-expanded')!;
+  assert.match(probe.commands.at(-1)!, /eval verdict=case\(events==0, "no event that old yet", refused==0, "all expanded", true\(\), refused\." of "\.events\." refused"\) \| fields verdict'$/);
+  assert.match(probe.commands[0], /While none is that old, it reads `no event that old yet`\.$/);
+  assert.doesNotMatch('no event that old yet', new RegExp(probe.expectOutput!));
 });

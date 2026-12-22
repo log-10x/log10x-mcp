@@ -694,6 +694,7 @@ export async function buildReporterPlan(given: ReporterAdviseArgs): Promise<Advi
       upgradedExisting: installMode === 'upgrade-existing',
       changesReceiver,
       created: createdOutsideRelease(installSteps),
+      namespaceBefore: namespaceBefore(snapshot, namespace),
       compactIndex: args.splunk?.compactIndex,
       ...(deployment === 'splunk-cloud' ? { splunkCloud: { ownToken: !cribl, ...(cribl ? { compactIndex: args.cribl?.compactIndex } : {}) } } : {}),
       ...(beside ? { beside, leftover: besideLeftover(beside, destination) } : {}),
@@ -1417,6 +1418,7 @@ function createdOutsideRelease(install: PlanStep[]): {
   policy: boolean;
   secrets: string[];
   helmRepoAlias?: string;
+  namespace: boolean;
   splunk: boolean;
 } {
   const commands = install.flatMap((st) => st.commands);
@@ -1426,8 +1428,16 @@ function createdOutsideRelease(install: PlanStep[]): {
     policy: install.some((st) => st.title === RECEIVER_POLICY_STEP_TITLE),
     secrets,
     helmRepoAlias: repo,
+    namespace: commands.some((c) => c.startsWith('kubectl create namespace ')),
     splunk: install.some((st) => st.title === 'Prepare Splunk'),
   };
+}
+
+/** Whether the cluster had the namespace, or undefined where the snapshot lists no namespace at all. */
+function namespaceBefore(snapshot: DiscoverySnapshot, namespace: string): boolean | undefined {
+  const { available, namespaces, helmReleases, forwarders } = snapshot.kubectl;
+  if (namespaces.includes(namespace) || [...helmReleases, ...forwarders].some((o) => o.namespace === namespace)) return true;
+  return available && namespaces.length > 0 ? false : undefined;
 }
 
 function buildTeardownSteps(
@@ -1441,6 +1451,8 @@ function buildTeardownSteps(
     /** The release ran the Receiver before this plan. */
     changesReceiver: boolean;
     created: ReturnType<typeof createdOutsideRelease>;
+    /** Whether the cluster had the namespace, or undefined where the snapshot lists none. */
+    namespaceBefore?: boolean;
     compactIndex?: string;
     /** Splunk Cloud: whether the plan had the reader create the token, and the compact index of a Cribl plan. */
     splunkCloud?: { ownToken: boolean; compactIndex?: string };
@@ -1483,16 +1495,25 @@ function buildTeardownSteps(
     deletes.push(`kubectl -n ${namespace} delete secret ${created.secrets.join(' ')} --ignore-not-found`);
     named.push(...created.secrets.map((n) => `secret/${n}`));
   }
+  const deletesNamespace = created.namespace && opts.namespaceBefore === false;
+  if (deletesNamespace) deletes.push(`# Deletes the namespace with everything in it.\nkubectl delete namespace ${namespace} --ignore-not-found`);
+  const namespaceStays = !created.namespace || deletesNamespace
+    ? ''
+    : opts.namespaceBefore
+      ? ` The namespace \`${namespace}\` was there when the cluster was read, so it stays.`
+      : ` The namespace \`${namespace}\` stays: where the install created it and nothing else uses it, \`kubectl delete namespace ${namespace}\` removes it.`;
   if (created.helmRepoAlias) deletes.push(`helm repo remove ${created.helmRepoAlias}`);
   const madeHere = [
     created.policy ? 'the policy ConfigMap with its Role and RoleBinding' : '',
     created.secrets.length > 0 ? `the Secret${created.secrets.length > 1 ? 's' : ''} ${created.secrets.map((n) => `\`${n}\``).join(' and ')}` : '',
     created.helmRepoAlias ? `the Helm repo \`${created.helmRepoAlias}\`` : '',
+    deletesNamespace ? `the namespace \`${namespace}\`, which the install created` : '',
   ].filter((x) => x !== '');
   const verify = opts.upgradedExisting
     ? [`kubectl -n ${namespace} get pod -l ${selectorLabel} -o jsonpath='{.items[*].spec.containers[*].image}' | tr ' ' '\\n' | grep 'log10x/' || true`]
     : [`kubectl -n ${namespace} get all,configmap,secret,pvc -l ${selectorLabel}`];
   if (named.length > 0) verify.push(`kubectl -n ${namespace} get ${named.join(' ')} --ignore-not-found`);
+  if (deletesNamespace) verify.push(`kubectl get namespace ${namespace} --ignore-not-found`);
   if (created.helmRepoAlias) verify.push(`helm repo list 2>/dev/null | awk '$1 == "${created.helmRepoAlias}"'`);
   const list = madeHere.length > 1 ? `${madeHere.slice(0, -1).join(', ')} and ${madeHere[madeHere.length - 1]}` : madeHere[0];
   const steps: PlanStep[] = [
@@ -1530,8 +1551,7 @@ function buildTeardownSteps(
     title: opts.upgradedExisting ? 'Verify the Receiver is gone' : 'Verify the release and its objects are gone',
     rationale: opts.upgradedExisting
       ? `Each command prints nothing once the ${opts.podsOf} pods run without the Receiver and what the plan created is deleted.`
-      : 'Each command prints nothing, or `No resources found`, once nothing remains.' +
-        (opts.beside ? ` The namespace \`${namespace}\` stays: where nothing else uses it, \`kubectl delete namespace ${namespace}\` removes it.` : ''),
+      : 'Each command prints nothing, or `No resources found`, once nothing remains.' + namespaceStays,
     commands: verify,
   });
   if (opts.beside) steps.push(compareExistingStep(opts.beside));

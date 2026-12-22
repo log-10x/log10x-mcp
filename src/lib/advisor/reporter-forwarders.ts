@@ -2531,7 +2531,7 @@ ${indent(destSink, 4)}
     hasTenxSidecar: true,
     selectorStyle: 'k8s-recommended',
     selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, splunk, installMode, awsRegion }) => {
+    renderValues: ({ destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, splunk, installMode, awsRegion, namespace }) => {
       const splunkCompact = destination === 'splunk' && optimize === true;
       const fresh = installMode !== 'upgrade-existing';
       const imageBlock = fresh || splunkCompact
@@ -2582,8 +2582,9 @@ presets:
       const tokenEnv = splunkCompact
         ? `
 
-# The HEC token, from the Secret the plan creates. Helm replaces lists whole,
-# so add any extraEnvs your values already set.
+# The HEC token, from the Secret the plan creates, and the node name, which
+# transform/splunk sends as the host. Helm replaces lists whole, so add any
+# extraEnvs your values already set.
 ${collectorSplunkTokenEnv()}
 
 # The Splunk exporter's queue, on the pod's emptyDir. Helm replaces lists
@@ -2596,7 +2597,8 @@ extraVolumeMounts:
         ? `
   # Prepares the returning events for the Log10x App: template records to the
   # tenx_dml index as tenx_dml_raw_json, and tenx_time=sender and the original
-  # sourcetype as tenx_sourcetype on compact events.
+  # sourcetype as tenx_sourcetype on compact events. An event read from a log
+  # file gets the node as its host and that file as its source.
   processors:
 ${indent(collectorSplunkProcessor(splunk), 4)}
 
@@ -2650,6 +2652,10 @@ config:
     # your filelog receiver runs today (the chart's logsCollection preset runs
     # the container parser alone). Keep any others you rely on.
     filelog:
+      # The logs of these pods themselves, which would feed back. This list
+      # replaces the chart's, so add any path your filelog receiver excludes.
+      exclude:
+${ownPodLogGlobs('opentelemetry-collector', namespace).map((g) => `        - ${g}`).join('\n')}
       operators:
         # Parses the container runtime's line format and rejoins the lines the
         # runtime split. Every runtime line starts with a timestamp, so
@@ -2792,16 +2798,16 @@ ${fromTenx}
             question: 'Does the `tx` search macro return every original event? Run the search in Splunk Web; the Log10x App\'s macro rebuilds each original event from its compact one.',
             searches: [{
               search: allExpandedSearch(ci),
-              expect: 'One row whose `verdict` reads `all expanded`. The search reads the events of the last hour that are at least ten minutes old, so run it ten minutes after the first events.',
+              expect: 'One row whose `verdict` reads `all expanded`. The search reads the events of the last hour that are at least ten minutes old, so run it ten minutes after the first events. While none is that old, `verdict` reads `no event that old yet`.',
             }],
             timeoutSec: 900,
           }) : {
             name: 'splunk-expanded',
             question: 'Does the `tx` search macro return every original event? The result reads `all expanded`. The Log10x App\'s macro rebuilds each original event from its compact one.',
             commands: [
-              '# The app loads new template records every five minutes, so this reads the events of the last hour that are at least ten minutes old: run it ten minutes after the first events.',
+              '# The app loads new template records every five minutes, so this reads the events of the last hour that are at least ten minutes old: run it ten minutes after the first events. While none is that old, it reads `no event that old yet`.',
               '# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; curl asks for the password.',
-              `curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search earliest=-60m latest=-10m \`tx\` index=${ci} | head 1000 | stats count as events, count(tenx_expand_refused) as refused | eval verdict=if(events>0 AND refused==0, "all expanded", refused." of ".events." refused") | fields verdict'`,
+              `curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search ${allExpandedSearch(ci)}'`,
             ],
             expectOutput: 'all expanded',
             timeoutSec: 120,
@@ -3056,6 +3062,11 @@ runtimeName: "${releaseName}"${airgappedLine}${tenxBlock}`;
  */
 function ownLogGlobs(container: string, namespace = '*'): string[] {
   return [container, 'log10x'].map((c) => `/var/log/containers/*_${namespace}_${c}-*.log`);
+}
+
+/** The same files under `/var/log/pods`, as `<namespace>_<pod>_<uid>/<container>/<run>.log`. */
+function ownPodLogGlobs(container: string, namespace = '*'): string[] {
+  return [container, 'log10x'].map((c) => `/var/log/pods/${namespace}_*/${c}/*.log`);
 }
 
 /** The container logs a release reads: every namespace's, or one beside an existing release. */
