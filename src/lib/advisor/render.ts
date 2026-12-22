@@ -109,9 +109,21 @@ export function renderPlan(plan: AdvisePlan, action: 'install' | 'verify' | 'tea
       lines.push(`### ${i + 1}. ${v.name}: ${v.question}`);
       if (v.timeoutSec) lines.push(`_Expect to pass within ${v.timeoutSec}s._`);
       lines.push('');
-      lines.push('```bash');
-      for (const c of v.commands) lines.push(c);
-      lines.push('```');
+      if (v.commands.length > 0 || !v.webSearches) {
+        lines.push('```bash');
+        for (const c of v.commands) lines.push(c);
+        lines.push('```');
+      }
+      for (const w of v.webSearches ?? []) {
+        lines.push('Search in Splunk Web:');
+        lines.push('');
+        lines.push('```spl');
+        lines.push(w.search);
+        lines.push('```');
+        lines.push('');
+        lines.push(`Expect: ${w.expect}`);
+        lines.push('');
+      }
       if (v.expectOutput) {
         lines.push('');
         lines.push(`Expect output matching: \`${v.expectOutput}\``);

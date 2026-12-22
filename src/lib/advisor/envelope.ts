@@ -95,7 +95,7 @@ export interface AdvisePlanSummary {
    * Only populated when at least one verify probe was built (i.e. the
    * plan action is `verify` or `all`). Empty array otherwise.
    */
-  verify_probes: Pick<VerifyProbe, 'name' | 'question' | 'commands' | 'expectOutput' | 'timeoutSec'>[];
+  verify_probes: Pick<VerifyProbe, 'name' | 'question' | 'commands' | 'webSearches' | 'expectOutput' | 'timeoutSec'>[];
   teardown_step_count: number;
   blockers: string[];
   notes: string[];
@@ -167,6 +167,7 @@ function summarize(plan: AdvisePlan, action: AdviseAction): AdvisePlanSummary {
       name: p.name,
       question: p.question,
       commands: p.commands,
+      ...(p.webSearches !== undefined ? { webSearches: p.webSearches } : {}),
       ...(p.expectOutput !== undefined ? { expectOutput: p.expectOutput } : {}),
       ...(p.timeoutSec !== undefined ? { timeoutSec: p.timeoutSec } : {}),
     })),

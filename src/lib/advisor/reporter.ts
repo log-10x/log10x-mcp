@@ -82,6 +82,16 @@ import {
   type SplunkHecOptions,
 } from './splunk-hec-plan.js';
 import { splunkSourcetypeProblem } from './splunk-uf.js';
+import {
+  DEFAULT_SPLUNK_DEPLOYMENT,
+  INDEXER_CLUSTER_NOTE,
+  SPLUNK_CLOUD_HEC_MISSING,
+  isSplunkCloud,
+  splunkCloudHecProblem,
+  splunkDeploymentProblem,
+  trialCertificate,
+  type SplunkDeployment,
+} from './splunk-deployment.js';
 
 export {
   DEFAULT_EXISTING_RELEASE_ROUTE,
@@ -92,6 +102,14 @@ export {
   type ExistingRelease,
   type ExistingReleaseRoute,
 } from './existing-release.js';
+export {
+  DEFAULT_SPLUNK_DEPLOYMENT,
+  SPLUNK_DEPLOYMENTS,
+  splunkCloudHecProblem,
+  splunkDeploymentProblem,
+  type SplunkDeployment,
+} from './splunk-deployment.js';
+export type { HandAction, HandActionId } from './types.js';
 
 export type AdvisorApp = 'reporter' | 'receiver';
 
@@ -187,6 +205,11 @@ export interface ReporterAdviseArgs {
   /** Splunk HEC token if destination=splunk. */
   splunkHecToken?: string;
   /**
+   * Where Splunk runs, for destination=splunk with optimize: `standalone` (the default), `indexer-cluster` or
+   * `splunk-cloud`. On Splunk Cloud, `splunk.hecUrl` is the stack's whole HEC address and `outputHost` is unused.
+   */
+  splunkDeployment?: SplunkDeployment;
+  /**
    * Enable encoded event output (compact encoded form; the reduction varies
    * by destination and by the events). Only meaningful when app='receiver';
    * blocks when app='reporter' (Reporter has no write-back path to
@@ -252,7 +275,14 @@ export interface ReporterAdviseArgs {
 }
 
 /** Produce the plan. Never throws — surfaces missing input as `blockers`. */
-export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<AdvisePlan> {
+export async function buildReporterPlan(given: ReporterAdviseArgs): Promise<AdvisePlan> {
+  const deploymentProblem = given.splunkDeployment === undefined ? '' : splunkDeploymentProblem(given.splunkDeployment);
+  const deployment = deploymentProblem ? DEFAULT_SPLUNK_DEPLOYMENT : given.splunkDeployment ?? DEFAULT_SPLUNK_DEPLOYMENT;
+  // The Splunk and Cribl options carry the deployment to every part that writes Splunk text.
+  const args: ReporterAdviseArgs =
+    deployment === 'splunk-cloud'
+      ? { ...given, splunk: { ...given.splunk, deployment }, ...(given.cribl ? { cribl: { ...given.cribl, deployment } } : { cribl: { deployment } }) }
+      : given;
   const snapshot = args.snapshot;
   const app: AdvisorApp = args.app ?? 'reporter';
   // Deployment shape is determined by app, not user choice:
@@ -444,6 +474,17 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
   if (destination === 'splunk' && !cribl && !collectorSplunk && !args.splunkHecToken && !args.skipInstall) {
     blockers.push('destination=splunk requires `splunk_hec_token`.');
   }
+  if (app === 'receiver' && destination === 'splunk') {
+    if (deploymentProblem) blockers.push(deploymentProblem);
+    if (deployment === 'splunk-cloud' && !args.skipInstall) {
+      if (!effectiveOptimize) {
+        blockers.push('The Splunk Cloud plans send compact events, which the Log10x App expands. Use destination=splunk with optimize=true.');
+      } else if (!cribl && SPLUNK_COMPACT_FORWARDERS.includes(forwarder)) {
+        const problem = args.splunk?.hecUrl === undefined ? SPLUNK_CLOUD_HEC_MISSING : splunkCloudHecProblem(args.splunk.hecUrl);
+        if (problem) blockers.push(problem);
+      }
+    }
+  }
   const refusedProfile = collectorSplunk && args.splunk?.fieldProfile ? COLLECTOR_SPLUNK_REFUSED_PROFILES[args.splunk.fieldProfile] : undefined;
   if (refusedProfile && !args.skipInstall) blockers.push(refusedProfile);
   const sourcetypeProblem = collectorSplunk && args.splunk?.sourcetype ? splunkSourcetypeProblem(args.splunk.sourcetype) : undefined;
@@ -540,6 +581,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
       `The plan reads the logs its forwarder is configured for, in every namespace: \`logsNamespace\` (\`logs_namespace\`) applies to a second release beside an existing one.`
     );
   }
+  if (deployment === 'indexer-cluster' && app === 'receiver' && destination === 'splunk' && effectiveOptimize) notes.push(INDEXER_CLUSTER_NOTE);
   if (collectorSplunk) notes.push(COLLECTOR_SPLUNK_RESTART_NOTE);
   if (hecCompact && !args.splunk?.sourcetype) notes.push(SPLUNK_HEC_NO_SOURCETYPE_NOTE);
   const appTitle = app === 'reporter' ? 'Reporter' : 'Receiver';
@@ -653,6 +695,7 @@ export async function buildReporterPlan(args: ReporterAdviseArgs): Promise<Advis
       changesReceiver,
       created: createdOutsideRelease(installSteps),
       compactIndex: args.splunk?.compactIndex,
+      ...(deployment === 'splunk-cloud' ? { splunkCloud: { ownToken: !cribl, ...(cribl ? { compactIndex: args.cribl?.compactIndex } : {}) } } : {}),
       ...(beside ? { beside, leftover: besideLeftover(beside, destination) } : {}),
     }));
   }
@@ -1353,10 +1396,16 @@ function valuesRationale(o: {
     } else {
       const newToken = o.steps.some((s) => s.title === 'Prepare Splunk');
       const fills: string[] = [];
-      if (isExampleHost(o.outputHost)) fills.push(`\`${o.outputHost ?? 'splunk-hec.example.com'}\` with the HEC host`);
+      const cloud = isSplunkCloud(o.splunk);
+      if (!cloud && isExampleHost(o.outputHost)) fills.push(`\`${o.outputHost ?? 'splunk-hec.example.com'}\` with the HEC host`);
       if (isHecTokenPlaceholder(o.splunkHecToken)) fills.push(`\`${hecTokenInValues(o.splunkHecToken)}\` with the ${newToken ? 'HEC token created in Splunk Web' : 'HEC token'}`);
       const tls = label === 'Fluentd' ? '`tls_verify_mode none`' : '`TLS.Verify Off`';
-      parts.push(`In both Splunk outputs, ${fills.length > 0 ? `replace ${fills.join(' and ')}, and ` : ''}for a lab HEC with Splunk's self-signed certificate set ${tls}.`);
+      if (cloud) {
+        parts.push(
+          `${fills.length > 0 ? `In both Splunk outputs, replace ${fills.join(' and ')}. ` : ''}` +
+            trialCertificate(`verification turned off, with ${tls} in both outputs`)
+        );
+      } else parts.push(`In both Splunk outputs, ${fills.length > 0 ? `replace ${fills.join(' and ')}, and ` : ''}for a lab HEC with Splunk's self-signed certificate set ${tls}.`);
     }
   }
   if (o.beside) parts.push(`The pods read the container logs of the namespace \`${o.beside.logsNamespace}\` and of no other.`);
@@ -1393,6 +1442,8 @@ function buildTeardownSteps(
     changesReceiver: boolean;
     created: ReturnType<typeof createdOutsideRelease>;
     compactIndex?: string;
+    /** Splunk Cloud: whether the plan had the reader create the token, and the compact index of a Cribl plan. */
+    splunkCloud?: { ownToken: boolean; compactIndex?: string };
     beside?: BesideRelease;
     /** What stays at the destination, as a sentence after the uninstall's. */
     leftover?: string;
@@ -1484,6 +1535,6 @@ function buildTeardownSteps(
     commands: verify,
   });
   if (opts.beside) steps.push(compareExistingStep(opts.beside));
-  if (created.splunk) steps.push(splunkTeardownStep(opts.compactIndex));
+  if (created.splunk) steps.push(splunkTeardownStep(opts.splunkCloud?.compactIndex ?? opts.compactIndex, opts.splunkCloud));
   return steps;
 }

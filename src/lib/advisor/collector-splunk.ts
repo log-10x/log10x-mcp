@@ -12,6 +12,19 @@
 
 import type { PlanStep } from './types.js';
 import { SPLUNK_APP_SETUP_URL, fieldProfileModule, type SplunkFieldProfile } from './cribl.js';
+import {
+  CLOUD_TOKEN_CHECK_LABEL,
+  cloudHec,
+  cloudTokenCheck,
+  createIndexesAction,
+  createTokenAction,
+  handActionStep,
+  installAppAction,
+  isSplunkCloud,
+  setMacroAction,
+  trialCertificateComment,
+  type SplunkDeployment,
+} from './splunk-deployment.js';
 
 export interface CollectorSplunkOptions {
   /** The HEC endpoint, such as `https://splunk.example.com:8088/services/collector`. */
@@ -22,6 +35,8 @@ export interface CollectorSplunkOptions {
   sourcetype?: string;
   /** Field profile for the sources, loaded as the engine's last argument. */
   fieldProfile?: SplunkFieldProfile;
+  /** Where Splunk runs. The plan builder sets it from its `splunkDeployment`. */
+  deployment?: SplunkDeployment;
 }
 
 /** The Secret the Collector reads its HEC token from, as `SPLUNK_HEC_TOKEN`. */
@@ -127,13 +142,17 @@ ${statements.map((s) => `        - ${s}`).join('\n')}
 
 /** The exporter, at the indent of a key under `config.exporters`. */
 export function collectorSplunkExporter(opts: CollectorSplunkOptions = {}): string {
+  const hec = cloudHec(opts);
+  const tls = isSplunkCloud(opts)
+    ? trialCertificateComment('tls: { insecure_skip_verify: true } here', '  ').trimStart()
+    : `# Shares no settings with another splunk_hec exporter: add the tls block
+  # your Splunk endpoint needs.`;
   return `${COLLECTOR_SPLUNK_EXPORTER}:
   token: "\${env:SPLUNK_HEC_TOKEN}"
-  endpoint: ${JSON.stringify(opts.hecUrl ?? PLACEHOLDER_URL)}
+  endpoint: ${JSON.stringify(hec ? `${hec.base}/services/collector` : opts.hecUrl ?? PLACEHOLDER_URL)}
   sourcetype: tenx_encoded
   index: ${JSON.stringify(opts.compactIndex ?? PLACEHOLDER_INDEX)}
-  # Shares no settings with another splunk_hec exporter: add the tls block
-  # your Splunk endpoint needs.
+  ${tls}
   # The Receiver sends each template record once, so this exporter retries for as
   # long as Splunk is unreachable, keeps its queue on disk for the pod's life,
   # and backs up instead of dropping when the queue is full.
@@ -162,18 +181,8 @@ export function collectorSplunkTokenEnv(): string {
         key: ${HEC_TOKEN_SECRET_KEY}`;
 }
 
-/**
- * Splunk's indexes, token and app, the token Secret and the Collector image,
- * before the Collector starts sending.
- */
-export function collectorSplunkPlanSteps(
-  namespace: string,
-  opts: CollectorSplunkOptions = {},
-  release: { installMode?: 'upgrade-existing' | 'fresh-release'; selector?: string } = {},
-): PlanStep[] {
-  const compactIndex = opts.compactIndex ?? PLACEHOLDER_INDEX;
-  const upgrade = release.installMode === 'upgrade-existing';
-  const why = 'The Collector needs an image with the `transform` processor and the `splunk_hec` exporter, which send the compact events to Splunk.';
+/** The indexes, the token and the app, with commands on the Splunk host. */
+function collectorSplunkSide(compactIndex: string): PlanStep[] {
   return [
     {
       title: 'Prepare Splunk',
@@ -215,6 +224,51 @@ export function collectorSplunkPlanSteps(
         `# The rest of the app's setup: ${SPLUNK_APP_SETUP_URL}`,
       ],
     },
+  ];
+}
+
+/** The same two steps on Splunk Cloud, as actions in Splunk Web. */
+function collectorCloudSteps(compactIndex: string, opts: CollectorSplunkOptions): PlanStep[] {
+  return [
+    handActionStep({
+      title: 'Prepare Splunk',
+      rationale:
+        'Splunk needs two indexes, and an HEC token that may write to both, before the Collector sends compact events to it. ' +
+        'The Log10x Receiver, which the plan adds to each OpenTelemetry Collector pod, turns each event into a compact event and sends the text that the events of one pattern share once, as a template record. ' +
+        'Set them up in Splunk Web as an admin of the stack, then check the token.',
+      actions: [createIndexesAction(compactIndex), createTokenAction(compactIndex, 'The Collector')],
+      after: cloudTokenCheck(
+        cloudHec(opts),
+        [compactIndex, 'tenx_dml'],
+        '#    The Collector drops the events Splunk refuses for a wrong token or index, so continue once both answer.',
+      ),
+      afterLabel: CLOUD_TOKEN_CHECK_LABEL,
+    }),
+    handActionStep({
+      title: 'Install the Log10x App',
+      rationale:
+        'The Log10x App from Splunkbase rebuilds the original events at search time, through its `tx` search macro. ' +
+        'Install it in Splunk Web as an admin of the stack, then name the compact index in its `tenx-events` macro.',
+      actions: [installAppAction(), setMacroAction(compactIndex)],
+    }),
+  ];
+}
+
+/**
+ * Splunk's indexes, token and app, the token Secret and the Collector image,
+ * before the Collector starts sending.
+ */
+export function collectorSplunkPlanSteps(
+  namespace: string,
+  opts: CollectorSplunkOptions = {},
+  release: { installMode?: 'upgrade-existing' | 'fresh-release'; selector?: string } = {},
+): PlanStep[] {
+  const compactIndex = opts.compactIndex ?? PLACEHOLDER_INDEX;
+  const upgrade = release.installMode === 'upgrade-existing';
+  const why = 'The Collector needs an image with the `transform` processor and the `splunk_hec` exporter, which send the compact events to Splunk.';
+  const splunkSide = isSplunkCloud(opts) ? collectorCloudSteps(compactIndex, opts) : collectorSplunkSide(compactIndex);
+  return [
+    ...splunkSide,
     {
       title: 'Store the HEC token',
       rationale:

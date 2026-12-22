@@ -88,6 +88,7 @@ import {
 import { SPLUNK_FIELD_PROFILES, type CriblPlanOptions, type SplunkFieldProfile } from '../lib/advisor/cribl.js';
 import { COLLECTOR_SPLUNK_REFUSED_PROFILES, type CollectorSplunkOptions } from '../lib/advisor/collector-splunk.js';
 import { splunkHecProfileProblem, type SplunkHecOptions } from '../lib/advisor/splunk-hec-plan.js';
+import { SPLUNK_DEPLOYMENTS, type SplunkDeployment } from '../lib/advisor/splunk-deployment.js';
 import {
   SPLUNK_UF_HOST_OS,
   SPLUNK_UF_PLACEMENTS,
@@ -97,6 +98,7 @@ import {
   perHostLogPathProblem,
   splunkIndexProblem,
   splunkSourcetypeProblem,
+  splunkUfDeploymentProblem,
   splunkUfPlacementUrl,
   splunkUfRecipe,
   type SplunkUfHostOs,
@@ -259,13 +261,23 @@ export const adviseInstallSchema = {
     .describe(
       'Where the forwarder ships the log events (not the metrics; `backends` is the metrics). `datadog` adds the step after the POC to a Receiver plan: the fleet default for every service the POC report gives no rule, with the Flex index and its `@routeState:tier_down` filter (or the S3 branch for offload), the always-pass sample, and what an error monitor sees. `clickhouse` installs the Receiver the rows run (log10x_setup_recurring `rows_per_hour`) holds: limits and totals in lines, `tenx_hash` on every record. `elasticsearch` installs the Receiver the hot-tier run (log10x_setup_recurring `hot_tier_gb`) holds: limits in bytes, and `tenx_hash` and `utf8Size` (the size the limits count) on every record it returns. `splunk` installs an OpenTelemetry Collector Receiver (`forwarder: "otel-collector"`) that compacts every event for the Log10x App, with the Collector pipeline that sends template records to `tenx_dml` and compact events to the compact index (values in `splunk`). With `forwarder: "fluentbit"` or `"fluentd"` it installs that forwarder with a Receiver that compacts every event and sends both over HEC (values in `splunk`; the token stays a placeholder in the values). A Cribl Stream or Cribl Edge Receiver sends to Splunk with or without it.'
     ),
+  splunk_deployment: z
+    .enum(SPLUNK_DEPLOYMENTS.map((d) => d.value) as [SplunkDeployment, ...SplunkDeployment[]])
+    .optional()
+    .describe(
+      'Where Splunk runs, for a Receiver plan that compacts for Splunk. `standalone` (default): one Splunk Enterprise instance, with the commands for Splunk run on its host. ' +
+        '`indexer-cluster`: the same steps, with a note on the cluster manager\'s bundle and the app on each tier. ' +
+        '`splunk-cloud`: the indexes, the HEC token and the Log10x App are set up in Splunk Web, and the checks in Splunk are searches to run there (`webSearches` of a check). ' +
+        'With `"fluentbit"`, `"fluentd"` or `"otel-collector"` it needs `splunk.hec_url`, the HEC address of the stack. ' +
+        'With `"splunk-uf"`, the plan holds the index file of the place named, or both files when this is left out, and `splunk-cloud` goes with the placement `per-host` only.'
+    ),
   splunk: z
     .object({
       hec_url: z
         .string()
         .regex(/^https?:\/\/\S+$/, 'an http(s) URL')
         .optional()
-        .describe('The HTTP Event Collector endpoint, such as `https://splunk.example.com:8088/services/collector`.'),
+        .describe('The HTTP Event Collector endpoint, such as `https://splunk.example.com:8088/services/collector`. With `splunk_deployment: "splunk-cloud"`, the whole address of the stack, which a trial stack has as `https://<stack>.splunkcloud.com:8088`.'),
       compact_index: z
         .string()
         .regex(/^[a-z0-9][a-z0-9_-]*$/, 'a Splunk index name')
@@ -1046,7 +1058,8 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
   const uf: NonNullable<WizardSession['splunkUf']> = { ...prior };
   for (const [k, v] of Object.entries(given)) if (v !== undefined) (uf as Record<string, unknown>)[k] = v;
   for (const k of ['logPath', 'compactIndex', 'sourcetype'] as const) if (problems[k]) delete uf[k];
-  updateWizardSession(snapshotId, { splunkUf: uf });
+  const deployment = args.splunk_deployment ?? getWizardSession(snapshotId)?.splunkDeployment;
+  updateWizardSession(snapshotId, { splunkUf: uf, splunkDeployment: deployment });
   const values = uf.placement === 'heavy-forwarder' ? HEAVY_FORWARDER_VALUES : PER_HOST_VALUES;
   const refused = values.find((v) => problems[v.key]);
   if (refused) return splunkUfValueQuestion(snapshotId, refused, problems[refused.key]);
@@ -1090,7 +1103,8 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
       },
     });
   }
-  if (!uf.hostOs) {
+  const refusedDeployment = deployment && splunkUfDeploymentProblem(uf.placement, deployment);
+  if (!uf.hostOs && !refusedDeployment) {
     const where = uf.placement === 'per-host' ? 'the application hosts' : 'the heavy forwarder\'s host';
     return wizardReturn({
       mode: 'next_question',
@@ -1116,16 +1130,17 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
   }
 
   const missing = values.find((v) => !uf[v.key]);
-  if (uf.hostOs === 'linux' && missing) {
+  if (uf.hostOs === 'linux' && missing && !refusedDeployment) {
     return splunkUfValueQuestion(snapshotId, missing);
   }
 
   const placement = uf.placement;
   const url = splunkUfPlacementUrl(placement);
   const parts =
-    uf.hostOs === 'linux'
+    uf.hostOs === 'linux' && !refusedDeployment
       ? splunkUfRecipe({
           placement,
+          splunkDeployment: deployment,
           route: uf.route,
           compactIndex: uf.compactIndex,
           sourcetype: uf.sourcetype,
@@ -1135,7 +1150,8 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
         })
       : undefined;
   const blockers: string[] = [];
-  if (!parts) {
+  if (refusedDeployment) blockers.push(`${refusedDeployment} That is \`splunk_uf: { placement: "per-host" }\`.`);
+  else if (!parts) {
     blockers.push(
       placement === 'per-host'
         ? `A Windows host takes the file relay, because the Log10x add-on runs on Linux hosts only: the wizard writes no files for Windows, so follow the docs page: ${SPLUNK_UF_FILE_RELAY_DOC_URL}`
@@ -1734,6 +1750,7 @@ export async function executeAdviseInstall(
     existingReleaseRoute: args.existing_release_route,
     logsNamespace: args.logs_namespace,
     logDestination: args.log_destination,
+    splunkDeployment: args.splunk_deployment,
     teamLabel: args.k8s_team_label,
     regulatorUnit: args.regulator_unit,
     keepCount: args.keep_count,
@@ -3026,6 +3043,7 @@ async function renderInstallPlan(
     ...(criblSplunk ? { optimize: true, cribl: session.cribl as CriblPlanOptions | undefined } : {}),
     ...(collectorSplunk ? { optimize: true, splunk: session.splunk as CollectorSplunkOptions | undefined } : {}),
     ...(hecSplunk ? hecSplunkPlanOptions(session.splunk as SplunkHecOptions | undefined) : {}),
+    ...(destination === 'splunk' ? { splunkDeployment: session.splunkDeployment } : {}),
     skipInstall: action === 'verify' || action === 'teardown',
     skipVerify: action === 'install' || action === 'teardown',
     skipTeardown: action === 'install' || action === 'verify',
@@ -3090,6 +3108,9 @@ async function renderInstallPlan(
     } else {
       plan.notes.push(msg);
     }
+  }
+  if (session.splunkDeployment !== undefined && destination !== 'splunk') {
+    plan.notes.push('`splunk_deployment` applies to a Receiver plan that compacts for Splunk, which this plan is not.');
   }
   if (splunkLogs && !criblSplunk && !collectorSplunk && !hecSplunk) {
     if (app === 'receiver') {

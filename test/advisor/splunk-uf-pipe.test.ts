@@ -170,7 +170,7 @@ test('pipe: the last removal step is one block that takes Fluent Bit off with th
     assert.equal(last.commandGroups, undefined);
     assert.equal(last.commands.length, 2);
     assert.equal(last.commands[0], '# Skip this block if Fluent Bit was on the host before the install.');
-    assert.match(last.commands[1], /^if command -v apt-get .*; then apt-get purge .*; elif command -v dnf .*; then dnf remove .*; elif command -v yum .*; then yum remove .*; fi$/);
+    assert.match(last.commands[1], /^if command -v apt-get .*; then\n {2}apt-get purge .*\nelif command -v dnf .*; then\n {2}dnf remove .*\nelif command -v yum .*; then\n {2}yum remove .*\nelse\n {2}echo .*\nfi$/);
   }
 });
 

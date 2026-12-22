@@ -12,6 +12,16 @@
 import type { PlanStep, VerifyProbe } from './types.js';
 import { SPLUNK_APP_SETUP_URL, fieldProfileModule, type SplunkFieldProfile } from './cribl.js';
 import type { CollectorSplunkOptions } from './collector-splunk.js';
+import {
+  cloudHec,
+  cloudHecPrepareStep,
+  cloudResultProbe,
+  cloudTeardownStep,
+  isSplunkCloud,
+  measuredHourSearch,
+  newestEventsSearch,
+  tenxEventsMacro,
+} from './splunk-deployment.js';
 
 export type SplunkHecOptions = CollectorSplunkOptions & {
   /** The sourcetype the events have in Splunk when sent raw, sent as `tenx_sourcetype`. */
@@ -72,19 +82,20 @@ const SPLUNK_OWNER_COMMENTS = [
   '# Set SPLUNK_HOME first; the command stops when it is not set.',
 ];
 
-/** The `tenx-events` macro value that points the app at the compact index. */
-function tenxEventsMacro(index: string, existing?: string): string {
-  return `${existing ? `(index=${existing} OR index=${index})` : `index=${index}`} (sourcetype::tenx_encoded OR tenx_sourcetype::*)`;
-}
-
 /**
  * Prepare Splunk for a forwarder that sends with the HEC token written in its
  * values. Its output for compact events names the compact index when the
  * caller gives one; without one it names no index, and the token's default
  * index is where they go.
  */
-export function splunkHecPrepareStep(forwarderLabel: string, compactIndex: string | undefined): PlanStep {
+export function splunkHecPrepareStep(forwarderLabel: string, splunk: SplunkHecOptions | undefined): PlanStep {
+  const compactIndex = splunk?.compactIndex;
   const index = compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
+  const refused =
+    forwarderLabel === 'Fluentd'
+      ? '#    Fluentd keeps the events Splunk refuses for a wrong token and sends them again.'
+      : `#    ${forwarderLabel} drops the events Splunk refuses for a wrong token, so continue once this answers.`;
+  if (isSplunkCloud(splunk)) return cloudHecPrepareStep(forwarderLabel, index, cloudHec(splunk), refused);
   return {
     title: 'Prepare Splunk',
     rationale:
@@ -115,9 +126,7 @@ export function splunkHecPrepareStep(forwarderLabel: string, compactIndex: strin
       '#    The app rebuilds the original events at search time through its tx macro, which reads only the indexes tenx-events names.',
       '# 5. Check the token before the install, with the token in place of <HEC token>. The answer is {"text":"Success","code":0}:',
       `curl -k https://localhost:8088/services/collector/event -H "Authorization: Splunk <HEC token>" -d '{"event":"token check","sourcetype":"hec_token_check"${compactIndex ? `,"index":"${index}"` : ''}}'`,
-      forwarderLabel === 'Fluentd'
-        ? '#    Fluentd keeps the events Splunk refuses for a wrong token and sends them again.'
-        : `#    ${forwarderLabel} drops the events Splunk refuses for a wrong token, so continue once this answers.`,
+      refused,
       `# The rest of the app's setup: ${SPLUNK_APP_SETUP_URL}`,
     ],
   };
@@ -130,16 +139,13 @@ export function splunkHecPrepareStep(forwarderLabel: string, compactIndex: strin
  * `license_usage.log` counted for both indexes. Always the last probe of a
  * Splunk plan.
  */
-export function splunkResultProbe(compactIndex: string | undefined): VerifyProbe {
-  const ci = compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
+export function splunkResultProbe(splunk: SplunkHecOptions | undefined): VerifyProbe {
+  const ci = splunk?.compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
+  if (isSplunkCloud(splunk)) return cloudResultProbe(ci);
   const exportSearch = (search: string) =>
     `curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='${search}'`;
-  const newest = exportSearch(
-    `search index=${ci} earliest=-60m | head 1 | eval compact=_raw | table _time compact | appendcols [search earliest=-60m \`tx\` index=${ci} | head 1 | eval expanded=_raw | table expanded]`
-  );
-  const measured = exportSearch(
-    `search earliest=-60m \`tx\` index=${ci} | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=${ci} earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=${ci} OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, "measured", "no figure")`
-  );
+  const newest = exportSearch(`search ${newestEventsSearch(ci)}`);
+  const measured = exportSearch(`search ${measuredHourSearch(ci, false)}`);
   return {
     name: 'splunk-result',
     question: 'How much smaller is the last hour of events in Splunk? The last row reads `measured`, and `events_smaller_pct` gives the answer in percent. `license_bytes` is what Splunk counted against the license.',
@@ -169,8 +175,9 @@ export function splunkResultProbe(compactIndex: string | undefined): VerifyProbe
  * its local settings, among them the `tenx-events` macro, and its KV store
  * collections go with it at the restart. The block ends with its only command.
  */
-export function splunkTeardownStep(compactIndex: string | undefined): PlanStep {
+export function splunkTeardownStep(compactIndex: string | undefined, cloud?: { ownToken: boolean }): PlanStep {
   const index = compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
+  if (cloud) return cloudTeardownStep(index, cloud.ownToken);
   return {
     title: 'Remove the Splunk side',
     rationale:
