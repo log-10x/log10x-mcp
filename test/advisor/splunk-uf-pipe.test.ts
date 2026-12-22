@@ -20,7 +20,7 @@ const commands = (steps: PlanStep[]): string[] => steps.flatMap((s) => s.command
 
 // Blocks of modules pipelines/run/modules/input/forwarder/splunkUF/doc.md, verbatim.
 const DOC_RECEIVER =
-  'tenx @run/input/forwarder/fluentbit @apps/receiver receiverOptimize true varMaxRecurIndexes 0 timestampZone UTC timestampMaxPerObject 1 groupJoinLines false fluentbitInputPort 24224 fluentbitOutputPort 24225 @run/fields/kubernetes-json.yaml';
+  'tenx @run/input/forwarder/fluentbit @apps/receiver receiverOptimize true varMaxRecurIndexes 0 timestampZone UTC timestampMaxPerObject 1 groupJoinLines false fluentbitInputPath /run/tenx/app.sock fluentbitOutputPort 24225 @run/fields/kubernetes-json.yaml';
 const DOC_INPUTS = `[tenx_pipe://templates]
 disabled = 0
 
@@ -54,15 +54,15 @@ test('route: a value outside the list is refused with a sentence and gets no pla
 
 // The first half of the SHA-256 of each part, with the Receiver image left out.
 const FILE_RELAY = [
-  [OWN, { hosts: '2b8c5fe53cb25648', notes: 'bf2a26252f57728c', install: 'f9349ee4df701e4e', verify: '0d7e1ec4adec6772', teardown: 'c16ffe5c581236ce' }],
+  [OWN, { hosts: '2b8c5fe53cb25648', notes: 'bf2a26252f57728c', install: 'cc1f877d0b36c38e', verify: '0d7e1ec4adec6772', teardown: 'c653c56483ac1d34' }],
   [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '2116a388ec75ed2c', install: 'c1bde2c572a2f108', verify: '74790be599faf856', teardown: '56b17c41a6aa5936' }],
 ] as const;
 
-test('file relay: the plan keeps its exact text', () => {
+test('file relay: every field but `handEdit` keeps its exact text', () => {
   for (const [opts, want] of FILE_RELAY) {
     const parts = plan({ ...opts, route: 'file-relay' });
     for (const [part, hash] of Object.entries(want)) {
-      const text = JSON.stringify(parts[part as keyof typeof parts]).replaceAll(EDGE_MANIFEST_IMAGE, 'IMAGE');
+      const text = JSON.stringify(parts[part as keyof typeof parts], (key, value) => (key === 'handEdit' ? undefined : value)).replaceAll(EDGE_MANIFEST_IMAGE, 'IMAGE');
       assert.equal(createHash('sha256').update(text).digest('hex').slice(0, 16), hash, part);
     }
   }
@@ -99,12 +99,14 @@ test('pipe: the sample log adds the download, drops the monitor switch and its c
 test('pipe: the stanzas and the Receiver arguments are those of the docs', () => {
   assert.equal(
     splunkUf.pipeFiles({ logPath: '/var/log/app/app.log', compactIndex: 'app_compact', sourcetype: 'app:log' }).inputs.contents,
-    DOC_INPUTS.replace('*.log', 'app.log').replace('<compact index>', 'app_compact').replace('<original sourcetype>', 'app:log'),
+    DOC_INPUTS.replace('*.log', 'app.log').replace('receiver = 24224', 'receiver = /run/tenx/app.sock').replace('<compact index>', 'app_compact').replace('<original sourcetype>', 'app:log'),
   );
-  const run = commands(plan({ ...OWN, fieldProfile: 'kubernetes-json' }).install).find((c) => c.startsWith('docker run'))!;
+  const run = commands(plan({ ...OWN, logPath: '/var/log/app/app.log', fieldProfile: 'kubernetes-json' }).install).find((c) => c.startsWith('docker run'))!;
   const [before, args] = run.replace(/\\\n\s*/g, '').split(`${EDGE_MANIFEST_IMAGE} `);
   assert.equal(args, DOC_RECEIVER.replace('tenx ', ''));
   assert.match(before, /--restart unless-stopped .*--network host/);
+  assert.match(before, /--user "\$\(stat -c %u:%g \/opt\/splunkforwarder\/var\)" -v \/run\/tenx:\/run\/tenx /);
+  assert.doesNotMatch(JSON.stringify(plan(OWN)), /24224/);
   assert.equal(splunkUf.pipeFiles(OWN).outputs.contents, '[tcpout]\nuseACK = true\n');
 });
 
@@ -121,9 +123,12 @@ test('pipe: the add-on comes from one commit of its repository', () => {
   assert.doesNotMatch(text, /refs\/heads/);
 });
 
-test('pipe: one restart ends the monitor and starts the add-on, after the change made by hand', () => {
+test('pipe: the add-on starts with its own restart, before the restart that turns the monitor off', () => {
   const { install, teardown } = plan(OWN);
-  assert.equal(commands(install).filter((c) => c.includes('splunkforwarder/bin/splunk restart')).length, 1);
+  const restarts = install.filter((s) => s.commands.some((c) => c.includes('splunkforwarder/bin/splunk restart')));
+  assert.deepEqual(titles(restarts), ['Configure the Log10x add-on', 'Switch the log to the Log10x add-on']);
+  for (const s of restarts) assert.match(s.commands.at(-1)!, /splunk restart$/);
+  assert.match(restarts[0].rationale, /each line twice, raw and compact, so that no line is lost at the switch\./);
   const edit = step(install, 'Switch the log to the Log10x add-on');
   assert.ok(edit.rationale.includes('Set `disabled = 1`'));
   assert.match(edit.commands[1], /btool inputs list --debug/);
@@ -154,6 +159,43 @@ test('pipe: the teardown removes the add-on, its checkpoint folder and the Recei
     assert.ok(rm.includes('/opt/splunkforwarder/etc/apps/TA-tenx-pipe'));
     assert.ok(rm.includes('/opt/splunkforwarder/var/lib/splunk/modinputs/tenx_pipe'));
     assert.ok(cmds.includes('docker rm -f tenx-receiver'));
+    for (const path of ['/run/tenx', '/etc/tmpfiles.d/tenx.conf']) assert.ok(rm.includes(path), path);
+  }
+});
+
+test('pipe: the last removal block is Fluent Bit, by distribution, and each block says when to skip it', () => {
+  for (const opts of [OWN, SAMPLE]) {
+    const last = plan(opts).teardown.at(-1)!;
+    assert.equal(last.title, 'Remove Fluent Bit');
+    assert.deepEqual(last.commandGroups!.map((g) => g.label), ['Debian or Ubuntu', 'Red Hat family or Amazon Linux']);
+    for (const g of last.commandGroups!) assert.equal(g.commands[0], '# Skip this block if Fluent Bit was on the host before the install.');
+    assert.doesNotMatch(commands(plan(opts).teardown).join('\n'), /fluent-bit$/m);
+  }
+});
+
+test('hand edit: before and after are the commands around the comments that describe it', () => {
+  for (const route of splunkUf.SPLUNK_UF_ROUTES) {
+    const { install, teardown } = plan({ ...OWN, route });
+    const edited = [...install, ...teardown].filter((s) => s.handEdit);
+    assert.equal(edited.length, 2, route);
+    const [stop, back] = edited;
+    assert.ok(stop.rationale.includes('Set `disabled = 1`'));
+    assert.equal(back.title, 'Return the log file to the Universal Forwarder');
+    for (const { commands: all, handEdit } of edited) {
+      const { before, after } = handEdit!;
+      assert.deepEqual(all.slice(0, before.length), before);
+      assert.deepEqual(all.slice(-after.length), after);
+      const edit = all.slice(before.length, -after.length);
+      assert.ok(edit.length > 0 && edit.every((c) => c.startsWith('#')), edit.join('\n'));
+      assert.equal(handEdit!.beforeLabel === '', before.length === 0);
+      assert.ok(handEdit!.afterLabel);
+    }
+    assert.match(stop.handEdit!.before[1], /btool inputs list/);
+    assert.deepEqual(stop.handEdit!.after, [stop.commands.at(-1)]);
+    assert.match(stop.handEdit!.instruction, /^Set `disabled = 1` in the forwarder's own monitor stanza for `\/var\/log\/shop\/shop\.log`\.$/);
+    assert.equal(back.commands[0], `# ${back.handEdit!.instruction}`);
+    const sample = plan({ ...SAMPLE, route });
+    assert.ok([...sample.install, ...sample.teardown].every((s) => s.handEdit === undefined));
   }
 });
 
@@ -169,6 +211,7 @@ test('advise_install: the route defaults to the pipe add-on and stays an explici
   assert.match(await advise({}), /\[tenx_pipe:\/\/shop\]/);
   const relay = await advise({ route: 'file-relay' });
   assert.match(relay, /\[monitor:\/\/\/var\/log\/tenx\/shop\.log\]/);
+  for (const md of [await advise({}), relay]) assert.doesNotMatch(md, /in the forwarder's own monitor stanza for|handEdit/);
   assert.doesNotMatch(relay, /tenx_pipe/);
 });
 

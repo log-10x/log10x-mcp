@@ -168,6 +168,20 @@ test('the first question of every check is short and complete, and names one che
   }
 });
 
+test('the text of an edit made by hand reads as sentences', async () => {
+  let seen = 0;
+  for (const { name, steps } of await everyPlan()) {
+    for (const { handEdit } of steps) {
+      if (!handEdit) continue;
+      seen++;
+      assert.equal(firstSentence(handEdit.instruction), handEdit.instruction.replace(/`/g, ''), name);
+      assert.ok(firstSentence(handEdit.more).endsWith('.'), name);
+      for (const text of [handEdit.instruction, handEdit.more]) assert.doesNotMatch(text, /\u2014|\bsteps? \d/i, name);
+    }
+  }
+  assert.ok(seen > 0);
+});
+
 test('no plan text names a step by its number', async () => {
   for (const { name, plan } of [...(await everyPlan()), ...(await retrieverPlans())]) {
     for (const text of strings(plan)) {
