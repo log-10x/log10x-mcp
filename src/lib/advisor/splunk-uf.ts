@@ -14,6 +14,7 @@ import type { HandEdit, PlanFile, PlanStep, VerifyProbe } from './types.js';
 import {
   APP_TIERS_URL,
   createIndexesAction,
+  createTemplateIndexAction,
   handActionStep,
   installAppAction,
   setMacroAction,
@@ -52,13 +53,8 @@ export function splunkUfRouteProblem(route: string): string | undefined {
 }
 
 /** Why a placement has no plan for the place Splunk runs, or undefined when it has one. */
-export function splunkUfDeploymentProblem(placement: SplunkUfPlacement, deployment: string): string | undefined {
-  const unknown = splunkDeploymentProblem(deployment);
-  if (unknown) return unknown;
-  if (placement === 'heavy-forwarder' && deployment === 'splunk-cloud') {
-    return 'For Splunk Cloud, run the Receiver on each Universal Forwarder host.';
-  }
-  return undefined;
+export function splunkUfDeploymentProblem(_placement: SplunkUfPlacement, deployment: string): string | undefined {
+  return splunkDeploymentProblem(deployment) || undefined;
 }
 
 export const SPLUNK_UF_HOST_OS = ['linux', 'windows'] as const;
@@ -186,6 +182,11 @@ const expansionQuestion = (where: string): string =>
   'Does the `tx` search macro return the original events? ' +
   `Run it on ${where}; the count of expanded events is above 0. The Log10x App's macro rebuilds the original events from the compact ones.`;
 
+const CLOUD_EXPANSION_QUESTION =
+  "Does the `tx` search macro return the original events? Run the search in Splunk Web. The Log10x App's macro rebuilds the original events from the compact ones.";
+const CLOUD_EXPANSION_EXPECT =
+  'One row whose `count` is above 0. The app loads new templates every five minutes, so run the search again after five minutes when the count is 0.';
+
 const INDEX_FILES_WHERE_CHOSEN: Partial<Record<SplunkDeployment, string>> = {
   standalone: 'Write the file on the instance and restart it.',
   'indexer-cluster':
@@ -223,8 +224,9 @@ function cloudPrepareStep(index: string): PlanStep {
 
 const CLOUD_NOTES = [
   'Run the commands on each host as root. Where systemd runs the Universal Forwarder, restart its unit, SplunkForwarder, in place of each splunk restart of the plan.',
-  'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the forwarder side against a standalone Splunk Enterprise instance.',
 ];
+const CLOUD_SCOPE = 'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the forwarder side against a standalone Splunk Enterprise instance.';
+const CLOUD_SCOPE_ADD_ON = 'This plan has been run on a Linux host against a Splunk Cloud trial stack of one node.';
 
 /** The check that the raw log no longer reaches Splunk; `where` selects its raw events. */
 function rawMonitorOff(opts: SplunkUfPlanOptions, log: string, where: string): VerifyProbe {
@@ -344,6 +346,9 @@ function rotatedNames(file: string): string {
   return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
+/** `splunk add monitor` writes `disabled = false` into the stanza, and of two such lines Splunk applies the later one. */
+const DISABLED_LINE = 'Where the stanza already has a `disabled` line, change that line, because Splunk applies the later of two.';
+
 /** The edit that turns off the forwarder's own monitor of the log, as data beside the commands of its step. */
 function stopMonitorEdit(log: string, pattern: string, around: Pick<HandEdit, 'before' | 'beforeLabel' | 'after'>, more: string[] = []): HandEdit {
   return {
@@ -351,6 +356,7 @@ function stopMonitorEdit(log: string, pattern: string, around: Pick<HandEdit, 'b
     instruction: `Set \`disabled = 1\` in the forwarder's own monitor stanza for \`${log}\`.`,
     more: [
       'The list shows each stanza beside the file that sets it.',
+      DISABLED_LINE,
       `Where a stanza for a folder above the log, or one with a wildcard, takes the log together with other files, add \`${pattern}\` to its \`blacklist\` instead.`,
       ...more,
     ].join(' '),
@@ -516,13 +522,13 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
               `While the forwarder's own monitor of \`${log}\` runs, Splunk receives each line twice, raw and compact. ` +
               'Stop that monitor before the containers start. ' +
               'The btool command lists every monitor stanza with the file that sets it. ' +
-              'Set `disabled = 1` on a stanza for the log file itself. ' +
+              `Set \`disabled = 1\` on a stanza for the log file itself. ${DISABLED_LINE} ` +
               `A stanza for a folder above it, or a wildcard that matches it, keeps its other files: add \`${blacklistRegex(log)}\` to its \`blacklist\`. The pattern also takes the log's rotated copies named like ${rotatedNames(file)}, with or without \`.gz\`, \`.bz2\` or \`.xz\`, the Fluent Bit tail database beside it and the Fluent Bit buffers in its folder. ` +
               `Add the same pattern to a stanza for \`/var/log\` or another folder above \`${folderB}\`, so the forwarder reads \`${folderB}\` only through the app \`tenx_relay\`. ` +
               'Then restart the forwarder.',
             commands: [
               ...LIST_MONITORS,
-              `# In the monitor of ${log} itself, set disabled = 1.`,
+              `# In the monitor of ${log} itself, set disabled = 1. ${DISABLED_LINE.replace(/`/g, '')}`,
               `# In a monitor of a folder above it or above ${folderB}, or with a wildcard that matches either, add this pattern to blacklist:`,
               `#    ${blacklistRegex(log)}`,
               RESTART_UF,
@@ -611,10 +617,10 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     },
     onCloud(opts) ? webProbe({
       name: 'expansion',
-      question: "Does the `tx` search macro return the original events? Run the search in Splunk Web. The Log10x App's macro rebuilds the original events from the compact ones.",
+      question: CLOUD_EXPANSION_QUESTION,
       searches: [{
         search: `index=${index} sourcetype=tenx_encoded earliest=0 \`tx\` | head 100 | where NOT match(_raw, "^~") | stats count`,
-        expect: 'One row whose `count` is above 0. The app loads new templates every five minutes, so run the search again after five minutes when the count is 0.',
+        expect: CLOUD_EXPANSION_EXPECT,
       }],
       timeoutSec: 600,
     }) : {
@@ -687,7 +693,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             'The plan reads one log file. Each further file takes its own `tail` input and `file` output, and a source of another field profile takes its own set of containers.',
             `Rotate the files of \`${folderB}\` with the host's log rotation, as for the application's log.`,
           ]),
-      ...(onCloud(opts) ? CLOUD_NOTES : []),
+      ...(onCloud(opts) ? [...CLOUD_NOTES, CLOUD_SCOPE] : []),
       'On each host the heavy forwarder\'s index-time rules (index overrides, masks, `nullQueue` filters) do not apply to compact events.' +
         (onCloud(opts) ? '' : ` To keep them, place the Receiver beside the heavy forwarder: ${SPLUNK_UF_HF_DOC_URL}`),
     ],
@@ -821,12 +827,12 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
               `Turns off the forwarder's own monitor of \`${log}\`, so that Splunk receives each line once, compact. ` +
               'The btool command lists every monitor stanza with the file that sets it. ' +
               'The next command waits until the add-on runs, because the monitor is what sends the log until then. ' +
-              'Set `disabled = 1` on a stanza for the log file itself. ' +
+              `Set \`disabled = 1\` on a stanza for the log file itself. ${DISABLED_LINE} ` +
               `A stanza for a folder above it, or a wildcard that matches it, keeps its other files: add \`${blacklist}\` to its \`blacklist\`. The pattern also takes the log's rotated copies named like ${rotatedNames(file)}, with or without \`.gz\`, \`.bz2\` or \`.xz\`. ` +
               'Then restart the forwarder; the add-on reads on from its saved position.',
             commands: [
               ...listAndWait,
-              `# In the monitor of ${log} itself, set disabled = 1.`,
+              `# In the monitor of ${log} itself, set disabled = 1. ${DISABLED_LINE.replace(/`/g, '')}`,
               '# In a monitor of a folder above it, or with a wildcard that matches it, add this pattern to blacklist:',
               `#    ${blacklist}`,
               RESTART_UF,
@@ -957,7 +963,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             'The plan reads one log file, and each line is one event. Each further source takes its own stanza and its own Receiver on another socket; `event_start` in a stanza joins the lines of a multi-line event.',
             'Where a deployment server manages the forwarders, install the add-on in its `deployment-apps` folder: a push replaces the whole app on the forwarder, `local` included.',
           ]),
-      ...(onCloud(opts) ? CLOUD_NOTES : []),
+      ...(onCloud(opts) ? [...CLOUD_NOTES, sample ? CLOUD_SCOPE : CLOUD_SCOPE_ADD_ON] : []),
       relay.notes[relay.notes.length - 1],
     ],
     install,
@@ -1130,6 +1136,25 @@ find /opt/tenx/compact -type f -mmin +"$MINUTES" | grep -Fx -f /opt/tenx/compact
   };
 }
 
+/** The Splunk side of the heavy forwarder plan on Splunk Cloud. The heavy forwarder keeps the credentials it sends to the stack with. */
+function cloudPrepareForHeavyForwarder(index: string): PlanStep {
+  return handActionStep({
+    title: 'Prepare Splunk',
+    rationale:
+      'Splunk needs an index for template records and the Log10x App before the heavy forwarder sends compact events to it. ' +
+      'Set them up in Splunk Web as an admin of the stack. ' +
+      'The heavy forwarder sends through its `[tcpout]` groups with the credentials it already has for the stack, so the plan needs no HEC token and leaves those credentials as they are. ' +
+      `They must be able to write to \`${index}\` and to \`tenx_dml\`.`,
+    actions: [createTemplateIndexAction(index), installAppAction(), setMacroAction(index)],
+  });
+}
+
+const HF_CLOUD_NOTES = [
+  'This plan has been run with one heavy forwarder against a Splunk Cloud trial stack of one node.',
+  'Run the commands on the heavy forwarder\'s host as root, except where a block names the user Splunk runs as. Where systemd runs Splunk there, restart its unit, Splunkd, in place of each splunk restart of the plan.',
+  'The Splunk admin login that the commands and the clean-up job use is the heavy forwarder\'s own, for its management port on localhost. The plan never asks for a login of the stack.',
+];
+
 function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   const sourcetype = opts.sourcetype ?? HF_DEFAULT_SOURCETYPE;
   const index = opts.compactIndex ?? HF_DEFAULT_INDEX;
@@ -1160,7 +1185,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     ...(chosen === 'indexer-cluster' ? ofDeployment(indexFiles(['tenx_dml']), 'standalone').map((f) => ({ ...f, label: searchHeadFile })) : []),
   ];
   const install: PlanStep[] = [
-    {
+    onCloud(opts) ? cloudPrepareForHeavyForwarder(index) : {
       title: 'Prepare the indexers and the search head',
       rationale:
         'Splunk needs an index for template records and the Log10x App before the heavy forwarder sends compact events to it. ' +
@@ -1301,7 +1326,15 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       expectOutput: COUNT_ABOVE_ZERO,
       timeoutSec: 120,
     },
-    {
+    onCloud(opts) ? webProbe({
+      name: 'compact events',
+      question:
+        'Are compact events indexed in the last 24 hours? Run the search in Splunk Web within a day of starting the Receiver. ' +
+        "It also finds events that the app's `tenx-original-sourcetype` transform indexes under their own sourcetype. " +
+        'After a re-install within 24 hours of a teardown, the count includes events of the earlier install.',
+      searches: [{ search: `${compactFilter} earliest=0 | stats count`, expect: 'One row whose `count` is above 0.' }],
+      timeoutSec: 600,
+    }) : {
       name: 'compact events',
       question:
         'Are compact events indexed in the last 24 hours? Run it on the search head within a day of starting the Receiver; the count is above 0. ' +
@@ -1311,7 +1344,15 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       expectOutput: COUNT_ABOVE_ZERO,
       timeoutSec: 600,
     },
-    {
+    onCloud(opts) ? webProbe({
+      name: 'expansion',
+      question: CLOUD_EXPANSION_QUESTION,
+      searches: [{
+        search: `${compactFilter} earliest=0 \`tx\` | head 100 | where NOT match(_raw, "^~") | stats count`,
+        expect: CLOUD_EXPANSION_EXPECT,
+      }],
+      timeoutSec: 600,
+    }) : {
       name: 'expansion',
       question: expansionQuestion('the search head'),
       commands: [
@@ -1377,6 +1418,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       `The Receiver runs beside the heavy forwarder, and the Universal Forwarders stay as they are: ${SPLUNK_UF_HF_DOC_URL}`,
       'The heavy forwarder\'s own index-time rules apply before compaction. Fields one of its rules writes with `WRITE_META` are not on the compact events. ' +
         'Every other event goes to the indexers unchanged.',
+      ...(onCloud(opts) ? HF_CLOUD_NOTES : []),
       `The plan routes one sourcetype. Further sourcetypes, several sources of one sourcetype and a sourcetype an add-on renames take the steps in "Choose the sourcetypes" of the docs.`,
       `To index each compact event under its original sourcetype for data models, see ${ORIGINAL_SOURCETYPE_URL}`,
     ],

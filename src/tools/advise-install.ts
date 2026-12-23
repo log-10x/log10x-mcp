@@ -269,7 +269,7 @@ export const adviseInstallSchema = {
         '`indexer-cluster`: the same steps, with a note on the cluster manager\'s bundle and the app on each tier. ' +
         '`splunk-cloud`: the indexes, the HEC token and the Log10x App are set up in Splunk Web, and the checks in Splunk are searches to run there (`webSearches` of a check). ' +
         'With `"fluentbit"`, `"fluentd"` or `"otel-collector"` it needs `splunk.hec_url`, the HEC address of the stack. ' +
-        'With `"splunk-uf"`, the plan holds the index file of the place named, or both files when this is left out, and `splunk-cloud` goes with the placement `per-host` only.'
+        'With `"splunk-uf"`, the plan holds the index file of the place named, or both files when this is left out. With `splunk-cloud`, the forwarder keeps the credentials it already has for the stack.'
     ),
   splunk: z
     .object({
@@ -1150,7 +1150,7 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
         })
       : undefined;
   const blockers: string[] = [];
-  if (refusedDeployment) blockers.push(`${refusedDeployment} That is \`splunk_uf: { placement: "per-host" }\`.`);
+  if (refusedDeployment) blockers.push(refusedDeployment);
   else if (!parts) {
     blockers.push(
       placement === 'per-host'

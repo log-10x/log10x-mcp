@@ -104,6 +104,20 @@ export function createIndexesAction(compactIndex: string): HandAction {
   };
 }
 
+/** The index for template records, beside an index the forwarders already send the raw events to. */
+export function createTemplateIndexAction(eventIndex: string): HandAction {
+  return {
+    id: 'indexes',
+    instruction: `Create the index \`tenx_dml\`, and \`${eventIndex}\` where the stack does not have it.`,
+    more:
+      `As a user with ${CLOUD_ADMIN}, create them in Splunk Web under Settings > Indexes. ` +
+      `\`${eventIndex}\` is the index the forwarders give the events, and it receives the compact events, each with the id of its template and the event's own values. ` +
+      '`tenx_dml` receives the template records, the text that all events of one kind share. ' +
+      `Set the searchable retention of \`tenx_dml\` to at least that of \`${eventIndex}\` plus the longest time a Receiver stays up. ` +
+      'The Receiver sends each template record once after it starts, the app can rebuild its template store only from the records in that index, and an event whose template is not stored stays compact.',
+  };
+}
+
 export function installAppAction(): HandAction {
   return {
     id: 'app',
