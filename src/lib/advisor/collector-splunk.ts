@@ -152,7 +152,7 @@ ${statements.map((s) => `        - ${s}`).join('\n')}
 export function collectorSplunkExporter(opts: CollectorSplunkOptions = {}): string {
   const hec = cloudHec(opts);
   const tls = isSplunkCloud(opts)
-    ? trialCertificateComment('tls: { insecure_skip_verify: true } here', '  ').trimStart()
+    ? trialCertificateComment('This exporter verifies', '  ').trimStart()
     : `# Shares no settings with another splunk_hec exporter: add the tls block
   # your Splunk endpoint needs.`;
   return `${COLLECTOR_SPLUNK_EXPORTER}:
@@ -209,7 +209,7 @@ function collectorSplunkSide(compactIndex: string): PlanStep[] {
       title: 'Prepare Splunk',
       rationale:
         'Splunk needs two indexes, and an HEC token that may write to both, before the Collector sends compact events to it. ' +
-        'The Log10x Receiver, which the plan adds to each OpenTelemetry Collector pod, sends each event as a compact event, its own values, ' +
+        'The Log10x Receiver, a container in each OpenTelemetry Collector pod, sends each event as a compact event, its own values, ' +
         'and the text that the events of one pattern share once, as a template record. ' +
         `Create the index \`tenx_dml\` for template records and the compact index \`${compactIndex}\` for compact events, and allow both on the HEC token the Collector sends with.`,
       commands: [
@@ -253,7 +253,7 @@ function collectorCloudSteps(compactIndex: string, opts: CollectorSplunkOptions)
       title: 'Prepare Splunk',
       rationale:
         'Splunk needs two indexes, and an HEC token that may write to both, before the Collector sends compact events to it. ' +
-        'The Log10x Receiver, which the plan adds to each OpenTelemetry Collector pod, turns each event into a compact event and sends the text that the events of one pattern share once, as a template record. ' +
+        'The Log10x Receiver, a container in each OpenTelemetry Collector pod, turns each event into a compact event and sends the text that the events of one pattern share once, as a template record. ' +
         'Set them up in Splunk Web as an admin of the stack, then check the token.',
       actions: [createIndexesAction(compactIndex), createTokenAction(compactIndex)],
       after: cloudTokenCheck(

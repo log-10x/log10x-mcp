@@ -1204,7 +1204,7 @@ function buildInstallSteps(opts: {
   if (installMode === 'upgrade-existing') {
     steps.push({
       title: `Upgrade the ${spec.label} release`,
-      rationale: `${opts.changesReceiver ? 'Changes the Receiver settings in' : spec.hasTenxSidecar ? 'Adds the Receiver to' : 'Runs the Receiver in'} the pods of the existing release \`${releaseName}\` in \`${namespace}\`${extraHelmFlags.length > 0 ? ' through the kustomize post-renderer' : ''}. The release keeps its chart version and the values the plan does not set.`,
+      rationale: `${opts.changesReceiver ? 'Changes the Receiver settings in' : spec.hasTenxSidecar ? 'Adds the Receiver to' : 'Runs the Receiver in'} the pods of the existing release \`${releaseName}\` in \`${namespace}\`${extraHelmFlags.length > 0 ? ' through the kustomize post-renderer' : ''}. The release keeps its chart version and its other values.`,
       commands: [
         ...extraInstallCmds,
         ...upgradeCommands({ spec, releaseName, namespace, values: valuesPlanFile.contents }),
@@ -1220,8 +1220,8 @@ function buildInstallSteps(opts: {
         ? `Installs the \`${spec.chartRef}\` chart as release \`${releaseName}\` beside \`${beside.existing.name}\`, which keeps running as it does today.` +
           (extraHelmFlags.length > 0 ? ' The kustomize post-renderer adds the Receiver.' : '') +
           (destination === 'mock'
-            ? ` From here until the teardown, both releases read the container logs of \`${beside.logsNamespace}\`.`
-            : ` From here until the teardown, the container logs of \`${beside.logsNamespace}\` are sent twice, once by each release.`) +
+            ? ` From here until the second release is removed, both releases read the container logs of \`${beside.logsNamespace}\`.`
+            : ` From here until the second release is removed, the container logs of \`${beside.logsNamespace}\` are sent twice, once by each release.`) +
           (splunkHecTest
             ? ` A search of \`${ci}\` without \`tx\` shows the compact events, and through \`tx\` the original ones.`
             : '')
@@ -1309,11 +1309,11 @@ function upgradeCommands(o: { spec: ForwarderSpec; releaseName: string; namespac
     [
       comment(`The upgrade replaces ${spec.upgrade.replaces}. ${spec.upgrade.effect}`),
       ...(lists.length > 0 ? [comment(`It also replaces these lists of the release's values: ${lists.join(', ')}.`)] : []),
-      comment('The release keeps its other values. The teardown rolls all of it back.'),
-      comment('This saves the values the release has now, to compare with those of the plan.'),
+      comment('The release keeps its other values, and a rollback returns all of them.'),
+      comment('This saves the values the release has now, to compare with the new ones.'),
       `[ -s ${saved} ] || (umask 077; helm -n ${namespace} get values ${releaseName} -o yaml > ${saved})`,
     ].join('\n'),
-    `# The revision the teardown returns the release to.\n[ -s ${revision} ] || helm -n ${namespace} status ${releaseName} | awk '/^REVISION:/ {print $2}' > ${revision}`,
+    `# The revision a rollback returns the release to.\n[ -s ${revision} ] || helm -n ${namespace} status ${releaseName} | awk '/^REVISION:/ {print $2}' > ${revision}`,
     [
       comment('The chart version the release runs, so the upgrade changes only values.'),
       ...(needs
@@ -1404,7 +1404,7 @@ function valuesRationale(o: {
       if (cloud) {
         parts.push(
           `${fills.length > 0 ? `In both Splunk outputs, replace ${fills.join(' and ')}. ` : ''}` +
-            trialCertificate(`verification turned off, with ${tls} in both outputs`)
+            trialCertificate('Both outputs verify')
         );
       } else parts.push(`In both Splunk outputs, ${fills.length > 0 ? `replace ${fills.join(' and ')}, and ` : ''}for a lab HEC with Splunk's self-signed certificate set ${tls}.`);
     }
@@ -1522,7 +1522,7 @@ function buildTeardownSteps(
           title: 'Roll back the Helm release',
           rationale:
             `Returns \`${releaseName}\` to the revision the upgrade step recorded: the chart version and values it had before the plan, with no Receiver. ` +
-            'Changes made to the release after the plan are reverted too.',
+            'Changes made to the release after the upgrade are reverted too.',
           commands: [
             rollbackCommand(releaseName, namespace),
           ],
