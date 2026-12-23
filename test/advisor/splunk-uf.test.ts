@@ -244,7 +244,7 @@ test('advise_install: the heavy-forwarder plan fills the route, the Receiver and
   assert.match(md, /-mmin \+120 -delete\n\*\/10 \* \* \* \* root MINUTES=120 sh \/opt\/tenx\/compact-clean\.sh\n/);
   assert.ok(md.includes(EDGE_MANIFEST_IMAGE));
   assert.ok(md.includes(SPLUNK_UF_HF_DOC_URL));
-  assert.match(md, /Log10x App package, version 1\.4\.5 or later, from Splunkbase/);
+  assert.match(md, /Log10x App package, version 1\.4\.8 or later, from Splunkbase/);
   assert.equal(plan.install_step_count, 6);
   assert.equal(plan.install_file_count, 11);
 });

@@ -122,10 +122,14 @@ export const NATIVE_RUNTIME_IMAGE = 'log10x/edge-10x:latest';
  * the Splunk field profiles use it. 1.1.185: the Forward input acknowledges
  * each chunk once its records are done and bounds its open connections,
  * pattern names say what kind of event a line is, and records written to a
- * unix socket stay whole, templates first. Pinned by index digest.
+ * unix socket stay whole, templates first. 1.1.187: the labelled form writes
+ * the fields listed in compactFieldsNamed as `Name=value`, eight Windows
+ * fields by default, which the Log10x App reads from version 1.4.8, and an
+ * archive entry or a Go module path that points outside its target is
+ * refused. Pinned by index digest.
  */
 export const EDGE_MANIFEST_IMAGE =
-  'log10x/edge-10x:1.1.185@sha256:3cc4a56db10d7da0ea425f971bfc6589015b2ef9074f96a17e6578fff9fd4564';
+  'log10x/edge-10x:1.1.187@sha256:97e68644ab3e2d24e9643951d130fd5bde537b65b1011ccd4a4d307c38038130';
 
 /**
  * The Filebeat image written into manifests: the newest version tag published
@@ -133,7 +137,7 @@ export const EDGE_MANIFEST_IMAGE =
  */
 export const FILEBEAT_MANIFEST_IMAGE = {
   repository: 'log10x/filebeat-10x',
-  tag: '1.1.183-native@sha256:0698aae223ecebd4f087a614e8e9ed890403dab78f6ec36249e7a7fd4ace3fd3',
+  tag: '1.1.187-native@sha256:c14e4bbee93c09cd8f075792ade94f096ecd318c3e34a01a8c668826d5735feb',
 } as const;
 
 /** Aliases accepted by LOG10X_RUNTIME_IMAGE in place of a full image ref. */
