@@ -453,7 +453,7 @@ export function cloudResultProbe(compactIndex: string): VerifyProbe {
           'One row whose `verdict` reads `measured`. Run the search once the first one shows an original event, because `events_smaller_pct` is near 0 while the templates are not loaded.\n\n' +
           '- `events_smaller_pct` compares the events alone.\n' +
           '- `smaller_pct_with_templates` counts the template records as well.\n' +
-          '- `license_bytes` reads 0 until Splunk has reported usage for the hour.\n\n' +
+          '- `license_bytes`, what Splunk counted against the license, reads 0 until Splunk has reported usage for the hour.\n\n' +
           'A `verdict` of `no figure` means that `tx` found no compact event in the last hour: check that the `tenx-events` macro names the index, send some events and run the search again.',
       },
     ],
