@@ -297,8 +297,11 @@ test('heavy forwarder: a refused login stops the clean-up and the teardown wait,
   const events = join(root, 'compact/events/win');
   mkdirSync(events, { recursive: true });
   const read = join(events, 'read.ndjson');
+  const batch = join(events, 'batch.ndjson');
   const unread = join(events, 'unread.ndjson');
-  for (const f of [read, unread]) {
+  const grown = join(events, 'grown.ndjson');
+  const grownBatch = join(events, 'grown-batch.ndjson');
+  for (const f of [read, batch, unread, grown, grownBatch]) {
     writeFileSync(f, '~a\n');
     utimesSync(f, 1, 1);
   }
@@ -312,10 +315,19 @@ test('heavy forwarder: a refused login stops the clean-up and the teardown wait,
   assert.ok(existsSync(read) && existsSync(unread));
   const wait = splunkUfRecipe(HF).teardown[1].commands.at(-1)!.split(/\s*\\\n\s*&& /)[1].replaceAll('/opt/tenx', root);
   assert.equal(spawnSync('bash', ['-c', wait], { env, encoding: 'utf8', timeout: 20000 }).status, 1);
-  const inputs = { [read]: { type: 'finished reading' }, [unread]: { type: 'open file' } };
+  const at = (type: string, position: number) => ({ type, 'file position': position, 'file size': position, percent: 100 });
+  const inputs = {
+    [events]: { type: 'directory' },
+    [join(events, 'gone.ndjson')]: at('finished reading', 3),
+    [read]: at('finished reading', 3),
+    [batch]: at('done reading (batch)', 3),
+    [unread]: at('open file', 3),
+    [grown]: at('finished reading', 2),
+    [grownBatch]: at('done reading (batch)', 2),
+  };
   curl(`cat <<'X'\n${JSON.stringify({ entry: [{ content: { inputs } }] })}\nX`);
   assert.equal(spawnSync('sh', [join(root, 'compact-clean.sh')], { env, encoding: 'utf8' }).status, 0);
-  assert.ok(!existsSync(read) && existsSync(unread));
+  assert.deepEqual([read, batch, unread, grown, grownBatch].map((f) => existsSync(f)), [false, false, true, true, true]);
   rmSync(root, { recursive: true, force: true });
 });
 

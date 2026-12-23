@@ -1005,7 +1005,8 @@ const HF_DEFAULT_INDEX = '<index>';
 const HF_AUTH = '/opt/tenx/splunk-auth';
 /** The Splunk user of the clean-up job, and the role of the same name. `list_inputs` is the capability the file status asks for. */
 const HF_CLEAN_USER = 'tenx_cleanup';
-/** Splunk's status of each monitored file; the clean-up deletes those it reports as finished reading. */
+/** Splunk's status of each monitored file; the clean-up deletes those it reports as read, in either
+ * of its two reading modes, up to their size on disk. The size in the status lags behind a file that grows. */
 const HF_STATUS_URL = 'https://localhost:8089/services/admin/inputstatus/TailingProcessor:FileStatus?output_mode=json';
 /**
  * Opens a command that asks for the admin password: `api` calls Splunk with it. The parentheses make the shell read the
@@ -1174,9 +1175,10 @@ crcSalt = <SOURCE>
   logger -t tenx-compact-clean "$m" 2>/dev/null
   exit 1
 }
-printf '%s' "$status" | python3 -c 'import json, sys
+printf '%s' "$status" | python3 -c 'import json, os, sys
 for path, status in json.load(sys.stdin)["entry"][0]["content"]["inputs"].items():
-    if status.get("type") == "finished reading":
+    if (status.get("type") in ("finished reading", "done reading (batch)") and os.path.isfile(path)
+            and status.get("file position") == os.path.getsize(path)):
         print(path)' > /opt/tenx/compact-finished.txt
 find /opt/tenx/compact -type f -mmin +"$MINUTES" | grep -Fx -f /opt/tenx/compact-finished.txt |
   while read -r f; do rm -f "$f"; done
