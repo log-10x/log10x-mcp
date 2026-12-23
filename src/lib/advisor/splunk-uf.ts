@@ -253,13 +253,13 @@ function rawMonitorOff(opts: SplunkUfPlanOptions, log: string): VerifyProbe {
     return webProbe({
       name: 'raw monitor off',
       question: `${first} Run the search in Splunk Web ten minutes after the forwarder restart.`,
-      searches: [{ search: `| tstats count where ${where} earliest=-5m`, expect: `One row whose \`count\` is 0: no raw event of \`${log}\` arrived in the last five minutes. The log must be written to in that time, since one that wrote nothing also gives 0.` }],
+      searches: [{ search: `| tstats count where ${where} earliest=-5m`, expect: `One row whose \`count\` is 0: no raw event of \`${log}\` arrived in the last five minutes. A log that wrote nothing in that time also gives 0, so run the search while the log is being written.` }],
       timeoutSec: 900,
     });
   }
   return {
     name: 'raw monitor off',
-    question: `${first} Run it on a search head ten minutes after the forwarder restart; the count of raw events from \`${log}\` is 0. The log must be written to in those five minutes, since one that wrote nothing also gives 0.`,
+    question: `${first} Run it on a search head ten minutes after the forwarder restart; the count of raw events from \`${log}\` is 0. A log that wrote nothing in those five minutes also gives 0, so run the check while the log is being written.`,
     commands: [`/opt/splunk/bin/splunk search '| tstats count where ${where}' -earliest_time -5m`],
     expectOutput: COUNT_ZERO,
     timeoutSec: 900,

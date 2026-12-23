@@ -1309,7 +1309,7 @@ function upgradeCommands(o: { spec: ForwarderSpec; releaseName: string; namespac
     [
       comment(`The upgrade replaces ${spec.upgrade.replaces}. ${spec.upgrade.effect}`),
       ...(lists.length > 0 ? [comment(`It also replaces these lists of the release's values: ${lists.join(', ')}.`)] : []),
-      comment('The release keeps its other values, and a rollback returns all of them.'),
+      comment('The release keeps its other values. A rollback undoes all of these changes.'),
       comment('This saves the values the release has now, to compare with the new ones.'),
       `[ -s ${saved} ] || (umask 077; helm -n ${namespace} get values ${releaseName} -o yaml > ${saved})`,
     ].join('\n'),

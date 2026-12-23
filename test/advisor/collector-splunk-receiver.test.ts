@@ -525,7 +525,7 @@ test('otel-collector to Splunk: reader-facing text glosses its terms and names e
   assert.doesNotMatch(text, /sidecar|\bshell\b|OTel Collector/i);
   assert.doesNotMatch(text, /\bTenx\b/);
   const prepare = mine.find((s) => s.title === 'Prepare Splunk')!.rationale;
-  assert.match(prepare, /The Log10x Receiver, which the plan adds to each OpenTelemetry Collector pod,/);
+  assert.match(prepare, /The Log10x Receiver, a container in each OpenTelemetry Collector pod,/);
   assert.match(prepare, /template record/);
   assert.match(prepare, /as a compact event, its own values/);
   const app = mine.find((s) => s.title === 'Install the Log10x App')!.rationale;

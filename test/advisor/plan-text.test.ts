@@ -214,13 +214,13 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
     for (const v of plan.verify) {
       assert.ok(v.expectOutput, v.name);
       assert.doesNotThrow(() => new RegExp(v.expectOutput!), v.name);
-      assert.doesNotMatch(v.question, /condition met|prints/, v.question);
       assert.match(v.question, /^[^?]+\?( [A-Z][^?]+\.)?$/, v.question);
       for (const c of v.commands) {
         assert.doesNotMatch(c, /\| head -\d+$/, c);
         assert.doesNotMatch(c, /\\\\/, `no doubled backslash in ${c}`);
       }
     }
+    for (const v of plan.verify) assert.match(v.question, /\? [A-Z]/, `${v.name} says what a passing check shows`);
     const sidecar = plan.verify.find((v) => v.name === 'sidecar-alive')!;
     assert.match(sidecar.commands[0], /\.status\.containerStatuses\[\?\(@\.name=="log10x"\)\]\.ready/);
     assert.ok(new RegExp(sidecar.expectOutput!).test('tenx-lab-x log10x ready=true\n'));

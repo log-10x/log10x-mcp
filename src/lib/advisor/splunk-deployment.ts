@@ -310,10 +310,10 @@ export function cloudTemplateTeardownStep(eventIndex: string): PlanStep {
     actions: [
       {
         id: 'indexes',
-        instruction: `Delete the index \`tenx_dml\` once nobody searches the compact events in \`${eventIndex}\` and no other source sends compact events.`,
+        instruction: `Delete the index \`tenx_dml\` once nobody searches the compact events in \`${eventIndex}\`.`,
         more:
           `In Splunk Web, the index is under Settings > Indexes. Leave \`${eventIndex}\`, which holds the other events of the forwarders. ` +
-          'Without `tenx_dml` and the app, the compact events there stay compact.',
+          'Without `tenx_dml` and the app, the compact events there stay compact. When another source still sends compact events, leave the index and the app.',
       },
       {
         id: 'app',
