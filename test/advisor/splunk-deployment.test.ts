@@ -26,6 +26,7 @@ import {
 } from '../../src/lib/advisor/reporter.js';
 import { SPLUNK_UF_ROUTES, splunkUfDeploymentProblem, splunkUfPlanParts, type SplunkUfPlanOptions } from '../../src/lib/advisor/splunk-uf.js';
 import { searchLines } from '../../src/lib/advisor/splunk-deployment.js';
+import { COLLECTOR_SPLUNK_EXPORTER } from '../../src/lib/advisor/collector-splunk.js';
 import { renderPlan } from '../../src/lib/advisor/render.js';
 import { buildPlanSummary } from '../../src/lib/advisor/envelope.js';
 import type { AdvisePlan } from '../../src/lib/advisor/types.js';
@@ -274,7 +275,7 @@ test('the certificate of the HEC address: the choice is data, and verification i
 });
 
 test('the certificate choice `unverified` is refused for a HEC address on port 443', async () => {
-  const refusal = 'A stack that answers on port 443, the default when the address gives no port, has a certificate that verifies, so `unverified` is only for the port 8088 address of a trial stack.';
+  const refusal = 'A stack that answers on port 443, the default when the address gives no port, has a certificate that verifies, so verification can be turned off only for the port 8088 address of a trial stack.';
   const at443 = ['https://http-inputs-acme.splunkcloud.com:443', 'https://http-inputs-acme.splunkcloud.com', 'https://http-inputs-acme.splunkcloud.com/services/collector', 'https://http-inputs-acme.splunkcloud.com:0443'];
   for (const forwarder of HEC_FORWARDERS) {
     for (const hecUrl of at443) {
@@ -329,7 +330,10 @@ test('the warning of the choice `unverified` is the text that the plan of each f
     const open = await cloud(forwarder, { splunk: { hecUrl: HEC_URL, compactIndex: 'app_compact', hecCertificate: 'unverified' } });
     const printed = forwarder === 'otel-collector' ? values(open).replace(/\n *# */g, ' ') : open.install.map((s) => s.rationale).join('\n');
     assert.equal(printed.split(warning).length, 2, forwarder);
-    if (forwarder === 'otel-collector') assert.match(values(open), /# .*tls: \{ insecure_skip_verify: true \} here/);
+    // A page shows the text beside the choice, away from the settings it names.
+    assert.doesNotMatch(warning, /\bhere\b/);
+    if (forwarder === 'otel-collector') assert.ok(warning.includes(`in the \`${COLLECTOR_SPLUNK_EXPORTER}\` exporter. `));
+    if (forwarder === 'otel-collector') assert.match(values(open), /# .*`tls: \{ insecure_skip_verify: true \}`/);
   }
 });
 

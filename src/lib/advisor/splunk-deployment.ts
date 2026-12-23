@@ -115,7 +115,7 @@ export function splunkHecCertificateProblem(certificate: string, deployment: str
   }
   if (certificate === 'unverified' && deployment !== 'splunk-cloud') return 'The certificate choice `unverified` is for a Splunk Cloud trial stack only.';
   if (certificate === 'unverified' && hecUrl !== undefined && Number(parseHecAddress(hecUrl)?.port) === 443) {
-    return 'A stack that answers on port 443, the default when the address gives no port, has a certificate that verifies, so `unverified` is only for the port 8088 address of a trial stack.';
+    return 'A stack that answers on port 443, the default when the address gives no port, has a certificate that verifies, so verification can be turned off only for the port 8088 address of a trial stack.';
   }
   return '';
 }
@@ -127,7 +127,7 @@ export type SplunkHecForwarder = 'fluentbit' | 'fluentd' | 'otel-collector';
 export const UNVERIFIED_HEC_SETTING: Readonly<Record<SplunkHecForwarder, string>> = {
   fluentbit: '`TLS.Verify Off` in both outputs',
   fluentd: '`tls_verify_mode none` in both outputs',
-  'otel-collector': 'tls: { insecure_skip_verify: true } here',
+  'otel-collector': '`tls: { insecure_skip_verify: true }` in the `splunk_hec/tenx` exporter',
 };
 
 const unverifiedWarning = (setting: string): string =>
