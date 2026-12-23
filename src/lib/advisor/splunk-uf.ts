@@ -1344,7 +1344,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         'Two scheduled jobs delete the event files and the compact files after use, so that they do not fill the disk. ' +
         `The jobs run every ten minutes and delete files older than ${minutes} minutes, the second job only those the heavy forwarder reports as finished reading. ` +
         'Keep the minutes above the longest time the Receiver may be stopped. ' +
-        `The second job signs in to Splunk as the user \`${HF_CLEAN_USER}\`, whose role has the one capability \`list_inputs\`. When Splunk refuses that login, the job deletes nothing and writes a line to the system log.`,
+        `The second job signs in to Splunk as the user \`${HF_CLEAN_USER}\`, whose role has the one capability \`list_inputs\`.`,
       files: [f.cleanScript, f.cron],
       commands: [
         `# The clean-up job deletes a compact file only after Splunk reports it as read, and Splunk reports that only to a logged-in user.`,
