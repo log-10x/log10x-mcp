@@ -374,7 +374,7 @@ for (const [fw, replaced, chart] of [
     assert.ok(saved >= 0 && saved < upgrade);
     const text = commands![saved].split('\n').filter((l) => l.startsWith('#')).map((l) => l.slice(2)).join(' ');
     assert.match(text, replaced);
-    assert.match(text, /The teardown rolls all of it back\./);
+    assert.match(text, /A rollback undoes all of these changes\./);
     assert.match(p.notes.join('\n'), replaced);
     assert.match(commands![saved], /umask 077; helm -n logging get values mine -o yaml/);
     assert.match(commands![upgrade], /--version "\$\(cat mine-chart-version-before-receiver\)"/);

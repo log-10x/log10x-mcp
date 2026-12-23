@@ -178,7 +178,12 @@ test('Splunk Cloud: every sender writes the HEC address as given, and checks its
       assert.match(check[0], /^# Check the token/);
       assert.ok(curls.every((c) => !/ -k\b|--insecure/.test(c)), forwarder);
       const trial = await cloud(forwarder, { splunk });
-      assert.match(values(trial).replace(/\n *# /g, ' '), /which a client cannot verify, so sending to it needs verification turned off, with [^.]*(\.Verify Off|mode none|_verify: true)[^.]*\. The address is then not checked/);
+      assert.match(values(trial).replace(/\n *# /g, ' '), /(Both Splunk outputs of Fluent(d| Bit)|The splunk_hec\/tenx exporter) verif(y|ies) the stack's HEC certificate\. The HEC certificate of a Splunk Cloud trial stack cannot be verified, so the connection to a trial stack is refused\./);
+      const text = JSON.stringify([trial.install, trial.verify, trial.teardown, trial.notes]);
+      assert.doesNotMatch(text, /Verify Off|tls_verify_mode none|insecure_skip_verify| -k on|verification turned off/i, forwarder);
+      assert.equal(check[1], "#    These commands and the forwarder verify the stack's HEC certificate.");
+      assert.match(check.join('\n'), /#    The HEC certificate of a Splunk Cloud trial stack cannot be verified/);
+      assert.match(JSON.stringify(trial.install), /https:\/\/http-inputs-<stack>\.splunkcloud\.com:443` on AWS, `https:\/\/http-inputs\.<stack>\.splunkcloud\.com:443` on Google Cloud and Azure/);
     }
   }
 });
@@ -260,17 +265,38 @@ test('Universal Forwarder: a named deployment gives its own index file and comma
   }
 });
 
+/** The steps for the host less the comment on the forwarder's credentials, which opens their first block of commands. */
+function withoutCredentials(steps: AdvisePlan['install'], forwarder: string): AdvisePlan['install'] {
+  const comment = `# The ${forwarder} must already send to the stack through the stack's forwarder credentials package, the app downloaded from the Universal Forwarder page of Splunk Web.`;
+  const copy = structuredClone(steps);
+  const [first] = copy.filter((s) => s.title !== 'Download the sample log');
+  const block = first.commandGroups?.[0].commands ?? first.commands;
+  assert.equal(block.shift(), comment);
+  assert.ok(!JSON.stringify(copy).includes('credentials package'));
+  return copy;
+}
+
+/** The removal of the Splunk side for a forwarder that sends with its own credentials. */
+function assertSplunkSide(step: AdvisePlan['teardown'][number]): void {
+  assert.equal(step.title, 'Remove the Splunk side');
+  assert.deepEqual(step.handActions!.actions.map((a) => a.id), ['indexes', 'app']);
+  assert.ok(step.commands.every((c) => c.startsWith('#')));
+  assert.doesNotMatch(JSON.stringify(step), /token/i);
+}
+
 test('Universal Forwarder per host on Splunk Cloud: only the Splunk step and the checks in Splunk change', () => {
   for (const o of PER_HOST) {
     const [today, there] = [splunkUfPlanParts(o)!, splunkUfPlanParts({ ...o, splunkDeployment: 'splunk-cloud' })!];
     const others = (p: typeof today) => p.install.filter((s) => s.title !== 'Prepare Splunk');
-    assert.deepEqual(others(there), others(today));
-    assert.deepEqual(there.teardown, today.teardown);
+    assert.deepEqual(withoutCredentials(others(there), 'Universal Forwarder'), others(today));
+    assert.deepEqual(there.teardown.slice(0, -1), today.teardown);
+    assertSplunkSide(there.teardown.at(-1)!);
     assert.deepEqual(there.install.map((s) => s.title), today.install.map((s) => s.title));
     assert.deepEqual(there.verify.map((v) => v.name), today.verify.map((v) => v.name));
     const step = there.install.find((s) => s.title === 'Prepare Splunk')!;
     assert.deepEqual(step.handActions!.actions.map((a) => a.id), ['indexes', 'app', 'macro']);
     assert.deepEqual([step.files, step.commandGroups, step.handActions!.after], [undefined, undefined, []]);
+    assert.match(step.handActions!.actions[0].more, /^As a user with the role `sc_admin`/);
     there.verify.forEach((v, i) => {
       const inSplunk = today.verify[i].commands.some((c) => c.startsWith('/opt/splunk/bin/splunk search'));
       if (!inSplunk) return assert.deepEqual(v, today.verify[i]);
@@ -300,8 +326,14 @@ test('heavy forwarder on Splunk Cloud: only the Splunk step and the checks in Sp
     const index = o.compactIndex ?? '<index>';
     const [today, there] = [splunkUfPlanParts(o)!, splunkUfPlanParts({ ...o, splunkDeployment: 'splunk-cloud' })!];
     assert.equal(today.install[0].title, 'Prepare the indexers and the search head');
-    assert.deepEqual(there.install.slice(1), today.install.slice(1));
-    assert.deepEqual(there.teardown, today.teardown);
+    assert.deepEqual(withoutCredentials(there.install.slice(1), 'heavy forwarder'), today.install.slice(1));
+    assert.deepEqual(there.teardown.slice(0, -1), today.teardown);
+    assertSplunkSide(there.teardown.at(-1)!);
+    const [dml, app] = there.teardown.at(-1)!.handActions!.actions;
+    assert.equal(dml.instruction, `Delete the index \`tenx_dml\` once nobody searches the compact events in \`${index}\`.`);
+    assert.ok(dml.more.includes(`Leave \`${index}\`, which has the other events`));
+    assert.equal(app.instruction, 'Uninstall the Log10x App once `tenx_dml` is deleted.');
+    assert.match(there.install[0].handActions!.actions[0].more, /^As a user with the role `sc_admin`/);
     assert.equal(there.hosts, today.hosts);
     assert.deepEqual(there.notes.filter((n) => !today.notes.includes(n)).length, 3);
     assert.deepEqual(today.notes.filter((n) => !there.notes.includes(n)), []);
@@ -424,8 +456,8 @@ const HOST_STEPS: Array<[ForwarderKind, string | undefined, string]> = [
   ['fluentbit', undefined, 'f613f42ebbb88879'],
   ['fluentd', 'app_compact', 'f0a70e6b7b469baa'],
   ['fluentd', undefined, 'bc71ce27a08307ec'],
-  ['otel-collector', 'app_compact', '388f8bd7527440d6'],
-  ['otel-collector', undefined, '1d31aca77dcd532d'],
+  ['otel-collector', 'app_compact', 'b0e9f80e4fef5e80'],
+  ['otel-collector', undefined, 'aa41176cc24e9a18'],
 ];
 
 test('standalone and indexer cluster: the acts in Splunk Web are data beside the same commands', async () => {

@@ -60,6 +60,12 @@ function parseHecAddress(address: string): HecAddress | undefined {
   return { host: m[1], port: m[2] ?? '443', base: `https://${m[1]}${m[2] ? `:${m[2]}` : ''}` };
 }
 
+/** The address forms Splunk documents. */
+const CLOUD_HEC_FORMS =
+  'The forwarder sends to the HEC address of the stack, for which Splunk gives these forms: ' +
+  '`https://http-inputs-<stack>.splunkcloud.com:443` on AWS, `https://http-inputs.<stack>.splunkcloud.com:443` on Google Cloud and Azure, ' +
+  `and \`${SPLUNK_CLOUD_TRIAL_HEC}\` on a trial stack.`;
+
 /** Why a value cannot be the HEC address of a Splunk Cloud stack, or an empty string when it can. */
 export function splunkCloudHecProblem(address: string): string {
   if (parseHecAddress(address)) return '';
@@ -81,6 +87,17 @@ export const isSplunkCloud = (opts: { deployment?: SplunkDeployment } | undefine
 /** Who sets up a stack. */
 const CLOUD_ADMIN = 'the role `sc_admin`, which the admin account of a trial has';
 
+/**
+ * What `tenx_dml` holds and how long it keeps it. The form's defaults give both indexes one retention,
+ * which is enough only while no template record is older than it.
+ */
+const templateRecords = (eventIndex: string, defaults: string): string =>
+  '`tenx_dml` receives the template records, the text that all events of one kind share. ' +
+  'The Log10x Receiver, which makes the events compact, sends each template record once after it starts. ' +
+  'The app can rebuild its template store only from the records in that index, and an event whose template is not stored stays compact. ' +
+  defaults +
+  `For longer use, set the searchable retention of \`tenx_dml\` to at least that of \`${eventIndex}\` plus the longest time the Receiver runs at a stretch.`;
+
 /** The `tenx-events` macro value that points the app at the compact index. */
 export function tenxEventsMacro(index: string, existing?: string): string {
   return `${existing ? `(index=${existing} OR index=${index})` : `index=${index}`} (sourcetype::tenx_encoded OR tenx_sourcetype::*)`;
@@ -96,11 +113,8 @@ export function createIndexesAction(compactIndex: string): HandAction {
     instruction: `Create the indexes \`${compactIndex}\` and \`tenx_dml\`.`,
     more:
       `As a user with ${CLOUD_ADMIN}, create them in Splunk Web under Settings > Indexes, leaving out one that exists. ` +
-      "The form's defaults for size and retention suit a trial. " +
       `\`${compactIndex}\` receives the compact events, each with the id of its template and the event's own values. ` +
-      '`tenx_dml` receives the template records, the text that all events of one kind share. ' +
-      `Set the searchable retention of \`tenx_dml\` to at least that of \`${compactIndex}\` plus the longest time a Receiver stays up. ` +
-      'The Receiver sends each template record once after it starts, the app can rebuild its template store only from the records in that index, and an event whose template is not stored stays compact.',
+      templateRecords(compactIndex, "The form's defaults for size and retention suit a trial that is shorter than the default retention. "),
   };
 }
 
@@ -112,9 +126,7 @@ export function createTemplateIndexAction(eventIndex: string): HandAction {
     more:
       `As a user with ${CLOUD_ADMIN}, create them in Splunk Web under Settings > Indexes. ` +
       `\`${eventIndex}\` is the index the forwarders give the events, and it receives the compact events, each with the id of its template and the event's own values. ` +
-      '`tenx_dml` receives the template records, the text that all events of one kind share. ' +
-      `Set the searchable retention of \`tenx_dml\` to at least that of \`${eventIndex}\` plus the longest time a Receiver stays up. ` +
-      'The Receiver sends each template record once after it starts, the app can rebuild its template store only from the records in that index, and an event whose template is not stored stays compact.',
+      templateRecords(eventIndex, 'A trial needs only a retention that is longer than the trial. '),
   };
 }
 
@@ -135,7 +147,7 @@ export function createTokenAction(compactIndex: string): HandAction {
     more:
       'In Splunk Web, create it under Settings > Data inputs > HTTP Event Collector. ' +
       `Its allowed indexes are these two and no other, and its default index is \`${compactIndex}\`. ` +
-      HEC_ACK_OFF,
+      `${HEC_ACK_OFF} ${CLOUD_HEC_FORMS}`,
   };
 }
 
@@ -192,18 +204,15 @@ export function handActionStep(o: { title: string; rationale: string; actions: H
   };
 }
 
-/** What a trial stack's certificate means for a sender, with the setting that turns verification off. */
-export function trialCertificate(setting: string): string {
-  return (
-    "A Splunk Cloud trial stack answers HEC on port 8088 with Splunk's default certificate, which a client cannot verify, so sending to it needs " + `${setting}. ` +
-    'The address is then not checked, so the token used there should be able to write only to the two indexes of the trial.'
-  );
+/** Which connections check the HEC certificate, and what follows on a trial stack. `verifies` is a subject with its verb. */
+export function trialCertificate(verifies: string): string {
+  return `${verifies} the stack's HEC certificate. The HEC certificate of a Splunk Cloud trial stack cannot be verified, so the connection to a trial stack is refused.`;
 }
 
 /** The same text as wrapped comment lines of a configuration file. */
-export function trialCertificateComment(setting: string, indent = ''): string {
+export function trialCertificateComment(verifies: string, indent = ''): string {
   const lines: string[] = [];
-  for (const word of trialCertificate(`verification turned off, with ${setting}`).split(' ')) {
+  for (const word of trialCertificate(verifies).split(' ')) {
     const last = lines.at(-1);
     if (last !== undefined && last.length + word.length < 76) lines[lines.length - 1] = `${last} ${word}`;
     else lines.push(word);
@@ -216,7 +225,7 @@ export function cloudTokenCheck(hec: HecAddress | undefined, compactIndex: strin
   const base = hec?.base ?? '<HEC address>';
   return [
     `# Check the token before the install, with the token in place of <HEC token>. Each answer is {"text":"Success","code":0}:`,
-    ...trialCertificate('verification turned off, with -k on the command').split(/(?<=\.) /).map((sentence) => `#    ${sentence}`),
+    ...trialCertificate('These commands and the forwarder verify').split(/(?<=\.) /).map((sentence) => `#    ${sentence}`),
     ...[compactIndex, 'tenx_dml'].map(
       (index) =>
         `curl ${base}/services/collector/event -H "Authorization: Splunk <HEC token>" -d '{"event":"token check","sourcetype":"hec_token_check"${index ? `,"index":"${index}"` : ''}}'`,
@@ -241,33 +250,73 @@ export function cloudHecPrepareStep(sender: string, compactIndex: string, hec: H
   });
 }
 
-/** What the plan leaves on the stack, and how to remove it. `ownToken` is false where the token existed before the plan. */
-export function cloudTeardownStep(compactIndex: string, ownToken = true): PlanStep {
+/** The HEC token of a plan on the stack: created for it, there before it, or not used. */
+export type CloudToken = 'created' | 'existing' | 'none';
+
+/** What the plan leaves on the stack, and how to remove it. */
+export function cloudTeardownStep(compactIndex: string, token: CloudToken = 'created'): PlanStep {
+  const kept = {
+    created: ', the HEC token and the Log10x App',
+    existing: ', the access of the HEC token to them and the Log10x App',
+    none: ' and the Log10x App',
+  }[token];
+  const tokenActions: Record<CloudToken, HandAction[]> = {
+    created: [
+      {
+        id: 'hec-token',
+        instruction: 'Delete the HEC token.',
+        more: 'In Splunk Web, it is under Settings > Data inputs > HTTP Event Collector.',
+      },
+    ],
+    existing: [
+      {
+        id: 'hec-token',
+        instruction: `Remove \`${compactIndex}\` and \`tenx_dml\` from the allowed indexes of the HEC token.`,
+        more: 'In Splunk Web, the token is under Settings > Data inputs > HTTP Event Collector.',
+      },
+    ],
+    none: [],
+  };
   return handActionStep({
     title: 'Remove the Splunk side',
     rationale:
-      `Splunk keeps the indexes \`${compactIndex}\` and \`tenx_dml\`, ${ownToken ? 'the HEC token and the Log10x App' : 'the access of the HEC token to them and the Log10x App'} until an admin removes them. ` +
+      `Splunk keeps the indexes \`${compactIndex}\` and \`tenx_dml\`${kept} until an admin removes them. ` +
       'Remove them in Splunk Web as an admin of the stack.',
     actions: [
-      ownToken
-        ? {
-            id: 'hec-token',
-            instruction: 'Delete the HEC token.',
-            more: 'In Splunk Web, it is under Settings > Data inputs > HTTP Event Collector.',
-          }
-        : {
-            id: 'hec-token',
-            instruction: `Remove \`${compactIndex}\` and \`tenx_dml\` from the allowed indexes of the HEC token.`,
-            more: 'In Splunk Web, the token is under Settings > Data inputs > HTTP Event Collector.',
-          },
+      ...tokenActions[token],
       {
         id: 'indexes',
         instruction: `Delete the indexes \`${compactIndex}\` and \`tenx_dml\` when no other source sends compact events to them.`,
-        more: 'In Splunk Web, both are under Settings > Indexes. Splunk deletes the events with the index. When another source still sends to them, leave both indexes and the app.',
+        more: 'In Splunk Web, both are under Settings > Indexes. Splunk deletes the events with the index, so leave an index that also has other events. When another source still sends to them, leave both indexes and the app.',
       },
       {
         id: 'app',
         instruction: 'Uninstall the Log10x App once both indexes are deleted.',
+        more: 'The app is listed on the Apps page of Splunk Web.',
+      },
+    ],
+  });
+}
+
+/** The Splunk side where the compact events share the index of the forwarders' other events, which stays. */
+export function cloudTemplateTeardownStep(eventIndex: string): PlanStep {
+  return handActionStep({
+    title: 'Remove the Splunk side',
+    rationale:
+      'Splunk keeps the index `tenx_dml` and the Log10x App until an admin removes them. ' +
+      `They return the original text of the compact events in \`${eventIndex}\`, so keep both while those events are searched. ` +
+      'Remove them in Splunk Web as an admin of the stack.',
+    actions: [
+      {
+        id: 'indexes',
+        instruction: `Delete the index \`tenx_dml\` once nobody searches the compact events in \`${eventIndex}\`.`,
+        more:
+          `In Splunk Web, the index is under Settings > Indexes. Leave \`${eventIndex}\`, which has the other events of the forwarders. ` +
+          'Without `tenx_dml` and the app, the compact events there stay compact. When another source still sends compact events, leave the index and the app.',
+      },
+      {
+        id: 'app',
+        instruction: 'Uninstall the Log10x App once `tenx_dml` is deleted.',
         more: 'The app is listed on the Apps page of Splunk Web.',
       },
     ],

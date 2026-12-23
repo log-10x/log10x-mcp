@@ -1022,19 +1022,28 @@ function receiverSidecarReadyCommand(namespace: string, sel: string): string {
   return `kubectl -n ${namespace} get pod -l ${sel} -o jsonpath='{range .items[*]}{.metadata.name}{" log10x ready="}{.status.containerStatuses[?(@.name=="log10x")].ready}{"\\n"}{end}'`;
 }
 
+/** Where Helm applies the values file, as comment lines of the file. */
+const valuesLayer = (releaseName: string): string =>
+  `# Helm applies this file, ${releaseName}-values.yaml, on top of the values\n# the chart or the existing release already has.`;
+
+/** What the first checks print when they pass. */
+const PODS_READY = 'The command prints `condition met` for each pod.';
+const RECEIVER_READY = 'Each line ends with `log10x ready=true`.';
+const COUNT_PER_POD = 'The number after `}` is above 0 for each pod that has logs to read.';
+
 /** The pods-ready and sidecar probes of a forwarder that carries the Receiver. */
 function sidecarPodProbes(label: string, namespace: string, sel: string): VerifyProbe[] {
   return [
     {
       name: 'pods-ready',
-      question: `Are the ${label} pods Ready?`,
+      question: `Are the ${label} pods Ready? ${PODS_READY}`,
       commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=5m`],
       expectOutput: 'condition met',
       timeoutSec: 300,
     },
     {
       name: 'sidecar-alive',
-      question: `Does each ${label} pod run the Receiver?`,
+      question: `Does each ${label} pod run the Receiver? ${RECEIVER_READY}`,
       commands: [receiverSidecarReadyCommand(namespace, sel)],
       expectOutput: 'log10x ready=true',
     },
@@ -1144,14 +1153,14 @@ function criblForwarderSpec(product: CriblProduct): ForwarderSpec {
       return [
         {
           name: 'pods-ready',
-          question: `Are all ${c.pod} pods Ready, each with the Receiver? The command prints \`condition met\` for each pod.`,
+          question: `Are all ${c.pod} pods Ready, each with the Receiver? ${PODS_READY}`,
           commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=5m`],
           expectOutput: 'condition met',
           timeoutSec: 300,
         },
         {
           name: 'sidecar-present',
-          question: `Does every ${c.pod} pod run the Receiver beside the ${c.pod} container?`,
+          question: `Does every ${c.pod} pod run the Receiver beside the ${c.pod} container? Each line names the pod's containers, \`log10x\` among them.`,
           commands: [
             `kubectl -n ${namespace} get pods -l ${sel} -o jsonpath='{range .items[*]}{.metadata.name}{": "}{.spec.containers[*].name}{"\\n"}{end}'`,
           ],
@@ -1159,7 +1168,7 @@ function criblForwarderSpec(product: CriblProduct): ForwarderSpec {
         },
         {
           name: 'sidecar-alive',
-          question: 'Is the Receiver running?',
+          question: `Is the Receiver running? ${RECEIVER_READY}`,
           commands: [receiverSidecarReadyCommand(namespace, sel)],
           expectOutput: 'log10x ready=true',
         },
@@ -1173,7 +1182,7 @@ export const RECEIVER_FORWARDER_SPECS: Record<Exclude<ForwarderKind, 'unknown'>,
     label: 'Fluent Bit',
     upgrade: {
       replaces: "the service settings, inputs, filters and outputs of the release's config",
-      effect: 'Its events stop reaching the outputs it has now, and go to the output of the plan.',
+      effect: 'Its events stop reaching the outputs it has now, and go to the new output.',
     },
     integrationMode:
       'Sidecar (`log10x/edge-10x`) injected into the user\'s existing Fluent Bit pod via the upstream `fluent/fluent-bit` chart\'s `extraContainers` + `extraVolumes` hooks. The chart\'s `config:` is replaced to wire the sidecar bypass: events flow `[INPUT] tail → [OUTPUT] forward → sidecar → [INPUT] forward (Tag_Prefix tenx.) → [OUTPUT] (destination)`. Filters Match kube.* only so enrichment runs once.',
@@ -1186,7 +1195,7 @@ export const RECEIVER_FORWARDER_SPECS: Record<Exclude<ForwarderKind, 'unknown'>,
     hasTenxSidecar: true,
     selectorStyle: 'k8s-recommended',
     selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ namespace, destination, outputHost, awsRegion, splunkHecToken, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, splunk, beside }) => {
+    renderValues: ({ releaseName, namespace, destination, outputHost, awsRegion, splunkHecToken, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, splunk, beside }) => {
       const splunkCompact = destination === 'splunk' && optimize === true;
       const sidecar = renderLog10xSidecar({
         engineOptions,
@@ -1231,10 +1240,7 @@ podAnnotations:
 # logs as kube.*, keeping its read positions and buffers inside the pod,
 `
         : `# Receiver overlay for Fluent Bit (upstream fluent/fluent-bit chart).
-# Layer on top of your existing values:
-#   helm upgrade --install <release> fluent/fluent-bit \\
-#     -f your-existing-fluent-bit-values.yaml \\
-#     -f <release>-values.yaml --namespace <namespace>
+${valuesLayer(releaseName)}
 
 ${sidecar}
 
@@ -1349,7 +1355,7 @@ ${destOutput}
         ...sidecarPodProbes('Fluent Bit', namespace, sel),
         {
           name: 'forwarder-handoff',
-          question: 'Does Fluent Bit send its events to the Receiver?',
+          question: `Does Fluent Bit send its events to the Receiver? ${COUNT_PER_POD}`,
           commands: [
             "# Fluent Bit counts the events each output has sent. forward.N is the output to the Receiver on 127.0.0.1:24224, read from each pod's metrics port (the chart's metricsPort, 2020).",
             `for p in $(kubectl -n ${namespace} get pod -l ${sel} -o jsonpath='{.items[*].metadata.name}'); do echo "$p $(kubectl get --raw "/api/v1/namespaces/${namespace}/pods/$p:2020/proxy/api/v1/metrics/prometheus" | grep -E '^fluentbit_output_proc_records_total\\{name="forward\\.[0-9]+"\\}')"; done`,
@@ -1386,7 +1392,7 @@ ${destOutput}
     label: 'Fluentd',
     upgrade: {
       replaces: "the release's fileConfigs",
-      effect: 'Its events stop reaching the outputs it has now, and go to the output of the plan.',
+      effect: 'Its events stop reaching the outputs it has now, and go to the new output.',
     },
     integrationMode:
       'Sidecar (`log10x/edge-10x`) injected into the user\'s existing Fluentd pod via the upstream `fluent/fluentd` chart + a kustomize post-renderer (the upstream chart has no extraContainers hook, so the sidecar is patched onto the rendered manifest via Strategic Merge Patch). The wizard emits five files: values.yaml + tenx-kustomize/{kustomization.yaml, sidecar-patch.yaml, post-render.sh, post-render.cmd}, and the `helm upgrade` step uses `--post-renderer ./tenx-kustomize/post-render.sh`.',
@@ -1399,7 +1405,7 @@ ${destOutput}
     hasTenxSidecar: true,
     selectorStyle: 'k8s-recommended',
     selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ namespace, destination, outputHost, awsRegion, splunkHecToken, optimize, installMode, splunk, beside }) => {
+    renderValues: ({ releaseName, namespace, destination, outputHost, awsRegion, splunkHecToken, optimize, installMode, splunk, beside }) => {
       const destOutput = renderFluentdDestinationOutput(destination, outputHost, splunkHecToken, optimize, splunk, awsRegion, beside);
       const access = logOutputAccess(destination, outputHost);
       const accessVolumes = accessVolumeLines(access, '  ');
@@ -1445,7 +1451,7 @@ ${destOutput}
       metrics_path /metrics
     </source>
 ${destination === 'splunk' || destination === 'mock' ? '' : `
-    # Counts the writes and errors of each output, for the plan's checks.
+    # Counts the writes and errors of each output, for the checks after the install.
     <source>
       @type prometheus_output_monitor
     </source>
@@ -1553,20 +1559,12 @@ ${indent(destOutput, 6)}
       // chart values (needed when there's no existing release to
       // inherit defaults from).
       if (installMode === 'upgrade-existing') {
-        return `# Receiver overlay for Fluentd: UPGRADE-EXISTING mode.
-# Overlays JUST the keys the Receiver needs on top of your existing
-# fluent/fluentd Helm release. Your existing values (image, kind,
-# replicaCount, rbac, mounts, etc.) stay as they are with --reuse-values;
-# only fileConfigs is replaced, so each event passes through the Receiver
-# once.
-#
-# Run with:
-#   chmod +x tenx-kustomize/post-render.sh
-#   helm upgrade <existing-release> fluent/fluentd \\
-#     -n <namespace> \\
-#     --reuse-values \\
-#     -f <release>-values.yaml \\
-#     --post-renderer ./tenx-kustomize/post-render.sh
+        return `# Receiver overlay for an existing Fluentd release (upstream fluent/fluentd chart).
+${valuesLayer(releaseName)}
+# With --reuse-values the release keeps its image, kind, replicaCount, rbac
+# and mounts; only fileConfigs is replaced, so each event passes through the
+# Receiver once. The kustomize post-renderer (see tenx-kustomize/ files) adds
+# the Receiver to the rendered manifest.
 
 # @INGEST runs your enrichment filters once and forwards events to the
 # Receiver on :24224. @OUTPUT receives processed events back on
@@ -1587,13 +1585,7 @@ ${fileConfigsBlock}`;
 # Layered with a kustomize post-renderer (see tenx-kustomize/ files):
 # the upstream chart has no extraContainers hook, so a Strategic Merge
 # Patch adds the Receiver to the rendered manifest.
-#
-# Run with:
-#   chmod +x tenx-kustomize/post-render.sh
-#   helm upgrade --install <release> fluent/fluentd \\
-#     -n <namespace> --create-namespace \\
-#     -f <release>-values.yaml \\
-#     --post-renderer ./tenx-kustomize/post-render.sh
+${valuesLayer(releaseName)}
 `;
       return `${header}
 kind: DaemonSet
@@ -1619,7 +1611,7 @@ env:
       fieldRef:
         fieldPath: spec.nodeName${access.env.length > 0 ? `\n${accessEnvLines(access, '  ').join('\n')}` : ''}
 ${accessVolumes.length > 0 ? `
-# The certificate authority of ${DESTINATION_NAMES.elasticsearch}, from the Secret the plan creates.
+# The certificate authority of ${DESTINATION_NAMES.elasticsearch}, from the Secret created before the install.
 volumes:
 ${accessVolumes.join('\n')}
 volumeMounts:
@@ -1789,7 +1781,7 @@ bash "%~dp0post-render.sh"
         ...sidecarPodProbes('Fluentd', namespace, sel),
         {
           name: 'forwarder-handoff',
-          question: 'Does Fluentd send its events to the Receiver?',
+          question: 'Does Fluentd send its events to the Receiver? Each line reads `connected to the Receiver`.',
           commands: [
             '# An open connection to 127.0.0.1:24224, 0100007F:5EA0 in /proc/net/tcp, is the output to the Receiver; `keepalive true` keeps it open.',
             `for p in $(kubectl -n ${namespace} get pod -l ${sel} -o name); do kubectl -n ${namespace} exec "$p" -c fluentd -- cat /proc/net/tcp | grep -qE '^ *[0-9]+: [0-9A-F]{8}:[0-9A-F]{4} 0100007F:5EA0 01 ' && echo "$p connected to the Receiver" || echo "$p no connection to the Receiver"; done`,
@@ -1829,7 +1821,7 @@ bash "%~dp0post-render.sh"
     label: 'Filebeat',
     upgrade: {
       replaces: "the release's filebeat.yml, with its inputs, processors and output, and its image",
-      effect: 'Its events stop reaching the output it has now, and go to the output of the plan.',
+      effect: 'Its events stop reaching the output it has now, and go to the new output.',
     },
     integrationMode:
       'IMAGE SWAP (no sidecar) against the upstream `elastic/filebeat` chart. The chart\'s default `docker.elastic.co/beats/filebeat` image is replaced with the prebuilt `log10x/filebeat-10x` image, which wraps the Filebeat entrypoint in `filebeat ... 2>&1 | tenx run ...` so the 10x engine runs as a child process of Filebeat inside the same container. Wiring is a values overlay: top-level `image:` + `imageTag:` for the swap, `daemonset.extraEnvs` for TENX_LICENSE_FILE / TENX_RUN_ARGS / backend creds, `daemonset.extraVolumes` for the license Secret, and `daemonset.filebeatConfig.filebeat.yml` carrying the `tenx-receive.js` script processor on every `filebeat.input` so events flow through the engine and come back via the `unix` input loaded from the bundled `tenxNix.yml` snippet. `output.console` is forbidden: it would corrupt the stdout pipe the engine reads from.',
@@ -1844,7 +1836,7 @@ bash "%~dp0post-render.sh"
     hasTenxSidecar: false,
     selectorStyle: 'legacy-helm',
     selectorLabel: (r) => legacyElasticSelector(r, 'filebeat'),
-    renderValues: ({ namespace, destination, outputHost, optimize, readOnly, backends, backendCredentials, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, engineOptions, engineEnv, policyGit, installMode }) => {
+    renderValues: ({ releaseName, namespace, destination, outputHost, optimize, readOnly, backends, backendCredentials, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, engineOptions, engineEnv, policyGit, installMode }) => {
       // Build TENX_RUN_ARGS. Default args wire the filebeat input and
       // the receiver app; optimize/readOnly add their mode flags;
       // non-log10x backends append @run/output/metric/<b> entries so
@@ -1950,10 +1942,7 @@ readinessProbe:
       readOnly: true`;
 
       return `# Receiver overlay for Filebeat (upstream elastic/filebeat chart).
-# Layer on top of your existing values:
-#   helm upgrade --install <release> elastic/filebeat \\
-#     -f your-existing-filebeat-values.yaml \\
-#     -f <release>-values.yaml --namespace <namespace>
+${valuesLayer(releaseName)}
 #
 # IMPORTANT: the filebeatConfig.filebeat.yml block below REPLACES your
 # existing filebeat.yml wholesale (helm values for that field don't deep-
@@ -1977,7 +1966,7 @@ ${installMode === 'upgrade-existing' ? '' : `  # Filebeat and the Receiver share
 `}  extraEnvs:
 ${envLines.join('\n')}${licenseVolumes}
 
-  # ${access.mount ? 'The certificate authority of Elasticsearch, from the Secret the plan creates.' : 'The chart mounts a certificate Secret by default; this plan has none.'}
+  # ${access.mount ? 'The certificate authority of Elasticsearch, from the Secret created before the install.' : 'The chart mounts a certificate Secret by default; none is used here.'}
   secretMounts:${access.mount ? `
     - name: log-output
       secretName: ${access.mount.secret}
@@ -2031,7 +2020,7 @@ ${envLines.join('\n')}${licenseVolumes}
       return [
         {
           name: 'pods-ready',
-          question: 'Are all Filebeat DaemonSet pods Ready?',
+          question: `Are all Filebeat DaemonSet pods Ready? ${PODS_READY}`,
           commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=5m`],
           expectOutput: 'condition met',
           timeoutSec: 300,
@@ -2074,7 +2063,7 @@ ${envLines.join('\n')}${licenseVolumes}
     label: 'Logstash',
     upgrade: {
       replaces: "the release's pipelines.yml and the ports of its Service",
-      effect: 'Its own pipelines stop, and only the two pipelines of the plan run.',
+      effect: 'Its own pipelines stop, and only the two new pipelines run.',
     },
     integrationMode:
       'Sidecar (`log10x/edge-10x`) injected into the user\'s existing Logstash pod via the upstream `elastic/logstash` chart. The chart uses `extraContainers` (as a YAML pipe-string) + `secretMounts` (not `extraVolumes`) for the license, plus `logstashConfig` (pipelines.yml) and `logstashPipeline` (per-pipeline .conf files). The chart runs a StatefulSet, so Logstash reads no node logs: Beats send events to it. Two pipelines: `ingest` runs your filters once and hands events off to the sidecar over loopback TCP :5044; `destinations` is filter-free and receives processed events back from the sidecar on :5045 to ship to the real backends.',
@@ -2087,7 +2076,7 @@ ${envLines.join('\n')}${licenseVolumes}
     hasTenxSidecar: true,
     selectorStyle: 'legacy-helm',
     selectorLabel: (r) => legacyElasticSelector(r, 'logstash'),
-    renderValues: ({ destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, engineOptions, engineEnv, policyGit }) => {
+    renderValues: ({ releaseName, destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, engineOptions, engineEnv, policyGit }) => {
       // Logstash chart quirks (vs the other receiver overlays):
       //   - `extraContainers` is a YAML pipe-string, not a list, so the
       //     log10x container block is inlined here rather than taken from
@@ -2142,7 +2131,7 @@ ${envLines.join('\n')}${licenseVolumes}
       const extraEnvs = access.env.length > 0
         ? `
 
-# The login of ${destination === 'mock' ? '' : DESTINATION_NAMES[destination]}, from the Secret the plan creates. Helm replaces lists
+# The login of ${destination === 'mock' ? '' : DESTINATION_NAMES[destination]}, from the Secret created before the install. Helm replaces lists
 # whole, so add any extraEnvs your values already set.
 extraEnvs:
 ${accessEnvLines(access, '  ').join('\n')}`
@@ -2169,10 +2158,7 @@ ${accessEnvLines(access, '  ').join('\n')}`
 secretMounts:
 ${secretMounts.join('\n')}`;
       return `# Receiver overlay for Logstash (upstream elastic/logstash chart).
-# Layer on top of your existing values:
-#   helm upgrade --install <release> elastic/logstash \\
-#     -f your-existing-logstash-values.yaml \\
-#     -f <release>-values.yaml --namespace <namespace>
+${valuesLayer(releaseName)}
 
 # elastic/logstash quirk: extraContainers is a YAML pipe-string, not a list.
 extraContainers: |
@@ -2314,9 +2300,9 @@ ${indent(destOutput, 6)}
     label: 'Vector',
     upgrade: {
       replaces:
-        "the sources, transforms and sinks in the release's customConfig that share a name with those of the plan, or the chart's default config when the release sets no customConfig",
+        "the sources, transforms and sinks in the release's customConfig that share a name with the new ones, or the chart's default config when the release sets no customConfig",
       effect: 'Its other sources and sinks keep running, so an event that both configs read arrives twice.',
-      needs: [{ setting: 'mode: tcp', text: 'The fluent source of the plan needs Vector 0.47 or later.' }],
+      needs: [{ setting: 'mode: tcp', text: 'The new fluent source needs Vector 0.47 or later.' }],
     },
     integrationMode:
       'Sidecar (`log10x/edge-10x`) injected into the user\'s existing Vector pod via the upstream `vector/vector` chart\'s `extraContainers` + `extraVolumes` hooks. The chart\'s `customConfig` is replaced to wire the sidecar bypass: Vector\'s DAG IS the bypass: sources feed an `ingest` transform → `tenx_in` socket sink → the sidecar processes → returns via the `tenx_out` fluent source → the `returned` transform → the `destinations` sink, which reads nothing else.',
@@ -2329,7 +2315,7 @@ ${indent(destOutput, 6)}
     hasTenxSidecar: true,
     selectorStyle: 'k8s-recommended',
     selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, awsRegion, installMode }) => {
+    renderValues: ({ releaseName, destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, awsRegion, installMode }) => {
       const access = logOutputAccess(destination, outputHost, { secretsAsFiles: true });
       const sidecar = renderLog10xSidecar({
         engineOptions,
@@ -2362,7 +2348,7 @@ persistence:
       // resolves SECRET[...] from the files of the mounted Secret.
       const secretBackend = access.mount
         ? `
-  # The login comes from the Secret the plan creates, mounted as files.
+  # The login comes from the Secret created before the install, mounted as files.
   secret:
     log_output:
       type: directory
@@ -2393,10 +2379,7 @@ persistence:
         if .kubernetes.pod_node_name != null { .hostname = .kubernetes.pod_node_name }`
         : '';
       return `# Receiver overlay for Vector (upstream vector/vector chart).
-# Layer on top of your existing values:
-#   helm upgrade --install <release> vector/vector \\
-#     -f your-existing-vector-values.yaml \\
-#     -f <release>-values.yaml --namespace <namespace>
+${valuesLayer(releaseName)}
 
 ${role}${sidecar}
 
@@ -2422,7 +2405,7 @@ ${secretBackend}
       mode: tcp
       address: 0.0.0.0:9001
 
-    # Vector's own counters, for the plan's checks.
+    # Vector's own counters, for the checks after the install.
     vector_metrics:
       type: internal_metrics
 
@@ -2484,7 +2467,7 @@ ${indent(destSink, 4)}
         ...sidecarPodProbes('Vector', namespace, sel),
         {
           name: 'pipeline-wired',
-          question: 'Does Vector send its events to the Receiver?',
+          question: `Does Vector send its events to the Receiver? ${COUNT_PER_POD}`,
           commands: ['# Events the tenx_in sink has sent to the Receiver:', sentBy('tenx_in')],
           expectOutput: 'component_id="tenx_in".*\\} [1-9]',
           timeoutSec: 120,
@@ -2513,10 +2496,10 @@ ${indent(destSink, 4)}
     label: 'OpenTelemetry Collector',
     upgrade: {
       replaces: 'the receivers, processors and exporters of the logs pipeline, and the operators of the filelog receiver',
-      effect: 'Its logs stop reaching the exporters they reach now, and go to the exporter of the plan. Its other pipelines stay.',
+      effect: 'Its logs stop reaching the exporters they reach now, and go to the new exporter. Its other pipelines stay.',
       needs: [
-        { setting: 'datadog.log.source', text: 'The queue settings and the Datadog source of the plan need Collector 0.133 or later.' },
-        { setting: 'sizer: bytes', text: 'The queue settings of the plan need Collector 0.132 or later.' },
+        { setting: 'datadog.log.source', text: 'The queue settings and the new Datadog source need Collector 0.133 or later.' },
+        { setting: 'sizer: bytes', text: 'The new queue settings need Collector 0.132 or later.' },
       ],
     },
     podsOf: 'Collector',
@@ -2531,7 +2514,7 @@ ${indent(destSink, 4)}
     hasTenxSidecar: true,
     selectorStyle: 'k8s-recommended',
     selectorLabel: (r) => k8sRecommendedSelector(r),
-    renderValues: ({ destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, splunk, installMode, awsRegion, namespace }) => {
+    renderValues: ({ releaseName, destination, outputHost, optimize, airgapped, licenseSecretName, licenseSecretKey, builtinLicense, backends, backendCredentials, engineOptions, engineEnv, policyGit, splunk, installMode, awsRegion, namespace }) => {
       const splunkCompact = destination === 'splunk' && optimize === true;
       const fresh = installMode !== 'upgrade-existing';
       const imageBlock = fresh || splunkCompact
@@ -2582,7 +2565,7 @@ presets:
       const tokenEnv = splunkCompact
         ? `
 
-# The HEC token, from the Secret the plan creates, and the node name, which
+# The HEC token, from its Secret, and the node name, which
 # transform/splunk sends as the host. Helm replaces lists whole, so add any
 # extraEnvs your values already set.
 ${collectorSplunkTokenEnv()}
@@ -2627,19 +2610,15 @@ ${indent(COLLECTOR_DATADOG_PROCESSORS, 4)}
         receivers: [otlp/tenx]${destination === 'datadog' ? '\n        processors: [transform/datadog, groupbyattrs/datadog]' : ''}
         exporters: [${exporterName}]`;
       return `# Log10x Receiver overlay for the OpenTelemetry Collector (upstream open-telemetry/opentelemetry-collector chart).
-# Layer on top of your existing values:
-#   helm upgrade --install <release> open-telemetry/opentelemetry-collector \\
-#     -f your-existing-otel-values.yaml \\
-#     -f my-receiver.yaml --namespace <namespace>
+${valuesLayer(releaseName)}
 
 ${imageBlock}${sidecar}${tokenEnv}
 
-# config: is deep-merged with chart defaults and your existing values.
-# We add: an otlp/tenx exporter (sends to the Receiver), an otlp/tenx
-# receiver (takes the events back), the filelog operators that join multi-line
-# events, rewire the logs pipeline through the Receiver, and add a
-# logs/from-tenx pipeline that ships returning events to your real
-# destinations.
+# Helm merges config: into the values the chart or the release already has.
+# The otlp/tenx exporter sends events to the Receiver, and the otlp/tenx
+# receiver takes them back. The filelog operators join multi-line events, the
+# logs pipeline goes through the Receiver, and the logs/from-tenx pipeline
+# sends the returned events to their destination.
 config:
   receivers:
     # The Receiver returns events over loopback, from its container in this pod.
@@ -2733,20 +2712,20 @@ ${fromTenx}
       const probes: VerifyProbe[] = [
         {
           name: 'pods-ready',
-          question: 'Are all OpenTelemetry Collector pods Ready?',
+          question: `Are all OpenTelemetry Collector pods Ready? ${PODS_READY}`,
           commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=5m`],
           expectOutput: 'condition met',
           timeoutSec: 300,
         },
         {
           name: 'sidecar-alive',
-          question: 'Does each Collector pod run the Receiver?',
+          question: `Does each Collector pod run the Receiver? ${RECEIVER_READY}`,
           commands: [receiverSidecarReadyCommand(namespace, sel)],
           expectOutput: 'log10x ready=true',
         },
         {
           name: 'pipeline-wired',
-          question: 'Does the Collector send its log records to the Receiver?',
+          question: `Does the Collector send its log records to the Receiver? ${COUNT_PER_POD}`,
           commands: [
             "# Log records the otlp/tenx exporter has sent to the Receiver, from the Collector's own metrics on :8888:",
             collectorSentRecords(namespace, sel, 'otlp(_grpc)?/tenx'),
@@ -2814,7 +2793,7 @@ ${fromTenx}
           },
           {
             name: 'splunk-hec-errors',
-            question: `Is the Collector's log free of ${COLLECTOR_SPLUNK_EXPORTER} errors? An error line gives the reason when Splunk refuses records.`,
+            question: `Is the Collector's log free of ${COLLECTOR_SPLUNK_EXPORTER} errors? The result reads \`no errors\`. An error line gives the reason when Splunk refuses records.`,
             commands: [
               `kubectl -n ${namespace} logs -l ${sel} -c opentelemetry-collector --tail=500 | awk '/splunk_hec\\/tenx/ && /\\terror\\t|"level":"error"/ { bad = 1; print } END { print (NR ? (bad ? "errors above" : "no errors") : "no log lines") }'`,
             ],
@@ -3025,7 +3004,7 @@ runtimeName: "${releaseName}"${airgappedLine}${tenxBlock}`;
     return [
       {
         name: 'pods-ready',
-        question: 'Are all Reporter pods Ready? The command prints `condition met` for each pod.',
+        question: `Are all Reporter pods Ready? ${PODS_READY}`,
         commands: [`kubectl -n ${namespace} wait --for=condition=Ready pod -l ${sel} --timeout=5m`],
         expectOutput: 'condition met',
         timeoutSec: 300,
@@ -3259,7 +3238,7 @@ function renderFluentBitDestinationOutput(
     const fields = [...(splunk?.sourcetype ? ['tenx_sourcetype'] : []), SPLUNK_TIME_FIELD, ...SPLUNK_K8S_FIELDS]
       .map((f) => `        event_field       ${f} $${f}`)
       .join('\n');
-    return `${cloud ? `${trialCertificateComment('TLS.Verify Off in both Splunk outputs', '    ')}` : `    # For a lab HEC with Splunk's default self-signed certificate, set
+    return `${cloud ? `${trialCertificateComment('Both Splunk outputs of Fluent Bit verify', '    ')}` : `    # For a lab HEC with Splunk's default self-signed certificate, set
     # TLS.Verify Off in both Splunk outputs. Production keeps On.`}
     # Fluent Bit sends a batch again after a connection error, a 408, a 429 or a 5xx.
     # It drops a batch HEC refuses with another 4xx, such as 403 for a bad token.
@@ -3485,7 +3464,7 @@ ${fluentdDiskBuffer(FLUENTD_DESTINATION_ID, '5s')}
     const hec = (id: string) => fluentdHecOutput(id, outputHost, splunkHecToken, cloudHec(splunk)?.base);
     return `# Both outputs post to Splunk's HTTP Event Collector (HEC) with Fluentd's
 ${isSplunkCloud(splunk) ? `# built-in http output.
-${trialCertificateComment('tls_verify_mode none in both')}` : `# built-in http output. For a lab HEC with Splunk's default self-signed
+${trialCertificateComment('Both Splunk outputs of Fluentd verify')}` : `# built-in http output. For a lab HEC with Splunk's default self-signed
 # certificate, set tls_verify_mode none in both. Production keeps peer.`}
 
 # Template records go to tenx_dml, where the Log10x App reads them.

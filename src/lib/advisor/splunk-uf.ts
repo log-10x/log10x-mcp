@@ -14,6 +14,8 @@ import type { HandEdit, PlanFile, PlanStep, VerifyProbe } from './types.js';
 import {
   APP_TIERS_URL,
   createIndexesAction,
+  cloudTeardownStep,
+  cloudTemplateTeardownStep,
   createTemplateIndexAction,
   handActionStep,
   installAppAction,
@@ -152,8 +154,8 @@ const INDEX_FILES_COMMANDS = [
 /** What the Receiver is, before any step or check names it. */
 function receiverIntro(where: string): string[] {
   return [
-    `# The Log10x Receiver, a container this plan runs ${where}, turns each event into a compact event: a short template id and the event's own values.`,
-    '# A template is the text that all events of one kind share. The Receiver sends it as a template record, which this plan keeps in the index tenx_dml.',
+    `# The Log10x Receiver, a container that runs ${where}, turns each event into a compact event: a short template id and the event's own values.`,
+    '# A template is the text that all events of one kind share. The Receiver sends it as a template record, which goes to the index tenx_dml.',
     `# Run the Splunk commands below as the user Splunk runs as, and the commands on the host of the ${where.replace(/^beside the /, '')} as root.`,
     '# Where systemd runs Splunk, restart its unit, Splunkd or SplunkForwarder, in place of each splunk restart of the plan.',
   ];
@@ -209,6 +211,10 @@ const PH_FOLDER_B = '/var/log/tenx';
 
 const onCloud = (opts: Pick<SplunkUfPlanOptions, 'splunkDeployment'>): boolean => opts.splunkDeployment === 'splunk-cloud';
 
+/** What a forwarder needs before it can send to a stack, as the comment that opens the commands for its host. */
+const sendsToStack = (opts: SplunkUfPlanOptions, forwarder: string): string[] =>
+  !onCloud(opts) ? [] : [`# The ${forwarder} must already send to the stack through the stack's forwarder credentials package, the app downloaded from the Universal Forwarder page of Splunk Web.`];
+
 /** The Splunk side of the per-host plans on Splunk Cloud. The forwarder keeps the credentials it sends to the stack with. */
 function cloudPrepareStep(index: string): PlanStep {
   return handActionStep({
@@ -216,7 +222,7 @@ function cloudPrepareStep(index: string): PlanStep {
     rationale:
       'Splunk needs two indexes and the Log10x App before the Universal Forwarder sends compact events to it. ' +
       'Set them up in Splunk Web as an admin of the stack. ' +
-      'The forwarder sends with the credentials it already has for the stack, so the plan needs no HEC token. ' +
+      'The forwarder sends with the credentials it already has for the stack, so no HEC token is needed. ' +
       `Where it sends through a heavy forwarder, install the app on that one too: ${APP_TIERS_URL}`,
     actions: [createIndexesAction(index), installAppAction(), setMacroAction(index)],
   });
@@ -247,13 +253,13 @@ function rawMonitorOff(opts: SplunkUfPlanOptions, log: string): VerifyProbe {
     return webProbe({
       name: 'raw monitor off',
       question: `${first} Run the search in Splunk Web ten minutes after the forwarder restart.`,
-      searches: [{ search: `| tstats count where ${where} earliest=-5m`, expect: `One row whose \`count\` is 0: no raw event of \`${log}\` arrived.` }],
+      searches: [{ search: `| tstats count where ${where} earliest=-5m`, expect: `One row whose \`count\` is 0: no raw event of \`${log}\` arrived in the last five minutes. A log that wrote nothing in that time also gives 0, so run the search while the log is being written.` }],
       timeoutSec: 900,
     });
   }
   return {
     name: 'raw monitor off',
-    question: `${first} Run it on a search head ten minutes after the forwarder restart; the count of raw events from \`${log}\` is 0.`,
+    question: `${first} Run it on a search head ten minutes after the forwarder restart; the count of raw events from \`${log}\` is 0. A log that wrote nothing in the last five minutes also gives 0, so run the check while the log is being written.`,
     commands: [`/opt/splunk/bin/splunk search '| tstats count where ${where}' -earliest_time -5m`],
     expectOutput: COUNT_ZERO,
     timeoutSec: 900,
@@ -522,6 +528,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         `With \`Read_from_Head true\` the first Fluent Bit reads the whole file once, from its start${sample ? '' : ', including any lines the forwarder has already sent raw. Splunk receives those lines again as compact events, and they count as ingest'}.`,
       files: [files.front, files.back],
       commands: [
+        ...sendsToStack(opts, 'Universal Forwarder'),
         `# Fluent Bit reads the log in ${dir} and writes the compact events and the template records to ${folderB}.`,
         `mkdir -p ${folderB} /opt/tenx/fluent-bit /opt/tenx/fluent-bit-back`,
       ],
@@ -697,7 +704,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       : {
           title: 'Return the log file to the Universal Forwarder',
           rationale:
-            `Returns \`${log}\` to the forwarder's own monitor, and removes the containers and files the plan added to the host. ` +
+            `Returns \`${log}\` to the forwarder's own monitor, and removes the containers and files the install added to the host. ` +
             `Remove the app \`tenx_relay\` from the Universal Forwarder, undo the change that stopped the forwarder's own monitor of \`${log}\`, then restart it. ` +
             'Remove the containers and the folder of compact events. ' +
             sentTwice(log, 'the relay'),
@@ -707,6 +714,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           ],
           handEdit: returnMonitorEdit(log, removeRelay, 'Restart the forwarder and remove the relay'),
         },
+    ...(onCloud(opts) ? [cloudTeardownStep(index, 'none')] : []),
   ];
   return {
     hosts: 'Linux hosts that run the Splunk Universal Forwarder, each with Docker',
@@ -796,6 +804,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         "It returns its records to the add-on on 127.0.0.1, so it runs in the host's network. " +
         'It runs as the user the forwarder runs as, so that the add-on can write to the socket.',
       commands: [
+        ...sendsToStack(opts, 'Universal Forwarder'),
         `# Create the folder of the socket for the user the forwarder runs as, now and at each boot:`,
         `stat -c 'd ${PIPE_SOCKET_FOLDER} 0750 %U %G -' ${UF_HOME}/var > ${PIPE_TMPFILES}`,
         `systemd-tmpfiles --create ${PIPE_TMPFILES}`,
@@ -908,7 +917,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   const removeFluentBit: PlanStep = {
     title: 'Remove Fluent Bit',
     rationale:
-      'Removes the Fluent Bit package the plan installed, with its settings and its apt or yum source. ' +
+      'Removes the Fluent Bit package the install added, with its settings and its apt or yum source. ' +
       'Skip it if Fluent Bit was on the host before the install, or if anything else on the host uses it.',
     commands: [
       '# Skip this block if Fluent Bit was on the host before the install.',
@@ -925,6 +934,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       ].join('\n'),
     ],
   };
+  const splunkSide = onCloud(opts) ? [cloudTeardownStep(index, 'none')] : [];
   const teardown: PlanStep[] = sample
     ? [
         {
@@ -941,6 +951,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           commands: removeAll([dir]),
         },
         removeFluentBit,
+        ...splunkSide,
       ]
     : [
         {
@@ -962,6 +973,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           commands: removeAll([]),
         },
         removeFluentBit,
+        ...splunkSide,
       ];
   return {
     hosts: relay.hosts,
@@ -1153,7 +1165,7 @@ function cloudPrepareForHeavyForwarder(index: string): PlanStep {
     rationale:
       'Splunk needs an index for template records and the Log10x App before the heavy forwarder sends compact events to it. ' +
       'Set them up in Splunk Web as an admin of the stack. ' +
-      'The heavy forwarder sends through its `[tcpout]` groups with the credentials it already has for the stack, so the plan needs no HEC token and leaves those credentials as they are. ' +
+      'The heavy forwarder sends through its `[tcpout]` groups with the credentials it already has for the stack, so no HEC token is needed and those credentials stay as they are. ' +
       `They must be able to write to \`${index}\` and to \`tenx_dml\`.`,
     actions: [createTemplateIndexAction(index), installAppAction(), setMacroAction(index)],
   });
@@ -1229,10 +1241,11 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         {
           label: 'Get the package, on the heavy forwarder or another machine with Splunk',
           commands: [
+            ...sendsToStack(opts, 'heavy forwarder'),
             "# The heavy forwarder reads the compact events and template records back from files. The app's _indexers package has the rules that index them, so this host needs it beside the app on the search head.",
             '# Run this block and the next as the user Splunk runs as. If the heavy forwarder has no outbound route, run this block on another machine with Splunk.',
             `mkdir -p ${appWork}`,
-            `# Download the Log10x App package, version 1.4.5 or later, from Splunkbase and save it as ${appPackage}, then run the next command. slim prints a warning for each setting it does not know; they do not stop it.`,
+            `# Download the Log10x App package, version 1.4.5 or later, from Splunkbase and save it as ${appPackage}, then run the next command. slim's warnings about unknown settings can be ignored.`,
             `tar -xzOf ${appPackage} tenx-for-splunk/default/app.conf | awk -F' *= *' '/^version *=/ && !seen { seen = 1; split($2, v, "."); ` +
               `if (v[1] * 1000000 + v[2] * 1000 + v[3] < 1004005) { print "Found Log10x App " $2 "; version 1.4.5 or later is needed."; bad = 1 } else print "Found Log10x App " $2 "." } ` +
               `END { if (!seen) print "No version in the package."; exit (bad || !seen) }' \\` +
@@ -1292,11 +1305,11 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         'Two scheduled jobs delete the event files and the compact files after use, so that they do not fill the disk. ' +
         `The jobs run every ten minutes and delete files older than ${minutes} minutes, the second job only those the heavy forwarder reports as finished reading. ` +
         'Keep the minutes above the longest time the Receiver may be stopped. ' +
-        `Splunk reports which files it has read only to a logged-in user, so the second job reads the heavy forwarder's admin login from \`${HF_AUTH}\`, which only root can read. The teardown deletes the file. When Splunk refuses the login, the job deletes nothing and writes a line to the system log.`,
+        `Splunk reports which files it has read only to a logged-in user, so the second job reads the heavy forwarder's admin login from \`${HF_AUTH}\`, which only root can read. The commands that remove the Receiver delete the file. When Splunk refuses the login, the job deletes nothing and writes a line to the system log.`,
       files: [f.cleanScript, f.cron],
       commands: [
         `# The clean-up job deletes a compact file only after Splunk reports it as read, and Splunk reports that only to a logged-in user.`,
-        `# This asks for the heavy forwarder's admin password and stores the login in ${HF_AUTH}, which only root can read. The teardown deletes it.`,
+        `# This asks for the heavy forwarder's admin password and stores the login in ${HF_AUTH}, which only root can read. The commands that remove the Receiver delete it.`,
         '# Run it as root in your own terminal.',
         `printf 'Splunk admin password: '; read -rs P; echo; if [ -z "$P" ]; then echo 'No login was stored: the password is empty.'; ` +
           `elif install -m 600 -o root /dev/null ${HF_AUTH} && printf 'user = "admin:%s"\\n' "$(printf '%s' "$P" | sed 's/[\\\\"]/\\\\&/g')" > ${HF_AUTH} && ` +
@@ -1305,6 +1318,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       ],
     },
   ];
+  const cleaned = `The clean-up deletes files older than ${minutes} minutes that Splunk has read, so a working setup gives 0`;
   const verify: VerifyProbe[] = [
     {
       name: 'containers',
@@ -1317,21 +1331,21 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     },
     {
       name: 'file destination',
-      question: `Does the heavy forwarder write the routed events to files? The output lists files with the events of \`${sourcetype}\`.`,
+      question: `Does the heavy forwarder write the routed events to files? The output lists files with the events of \`${sourcetype}\`. The clean-up deletes these files after ${minutes} minutes, so a working setup lists none when no event arrived in that time.`,
       commands: [`find /opt/tenx/rfs -path '*/sourcetype=${hfPartitionGlob(sourcetype)}/*' -name '*.ndjson' | head -3`],
       expectOutput: '\\.ndjson',
       timeoutSec: 120,
     },
     {
       name: 'compact folder',
-      question: `Are compact events written for the heavy forwarder to read? The line count of the files in \`${events}\` is above 0.`,
+      question: `Are compact events written for the heavy forwarder to read? The line count of the files in \`${events}\` is above 0. ${cleaned} when no event arrived in that time.`,
       commands: [`find ${events} -type f -exec cat {} + | wc -l`],
       expectOutput: COUNT_ABOVE_ZERO,
       timeoutSec: 120,
     },
     {
       name: 'template records',
-      question: 'Do template records reach `/opt/tenx/compact/templates`? The line count is above 0.',
+      question: `Do template records reach \`/opt/tenx/compact/templates\`? The line count is above 0. ${cleaned} when no new template arrived in that time.`,
       commands: ['find /opt/tenx/compact/templates -type f -exec cat {} + | wc -l'],
       expectOutput: COUNT_ABOVE_ZERO,
       timeoutSec: 120,
@@ -1385,14 +1399,13 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       title: 'Wait until Splunk has read the last compact events',
       rationale:
         'Waits until the Receiver has processed every routed event and Splunk has read every compact file, so that no event is lost. ' +
-        `The first command waits until the Receiver runs, Fluent Bit holds no unsent chunk in \`/opt/tenx/fluent-bit-state\`, and no file of \`/opt/tenx/rfs\` or \`/opt/tenx/compact\` has changed for two minutes, so every event the route wrote has passed through the Receiver. ` +
+        `The first command waits until the Receiver runs, Fluent Bit holds no unsent chunk in \`/opt/tenx/fluent-bit-state\`, and no file of \`/opt/tenx/rfs\` or \`/opt/tenx/compact\` has changed for two minutes. ` +
         'The second runs the clean-up script with zero minutes until the compact folder is empty: it deletes each file the heavy forwarder reports as finished reading. ' +
         'Each stops with status 1 after 30 minutes and lists what holds it, and the second does not start when the first stops. ' +
         'It stops at once when Splunk refuses the login in `' + HF_AUTH + '`. ' +
         'Remove the containers and files once both end with status 0, or once each file left is accounted for.',
       commands: [
-        '# The first wait ends when every routed event has passed through the Receiver, the second when Splunk has read every compact file.',
-        '# Each stops after 30 minutes and lists what is left. Continue once both end without a list.',
+        '# The first wait is for the Receiver, the second for Splunk. Each stops after 30 minutes and lists what is left. Continue once both end without a list.',
         `sh -c 'n=0; until [ -z "$(find /opt/tenx/rfs /opt/tenx/compact -type f -mmin -2)" ] && [ -z "$(find /opt/tenx/fluent-bit-state -name "*.flb")" ] && [ -n "$(docker ps -q --filter name=^${receiver}$ --filter status=running)" ]; ` +
           `do n=$((n+1)); if [ $n -gt 60 ]; then echo "Still waiting after 30 minutes. Changed in the last two minutes:"; find /opt/tenx/rfs /opt/tenx/compact -type f -mmin -2; ` +
           `echo "Unsent Fluent Bit chunks:"; find /opt/tenx/fluent-bit-state -name "*.flb"; echo "Receiver container:"; docker ps -a --filter name=^${receiver}$ --format "{{.Names}} {{.Status}}"; exit 1; fi; sleep 30; done' \\` +
@@ -1402,8 +1415,8 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Remove Fluent Bit, the Receiver and the files',
       rationale:
-        'Removes what the plan added to the host of the heavy forwarder, and restarts the heavy forwarder without it. ' +
-        'Remove the containers, the jobs, the route app and the `_indexers` package of the Log10x App, restart the heavy forwarder, then delete the paths the plan created under `/opt/tenx` and the folder itself. ' +
+        'Removes what the install added to the host of the heavy forwarder, and restarts the heavy forwarder without it. ' +
+        'Remove the containers, the jobs, the route app and the `_indexers` package of the Log10x App, restart the heavy forwarder, then delete the paths the install created under `/opt/tenx` and the folder itself. ' +
         'Where another Receiver sends compact events through this heavy forwarder, leave `' + HF_INDEXERS_APP + '` in place. ' +
         'Keep the Log10x App on the search head and the `tenx_dml` index for the compact events already indexed.',
       commands: [
@@ -1412,13 +1425,14 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         `rm -rf ${HF_ROUTE_APP.replace(/\/local$/, '')} ${HF_INDEXERS_APP}`,
         'find /opt/splunk/etc/users -type d -name tenx-for-splunk -prune -exec rm -rf {} +',
         RESTART_HF,
-        `# Delete the plan's files, with the admin login in ${HF_AUTH}:`,
+        `# Delete the files of the install, with the admin login in ${HF_AUTH}:`,
         `rm -rf ${created.join(' ')}`,
         'rmdir /opt/tenx',
         `# This prints "nothing left", or the files that remain, such as ${HF_AUTH}:`,
         '[ ! -e /opt/tenx ] && echo "nothing left" || find /opt/tenx',
       ],
     },
+    ...(onCloud(opts) ? [cloudTemplateTeardownStep(index)] : []),
   ];
   return {
     hosts:

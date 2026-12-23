@@ -188,7 +188,7 @@ export function splunkResultProbe(splunk: SplunkHecOptions | undefined): VerifyP
  */
 export function splunkTeardownStep(compactIndex: string | undefined, cloud?: { ownToken: boolean }): PlanStep {
   const index = compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
-  if (cloud) return cloudTeardownStep(index, cloud.ownToken);
+  if (cloud) return cloudTeardownStep(index, cloud.ownToken ? 'created' : 'existing');
   return {
     title: 'Remove the Splunk side',
     rationale:
