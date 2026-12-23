@@ -233,7 +233,7 @@ const CLOUD_NOTES = [
   'Run the commands on each host as root. Where systemd runs the Universal Forwarder, restart its unit, SplunkForwarder, in place of each splunk restart of the plan.',
 ];
 const CLOUD_SCOPE = 'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the forwarder side against a standalone Splunk Enterprise instance.';
-const CLOUD_SCOPE_ONE_LOG = 'This plan has been run on a Linux host against a Splunk Cloud trial stack of one node.';
+const CLOUD_SCOPE_ONE_LOG = 'The install and the removal of this plan have been run on a Linux host against a Splunk Cloud trial stack of one node.';
 
 /** Selects compact events by the indexed field each of them carries, whichever sourcetype the app indexes them under. */
 const COMPACT_EVENTS = 'tenx_sourcetype=*';

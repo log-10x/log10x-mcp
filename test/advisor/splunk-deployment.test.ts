@@ -414,7 +414,7 @@ test('Universal Forwarder per host on Splunk Cloud: only the Splunk step and the
     const scope = there.notes.filter((n) => n.includes('trial stack'));
     assert.deepEqual(scope, [
       !o.sampleLog
-        ? 'This plan has been run on a Linux host against a Splunk Cloud trial stack of one node.'
+        ? 'The install and the removal of this plan have been run on a Linux host against a Splunk Cloud trial stack of one node.'
         : 'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the forwarder side against a standalone Splunk Enterprise instance.',
     ]);
   }
@@ -623,6 +623,16 @@ test('a search on the search head checks its certificate, and each block says on
       assert.ok(block.indexOf(line) < block.indexOf('curl -sS'), forwarder);
       for (const [options] of block.matchAll(/^curl [^"]*/gm)) assert.equal(options, 'curl -sS -u ', forwarder);
       assert.match(block, /# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; .*asks for the password\./, forwarder);
+    }
+  }
+});
+
+test('the result check says what to do while the templates are not loaded, on every deployment', async () => {
+  for (const forwarder of HEC_FORWARDERS) {
+    for (const splunkDeployment of ['standalone', 'indexer-cluster', 'splunk-cloud'] as const) {
+      const result = (await plan(forwarder, { splunkDeployment })).verify.at(-1)!;
+      const text = [...result.commands, ...(result.webSearches ?? []).map((w) => w.expect)].join('\n');
+      assert.equal(text.match(/When `expanded` starts with `~` too, run (both searches|the search) again after five minutes, because the app loads new templates every five minutes/g)?.length, 1, `${forwarder} ${splunkDeployment}`);
     }
   }
 });
