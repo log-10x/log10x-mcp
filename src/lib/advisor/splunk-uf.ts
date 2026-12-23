@@ -234,8 +234,11 @@ const CLOUD_NOTES = [
 const CLOUD_SCOPE = 'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the forwarder side against a standalone Splunk Enterprise instance.';
 const CLOUD_SCOPE_ONE_LOG = 'This plan has been run on a Linux host against a Splunk Cloud trial stack of one node.';
 
+/** Selects compact events by the indexed field each of them carries, whichever sourcetype the app indexes them under. */
+const COMPACT_EVENTS = 'tenx_sourcetype=*';
+
 /** Selects the raw events of a log. Its compact events carry the same source, and the original sourcetype where the app's transform sets it. */
-const rawEvents = (log: string): string => `index=* NOT tenx_sourcetype=* source="${log}"`;
+const rawEvents = (log: string): string => `index=* NOT ${COMPACT_EVENTS} source="${log}"`;
 
 /** What the forwarder's own monitor does when a per-host plan is removed, and how to find the lines it sends twice. */
 const sentTwice = (log: string, ran: string): string =>
@@ -294,10 +297,10 @@ export function perHostLogPathProblem(path: string): string | undefined {
   if (segments.some((s) => s === '.' || s === '..')) return `\`${path}\` holds a \`.\` or \`..\` folder; give the file's own path.`;
   if (path.endsWith('/')) return `\`${path}\` names a folder; give the log file.`;
   if (path === PH_FOLDER_B || path.startsWith(`${PH_FOLDER_B}/`)) {
-    return `\`${path}\` is in \`${PH_FOLDER_B}\`, the folder the relay writes and the teardown deletes.`;
+    return `\`${path}\` is in \`${PH_FOLDER_B}\`, the folder the relay writes and the removal deletes.`;
   }
   if (path === '/opt/tenx' || path.startsWith('/opt/tenx/')) {
-    return `\`${path}\` is in \`/opt/tenx\`, which holds the Fluent Bit files and which the teardown deletes.`;
+    return `\`${path}\` is in \`/opt/tenx\`, which holds the Fluent Bit files and which the removal deletes.`;
   }
   const { dir, file } = splitPath(path);
   if (dir === '/') return `\`${path}\` sits in the root folder, which the containers would mount whole; give a file inside a folder.`;
@@ -635,7 +638,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       name: 'compact events',
       question: 'Are the compact events indexed? Run the search in Splunk Web.',
       searches: [{
-        search: `| tstats count where index=${index} sourcetype=tenx_encoded earliest=0`,
+        search: `| tstats count where index=${index} ${COMPACT_EVENTS} earliest=0`,
         expect: sample
           ? `One row whose \`count\` is ${SAMPLE_LINES}. A lower count above 0 means events are still arriving.`
           : 'One row whose `count` is above 0.',
@@ -646,7 +649,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       question: sample
         ? `Are the compact events indexed? Run on a search head; the full count is ${SAMPLE_LINES}, and a lower count above 0 means events are still arriving.`
         : 'Are the compact events indexed? Run on a search head; the count is above 0.',
-      commands: [`/opt/splunk/bin/splunk search '| tstats count where index=${index} sourcetype=tenx_encoded' -earliest_time 0`],
+      commands: [`/opt/splunk/bin/splunk search '| tstats count where index=${index} ${COMPACT_EVENTS}' -earliest_time 0`],
       expectOutput: COUNT_ABOVE_ZERO,
       timeoutSec: 600,
     },
@@ -654,7 +657,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       name: 'expansion',
       question: CLOUD_EXPANSION_QUESTION,
       searches: [{
-        search: `index=${index} sourcetype=tenx_encoded earliest=0 \`tx\` | head 100 | where NOT match(_raw, "^~") | stats count`,
+        search: `index=${index} ${COMPACT_EVENTS} earliest=0 \`tx\` | head 100 | where NOT match(_raw, "^~") | stats count`,
         expect: CLOUD_EXPANSION_EXPECT,
       }],
       timeoutSec: 600,
@@ -664,7 +667,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         expansionQuestion('a search head') +
         (sample ? ' The app loads new templates every 5 minutes, so rerun this after 5 minutes when the count is 0.' : ''),
       commands: [
-        `/opt/splunk/bin/splunk search 'index=${index} sourcetype=tenx_encoded \`tx\` | head 100 | where NOT match(_raw, "^~") | stats count' -earliest_time 0`,
+        `/opt/splunk/bin/splunk search 'index=${index} ${COMPACT_EVENTS} \`tx\` | head 100 | where NOT match(_raw, "^~") | stats count' -earliest_time 0`,
       ],
       expectOutput: COUNT_ABOVE_ZERO,
       timeoutSec: 600,
@@ -1355,7 +1358,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       question:
         'Are compact events indexed in the last 24 hours? Run the search in Splunk Web within a day of starting the Receiver. ' +
         "It also finds events that the app's `tenx-original-sourcetype` transform indexes under their own sourcetype. " +
-        'After a re-install within 24 hours of a teardown, the count includes events of the earlier install.',
+        'After a re-install within 24 hours of a removal, the count includes events of the earlier install.',
       searches: [{ search: `${compactFilter} earliest=0 | stats count`, expect: 'One row whose `count` is above 0.' }],
       timeoutSec: 600,
     }) : {
@@ -1363,7 +1366,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       question:
         'Are compact events indexed in the last 24 hours? Run it on the search head within a day of starting the Receiver; the count is above 0. ' +
         "The search also finds events that the app's `tenx-original-sourcetype` transform indexes under their own sourcetype. " +
-        'After a re-install within 24 hours of a teardown, the count includes events of the earlier install.',
+        'After a re-install within 24 hours of a removal, the count includes events of the earlier install.',
       commands: [`/opt/splunk/bin/splunk search '${compactFilter} | stats count' -earliest_time 0`],
       expectOutput: COUNT_ABOVE_ZERO,
       timeoutSec: 600,

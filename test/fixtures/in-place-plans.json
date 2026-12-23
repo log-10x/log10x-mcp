@@ -152,7 +152,7 @@
   ],
   "notes": [
    "The destination is `mock`: the forwarder writes each event to its own output for a test. For production, use `elasticsearch`, `splunk`, `datadog` or `cloudwatch`.",
-   "This plan upgrades the existing Helm release `fb` in `logging` to add the Log10x Receiver to its pods. It replaces the service settings, inputs, filters and outputs of the release's config, until the teardown rolls the release back. Its events stop reaching the outputs it has now, and go to the new output. The release keeps its other values and its chart version; the plan deploys no second Fluent Bit."
+   "This plan upgrades the existing Helm release `fb` in `logging` to add the Log10x Receiver to its pods. It replaces the service settings, inputs, filters and outputs of the release's config, until the removal rolls the release back. Its events stop reaching the outputs it has now, and go to the new output. The release keeps its other values and its chart version; the plan deploys no second Fluent Bit."
   ],
   "blockers": [],
   "gitopsExplainer": {
@@ -398,7 +398,7 @@
    }
   ],
   "notes": [
-   "This plan upgrades the existing Helm release `fb` in `logging` to add the Log10x Receiver to its pods. It replaces the service settings, inputs, filters and outputs of the release's config, until the teardown rolls the release back. Its events stop reaching the outputs it has now, and go to the new output. The release keeps its other values and its chart version; the plan deploys no second Fluent Bit."
+   "This plan upgrades the existing Helm release `fb` in `logging` to add the Log10x Receiver to its pods. It replaces the service settings, inputs, filters and outputs of the release's config, until the removal rolls the release back. Its events stop reaching the outputs it has now, and go to the new output. The release keeps its other values and its chart version; the plan deploys no second Fluent Bit."
   ],
   "blockers": []
  },
@@ -567,7 +567,7 @@
    }
   ],
   "notes": [
-   "This plan upgrades the existing Helm release `fb` in `logging` to add the Log10x Receiver to its pods. It replaces the service settings, inputs, filters and outputs of the release's config, until the teardown rolls the release back. Its events stop reaching the outputs it has now, and go to the new output. The release keeps its other values and its chart version; the plan deploys no second Fluent Bit."
+   "This plan upgrades the existing Helm release `fb` in `logging` to add the Log10x Receiver to its pods. It replaces the service settings, inputs, filters and outputs of the release's config, until the removal rolls the release back. Its events stop reaching the outputs it has now, and go to the new output. The release keeps its other values and its chart version; the plan deploys no second Fluent Bit."
   ],
   "blockers": []
  },
@@ -736,7 +736,7 @@
    }
   ],
   "notes": [
-   "This plan upgrades the existing Helm release `fb` in `logging` to add the Log10x Receiver to its pods. It replaces the service settings, inputs, filters and outputs of the release's config, until the teardown rolls the release back. Its events stop reaching the outputs it has now, and go to the new output. The release keeps its other values and its chart version; the plan deploys no second Fluent Bit."
+   "This plan upgrades the existing Helm release `fb` in `logging` to add the Log10x Receiver to its pods. It replaces the service settings, inputs, filters and outputs of the release's config, until the removal rolls the release back. Its events stop reaching the outputs it has now, and go to the new output. The release keeps its other values and its chart version; the plan deploys no second Fluent Bit."
   ],
   "blockers": []
  },
@@ -968,7 +968,7 @@
   ],
   "notes": [
    "The plan names no original sourcetype, so `tx` returns the events with sourcetype `tenx_encoded`. Pass `splunk.sourcetype`, the sourcetype these logs have in Splunk when sent raw, and `tx` returns them with that one.",
-   "This plan upgrades the existing Helm release `fb` in `logging` to add the Log10x Receiver to its pods. It replaces the service settings, inputs, filters and outputs of the release's config, until the teardown rolls the release back. Its events stop reaching the outputs it has now, and go to the new output. The release keeps its other values and its chart version; the plan deploys no second Fluent Bit."
+   "This plan upgrades the existing Helm release `fb` in `logging` to add the Log10x Receiver to its pods. It replaces the service settings, inputs, filters and outputs of the release's config, until the removal rolls the release back. Its events stop reaching the outputs it has now, and go to the new output. The release keeps its other values and its chart version; the plan deploys no second Fluent Bit."
   ],
   "blockers": [],
   "gitopsExplainer": {

@@ -388,7 +388,7 @@ test('each placement has a plan for each place Splunk runs', async () => {
   const call = async (splunk_uf: Record<string, unknown>) =>
     (await executeAdviseInstall({ forwarder: 'splunk-uf', splunk_deployment: 'splunk-cloud', splunk_uf } as never, {} as never)).data as { mode: string; markdown: string; blockers?: string[] };
   const { markdown } = await call({ placement: 'per-host', host_os: 'linux', log_path: '/var/log/shop/shop.log', compact_index: 'app_compact', sourcetype: 'shop:app' });
-  assert.match(markdown, /```spl\n\| tstats count where index=app_compact sourcetype=tenx_encoded earliest=0\n```/);
+  assert.match(markdown, /```spl\n\| tstats count where index=app_compact tenx_sourcetype=\* earliest=0\n```/);
   assert.match(markdown, /# 3\. Add app_compact to the tenx-events macro/);
   const heavy = await call({ placement: 'heavy-forwarder', host_os: 'linux', compact_index: 'wineventlog', sourcetype: 'XmlWinEventLog' });
   assert.equal(heavy.mode, 'splunk_uf_plan');

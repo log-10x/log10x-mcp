@@ -235,7 +235,7 @@ export const adviseInstallSchema = {
     .describe(
       'Receiver on a cluster where a Fluent Bit or Fluentd Helm release already runs. ' +
         '`beside` (default) installs a second release with the Receiver in a namespace of its own and leaves the existing release as it is. It reads one namespace (`logs_namespace`), whose logs are sent twice until the teardown, once by each release, so the destination stores both copies and bills for both. ' +
-        '`in-place` (Fluent Bit) adds the Receiver to the existing release and replaces its inputs, filters and outputs until the teardown rolls it back. ' +
+        '`in-place` (Fluent Bit) adds the Receiver to the existing release and replaces its inputs, filters and outputs until the removal rolls it back. ' +
         'A release that already runs the Receiver is changed in place unless `beside` is passed.'
     ),
   logs_namespace: z
@@ -1516,7 +1516,7 @@ function wizardEnvelopeMeta(data: WizardData): {
       if (data.install_mode === 'upgrade-existing' && data.existing_helm_release) {
         warnings.push(`this plan UPGRADES the existing Helm release \`${data.existing_helm_release.name}\` in \`${data.existing_helm_release.namespace}\` (sidecar goes INTO it): no second ${data.forwarder ?? 'forwarder'} is deployed`);
       } else if (data.install_mode === 'beside-existing' && data.existing_helm_release) {
-        warnings.push(`this plan installs a SECOND ${data.forwarder ?? 'forwarder'} release beside \`${data.existing_helm_release.name}\` in \`${data.existing_helm_release.namespace}\`, which stays as it is. Until the teardown the chosen logs are sent twice, once by each release, and the destination stores and bills both copies. Tell the user before they run the plan. \`existing_release_route: "in-place"\` upgrades the existing release instead.`);
+        warnings.push(`this plan installs a SECOND ${data.forwarder ?? 'forwarder'} release beside \`${data.existing_helm_release.name}\` in \`${data.existing_helm_release.namespace}\`, which stays as it is. Until the removal the chosen logs are sent twice, once by each release, and the destination stores and bills both copies. Tell the user before they run the plan. \`existing_release_route: "in-place"\` upgrades the existing release instead.`);
       } else if (data.install_mode === 'fresh-release' && data.app === 'receiver') {
         warnings.push(`this plan deploys a FRESH ${data.forwarder ?? 'forwarder'} Helm release (no existing helm-managed forwarder was detected). If the user has a non-helm-managed forwarder running, this WILL create a second one alongside it. Confirm with the user before running the plan.`);
       }
@@ -1866,7 +1866,7 @@ export async function executeAdviseInstall(
       shape: {
         type: 'string',
         answer_field: 'logs_namespace',
-        description: 'The namespace whose container logs the second release reads. Until the teardown they are sent twice, once by each release.',
+        description: 'The namespace whose container logs the second release reads. Until the removal they are sent twice, once by each release.',
         example: 'shop',
       },
     });
