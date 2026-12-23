@@ -1459,14 +1459,18 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         'Remove the containers, the jobs, the route app and the `_indexers` package of the Log10x App, restart the heavy forwarder, then delete the paths the install created under `/opt/tenx` and the folder itself. ' +
         'Where another Receiver sends compact events through this heavy forwarder, leave `' + HF_INDEXERS_APP + '` in place. ' +
         'Keep the Log10x App on the search head and the `tenx_dml` index for the compact events already indexed.',
-      commands: [
-        `docker rm -f tenx-fluentbit ${receiver} tenx-fluentbit-back`,
-        'rm -f /etc/cron.d/tenx-rfs',
-        `rm -rf ${HF_ROUTE_APP.replace(/\/local$/, '')} ${HF_INDEXERS_APP}`,
-        'find /opt/splunk/etc/users -type d -name tenx-for-splunk -prune -exec rm -rf {} +',
-        RESTART_HF,
-      ],
+      commands: [],
       commandGroups: [
+        {
+          label: 'Remove the containers, the clean-up job and the apps, and restart the heavy forwarder',
+          commands: [
+            `docker rm -f tenx-fluentbit ${receiver} tenx-fluentbit-back`,
+            'rm -f /etc/cron.d/tenx-rfs',
+            `rm -rf ${HF_ROUTE_APP.replace(/\/local$/, '')} ${HF_INDEXERS_APP}`,
+            'find /opt/splunk/etc/users -type d -name tenx-for-splunk -prune -exec rm -rf {} +',
+            RESTART_HF,
+          ],
+        },
         {
           label: 'Remove the Splunk user of the clean-up job, as root in your own terminal',
           commands: [`# This asks for the heavy forwarder's admin password and removes the user and the role ${HF_CLEAN_USER}.`, HF_REMOVE_LOGIN],

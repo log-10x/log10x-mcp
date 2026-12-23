@@ -280,7 +280,8 @@ test('heavy forwarder: the admin password creates a user for the clean-up job, a
 });
 
 test('heavy forwarder: the removal deletes the user and the role, and the leftovers check names the login file', () => {
-  const [user, { commands: last }] = splunkUfRecipe(HF).teardown.at(-1)!.commandGroups!;
+  const [host, user, { commands: last }] = splunkUfRecipe(HF).teardown.at(-1)!.commandGroups!;
+  assert.match(host.commands.at(-1)!, /splunk restart$/, 'Splunk runs again before its user is removed');
   const remove = user.commands.at(-1)!;
   assert.match(remove, /read -rs /);
   const gone = runAsked(remove, 'pw', '-K - https.*tenx_cleanup$');
