@@ -64,7 +64,7 @@ function appPackage(root: string, version: string): void {
   execFileSync('tar', ['-czf', join(root, 'tenx-for-splunk.tgz'), '-C', join(root, 'src'), 'tenx-for-splunk']);
 }
 
-test('heavy forwarder: step 2 makes the folder, then stops below version 1.4.5 before slim runs', () => {
+test('heavy forwarder: step 2 makes the folder, then stops below version 1.4.8 before slim runs', () => {
   const step = splunkUfRecipe(HF).install[1];
   assert.deepEqual(step.commands, []);
   const [first, second] = step.commandGroups!;
@@ -77,14 +77,14 @@ test('heavy forwarder: step 2 makes the folder, then stops below version 1.4.5 b
   assert.ok(step.rationale.indexOf('mkdir') < step.rationale.indexOf('save it as `/tmp/tenx-app/tenx-for-splunk.tgz`'));
   assert.equal(build.commands.length, 1);
   assert.match(build.commands[0], /slim partition \/tmp\/tenx-app\/tenx-for-splunk\.tgz -o \/tmp\/tenx-app\/out/);
-  for (const [version, passes] of [['1.4.4', false], ['1.3.9', false], ['0.9.9', false], ['1.4.5', true], ['1.10.0', true], ['2.0.0', true]] as const) {
+  for (const [version, passes] of [['1.4.7', false], ['1.3.9', false], ['0.9.9', false], ['1.4.8', true], ['1.10.0', true], ['2.0.0', true]] as const) {
     const root = mkdtempSync(join(tmpdir(), 'tenx-app-'));
     appPackage(root, version);
     const r = runStep2(build.commands[0], root);
     assert.equal(r.status === 0, passes, `${version}: ${r.out}`);
     assert.equal(r.out.includes('SLIM'), passes, `${version}: ${r.out}`);
     assert.ok(r.out.includes(version), `${version}: ${r.out}`);
-    if (!passes) assert.ok(r.out.includes('1.4.5 or later'), r.out);
+    if (!passes) assert.ok(r.out.includes('1.4.8 or later'), r.out);
   }
   assert.match(install.commands.join('\n'), /splunk install app \/tmp\/tenx-app\/out\/tenx-for-splunk-\*-_indexers\/tenx-for-splunk-\*-_indexers\.tar\.gz -update 1/);
   assert.match(step.rationale, /copy the folder `\/tmp\/tenx-app\/out` to the same path on the heavy forwarder/);

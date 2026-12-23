@@ -1283,8 +1283,8 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       rationale:
         'The heavy forwarder needs the rules of the `_indexers` package to index the compact events it reads from files. ' +
         `The Log10x App's page shows what to install on each Splunk tier: ${APP_TIERS_URL}. ` +
-        'In the first block, run `mkdir`, then download the Log10x App package, version 1.4.5 or later, from Splunkbase and save it as `' + appPackage + '`. ' +
-        'The next command reads the version in the package and stops with a message below 1.4.5; otherwise it runs `slim partition` on the package and unpacks its `_indexers` package. ' +
+        'In the first block, run `mkdir`, then download the Log10x App package, version 1.4.8 or later, from Splunkbase and save it as `' + appPackage + '`. ' +
+        'The next command reads the version in the package and stops with a message below 1.4.8; otherwise it runs `slim partition` on the package and unpacks its `_indexers` package. ' +
         'The second block installs that package. Run both as the user Splunk runs as, since `slim` makes its output folder readable by its owner only. ' +
         `For a heavy forwarder with no outbound route, run the first block on another machine with Splunk, then copy the folder \`${appWork}/out\` to the same path on the heavy forwarder and run the second there.`,
       commands: [],
@@ -1296,9 +1296,9 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             "# The heavy forwarder reads the compact events and template records back from files. The app's _indexers package has the rules that index them, so this host needs it beside the app on the search head.",
             '# Run this block and the next as the user Splunk runs as. If the heavy forwarder has no outbound route, run this block on another machine with Splunk.',
             `mkdir -p ${appWork}`,
-            `# Download the Log10x App package, version 1.4.5 or later, from Splunkbase and save it as ${appPackage}, then run the next command. slim's warnings about unknown settings can be ignored.`,
+            `# Download the Log10x App package, version 1.4.8 or later, from Splunkbase and save it as ${appPackage}, then run the next command. slim's warnings about unknown settings can be ignored.`,
             `tar -xzOf ${appPackage} tenx-for-splunk/default/app.conf | awk -F' *= *' '/^version *=/ && !seen { seen = 1; split($2, v, "."); ` +
-              `if (v[1] * 1000000 + v[2] * 1000 + v[3] < 1004005) { print "Found Log10x App " $2 "; version 1.4.5 or later is needed."; bad = 1 } else print "Found Log10x App " $2 "." } ` +
+              `if (v[1] * 1000000 + v[2] * 1000 + v[3] < 1004008) { print "Found Log10x App " $2 "; version 1.4.8 or later is needed."; bad = 1 } else print "Found Log10x App " $2 "." } ` +
               `END { if (!seen) print "No version in the package."; exit (bad || !seen) }' \\` +
               `\n  && /opt/splunk/bin/slim partition ${appPackage} -o ${appWork}/out \\` +
               `\n  && tar -xzf ${appWork}/out/tenx-for-splunk-*-_indexers.tar.gz -C ${appWork}/out`,
