@@ -224,8 +224,9 @@ function cloudPrepareStep(index: string): PlanStep {
 
 const CLOUD_NOTES = [
   'Run the commands on each host as root. Where systemd runs the Universal Forwarder, restart its unit, SplunkForwarder, in place of each splunk restart of the plan.',
-  'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the forwarder side against a standalone Splunk Enterprise instance.',
 ];
+const CLOUD_SCOPE = 'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the forwarder side against a standalone Splunk Enterprise instance.';
+const CLOUD_SCOPE_ADD_ON = 'This plan has been run on a Linux host against a Splunk Cloud trial stack of one node.';
 
 /** The check that the raw log no longer reaches Splunk; `where` selects its raw events. */
 function rawMonitorOff(opts: SplunkUfPlanOptions, log: string, where: string): VerifyProbe {
@@ -692,7 +693,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             'The plan reads one log file. Each further file takes its own `tail` input and `file` output, and a source of another field profile takes its own set of containers.',
             `Rotate the files of \`${folderB}\` with the host's log rotation, as for the application's log.`,
           ]),
-      ...(onCloud(opts) ? CLOUD_NOTES : []),
+      ...(onCloud(opts) ? [...CLOUD_NOTES, CLOUD_SCOPE] : []),
       'On each host the heavy forwarder\'s index-time rules (index overrides, masks, `nullQueue` filters) do not apply to compact events.' +
         (onCloud(opts) ? '' : ` To keep them, place the Receiver beside the heavy forwarder: ${SPLUNK_UF_HF_DOC_URL}`),
     ],
@@ -962,7 +963,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             'The plan reads one log file, and each line is one event. Each further source takes its own stanza and its own Receiver on another socket; `event_start` in a stanza joins the lines of a multi-line event.',
             'Where a deployment server manages the forwarders, install the add-on in its `deployment-apps` folder: a push replaces the whole app on the forwarder, `local` included.',
           ]),
-      ...(onCloud(opts) ? CLOUD_NOTES : []),
+      ...(onCloud(opts) ? [...CLOUD_NOTES, sample ? CLOUD_SCOPE : CLOUD_SCOPE_ADD_ON] : []),
       relay.notes[relay.notes.length - 1],
     ],
     install,
@@ -1149,6 +1150,7 @@ function cloudPrepareForHeavyForwarder(index: string): PlanStep {
 }
 
 const HF_CLOUD_NOTES = [
+  'This plan has been run with one heavy forwarder against a Splunk Cloud trial stack of one node.',
   'Run the commands on the heavy forwarder\'s host as root, except where a block names the user Splunk runs as. Where systemd runs Splunk there, restart its unit, Splunkd, in place of each splunk restart of the plan.',
   'The Splunk admin login that the commands and the clean-up job use is the heavy forwarder\'s own, for its management port on localhost. The plan never asks for a login of the stack.',
 ];

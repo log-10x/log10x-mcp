@@ -284,7 +284,12 @@ test('Universal Forwarder per host on Splunk Cloud: only the Splunk step and the
     });
     const text = JSON.stringify(there);
     assert.doesNotMatch(text, /\/opt\/splunk\/|:8089|:8088|services\/collector|Admin Config Service|beside the heavy forwarder|HEC on port/);
-    assert.match(text, /forwarder side against a standalone Splunk Enterprise instance/);
+    const scope = there.notes.filter((n) => n.includes('trial stack'));
+    assert.deepEqual(scope, [
+      o.route === 'pipe' && !o.sampleLog
+        ? 'This plan has been run on a Linux host against a Splunk Cloud trial stack of one node.'
+        : 'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the forwarder side against a standalone Splunk Enterprise instance.',
+    ]);
   }
 });
 
@@ -298,7 +303,7 @@ test('heavy forwarder on Splunk Cloud: only the Splunk step and the checks in Sp
     assert.deepEqual(there.install.slice(1), today.install.slice(1));
     assert.deepEqual(there.teardown, today.teardown);
     assert.equal(there.hosts, today.hosts);
-    assert.deepEqual(there.notes.filter((n) => !today.notes.includes(n)).length, 2);
+    assert.deepEqual(there.notes.filter((n) => !today.notes.includes(n)).length, 3);
     assert.deepEqual(today.notes.filter((n) => !there.notes.includes(n)), []);
 
     const [step] = there.install;
@@ -330,10 +335,11 @@ test('heavy forwarder on Splunk Cloud: every management port is that of its own 
   const plan = splunkUfPlanParts({ ...HF, splunkDeployment: 'splunk-cloud' })!;
   const text = JSON.stringify(plan);
   for (const [address] of text.matchAll(/https:\/\/[^\s"'\\]+:8089/g)) assert.equal(address, 'https://localhost:8089');
-  assert.doesNotMatch(text, /:8088|services\/collector|HEC on port|Admin Config Service|cluster manager|run on a Splunk Cloud trial/);
+  assert.doesNotMatch(text, /:8088|services\/collector|HEC on port|Admin Config Service|cluster manager/);
   const outputs = plan.install.flatMap((s) => s.files ?? []).filter((f) => f.path.endsWith('outputs.conf'));
   assert.equal(outputs.length, 1);
   assert.doesNotMatch(outputs[0].contents, /tcpout/);
+  assert.ok(plan.notes.includes('This plan has been run with one heavy forwarder against a Splunk Cloud trial stack of one node.'));
   assert.match(plan.notes.join('\n'), /is the heavy forwarder's own, for its management port on localhost\. The plan never asks for a login of the stack\./);
 });
 
