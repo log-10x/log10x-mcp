@@ -298,10 +298,11 @@ test('heavy forwarder: a refused login stops the clean-up and the teardown wait,
   mkdirSync(events, { recursive: true });
   const read = join(events, 'read.ndjson');
   const batch = join(events, 'batch.ndjson');
+  const open = join(events, 'open.ndjson');
   const unread = join(events, 'unread.ndjson');
   const grown = join(events, 'grown.ndjson');
   const grownBatch = join(events, 'grown-batch.ndjson');
-  for (const f of [read, batch, unread, grown, grownBatch]) {
+  for (const f of [read, batch, open, unread, grown, grownBatch]) {
     writeFileSync(f, '~a\n');
     utimesSync(f, 1, 1);
   }
@@ -321,13 +322,14 @@ test('heavy forwarder: a refused login stops the clean-up and the teardown wait,
     [join(events, 'gone.ndjson')]: at('finished reading', 3),
     [read]: at('finished reading', 3),
     [batch]: at('done reading (batch)', 3),
-    [unread]: at('open file', 3),
+    [open]: at('open file', 3),
+    [unread]: at('reading (batch)', 2),
     [grown]: at('finished reading', 2),
     [grownBatch]: at('done reading (batch)', 2),
   };
   curl(`cat <<'X'\n${JSON.stringify({ entry: [{ content: { inputs } }] })}\nX`);
   assert.equal(spawnSync('sh', [join(root, 'compact-clean.sh')], { env, encoding: 'utf8' }).status, 0);
-  assert.deepEqual([read, batch, unread, grown, grownBatch].map((f) => existsSync(f)), [false, false, true, true, true]);
+  assert.deepEqual([read, batch, open, unread, grown, grownBatch].map((f) => existsSync(f)), [false, false, false, true, true, true]);
   rmSync(root, { recursive: true, force: true });
 });
 

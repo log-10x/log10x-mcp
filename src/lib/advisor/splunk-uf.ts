@@ -1005,8 +1005,9 @@ const HF_DEFAULT_INDEX = '<index>';
 const HF_AUTH = '/opt/tenx/splunk-auth';
 /** The Splunk user of the clean-up job, and the role of the same name. `list_inputs` is the capability the file status asks for. */
 const HF_CLEAN_USER = 'tenx_cleanup';
-/** Splunk's status of each monitored file; the clean-up deletes those it reports as read, in either
- * of its two reading modes, up to their size on disk. The size in the status lags behind a file that grows. */
+/** Splunk's status of each monitored file; the clean-up deletes those whose reported position is their
+ * size on disk. The size in the status lags behind a file that grows, and a large file that grew can keep the type
+ * `open file` after Splunk has read and closed it. */
 const HF_STATUS_URL = 'https://localhost:8089/services/admin/inputstatus/TailingProcessor:FileStatus?output_mode=json';
 /**
  * Opens a command that asks for the admin password: `api` calls Splunk with it. The parentheses make the shell read the
@@ -1177,7 +1178,7 @@ crcSalt = <SOURCE>
 }
 printf '%s' "$status" | python3 -c 'import json, os, sys
 for path, status in json.load(sys.stdin)["entry"][0]["content"]["inputs"].items():
-    if (status.get("type") in ("finished reading", "done reading (batch)") and os.path.isfile(path)
+    if (status.get("type") in ("open file", "finished reading", "done reading (batch)") and os.path.isfile(path)
             and status.get("file position") == os.path.getsize(path)):
         print(path)' > /opt/tenx/compact-finished.txt
 find /opt/tenx/compact -type f -mmin +"$MINUTES" | grep -Fx -f /opt/tenx/compact-finished.txt |
@@ -1344,7 +1345,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       title: 'Schedule the clean-up of the files already read',
       rationale:
         'Two scheduled jobs delete the event files and the compact files after use, so that they do not fill the disk. ' +
-        `The jobs run every ten minutes and delete files older than ${minutes} minutes, the second job only those the heavy forwarder reports as finished reading. ` +
+        `The jobs run every ten minutes and delete files older than ${minutes} minutes, the second job only those the heavy forwarder has read to the end. ` +
         'Keep the minutes above the longest time the Receiver may be stopped. ' +
         `The second job signs in to Splunk as the user \`${HF_CLEAN_USER}\`, whose role has the one capability \`list_inputs\`.`,
       files: [f.cleanScript, f.cron],
@@ -1439,7 +1440,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       rationale:
         'Waits until the Receiver has processed every routed event and Splunk has read every compact file, so that no event is lost. ' +
         `The first command waits until the Receiver runs, Fluent Bit holds no unsent chunk in \`/opt/tenx/fluent-bit-state\`, and no file of \`/opt/tenx/rfs\` or \`/opt/tenx/compact\` has changed for two minutes. ` +
-        'The second runs the clean-up script with zero minutes until the compact folder is empty: it deletes each file the heavy forwarder reports as finished reading. ' +
+        'The second runs the clean-up script with zero minutes until the compact folder is empty: it deletes each file the heavy forwarder has read to the end. ' +
         'Each stops with status 1 after 30 minutes and lists what holds it, and the second does not start when the first stops. ' +
         'It stops at once when Splunk refuses the login in `' + HF_AUTH + '`. ' +
         'Remove the containers and files once both end with status 0, or once each file left is accounted for.',
@@ -1448,7 +1449,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         `sh -c 'n=0; until [ -z "$(find /opt/tenx/rfs /opt/tenx/compact -type f -mmin -2)" ] && [ -z "$(find /opt/tenx/fluent-bit-state -name "*.flb")" ] && [ -n "$(docker ps -q --filter name=^${receiver}$ --filter status=running)" ]; ` +
           `do n=$((n+1)); if [ $n -gt 60 ]; then echo "Still waiting after 30 minutes. Changed in the last two minutes:"; find /opt/tenx/rfs /opt/tenx/compact -type f -mmin -2; ` +
           `echo "Unsent Fluent Bit chunks:"; find /opt/tenx/fluent-bit-state -name "*.flb"; echo "Receiver container:"; docker ps -a --filter name=^${receiver}$ --format "{{.Names}} {{.Status}}"; exit 1; fi; sleep 30; done' \\` +
-          `\n  && sh -c 'n=0; until MINUTES=0 sh /opt/tenx/compact-clean.sh || exit 1; [ -z "$(find /opt/tenx/compact -type f)" ]; do n=$((n+1)); if [ $n -gt 60 ]; then echo "Not reported as finished reading after 30 minutes:"; find /opt/tenx/compact -type f; exit 1; fi; sleep 30; done'`,
+          `\n  && sh -c 'n=0; until MINUTES=0 sh /opt/tenx/compact-clean.sh || exit 1; [ -z "$(find /opt/tenx/compact -type f)" ]; do n=$((n+1)); if [ $n -gt 60 ]; then echo "Not reported as read to the end after 30 minutes:"; find /opt/tenx/compact -type f; exit 1; fi; sleep 30; done'`,
       ],
     },
     {
