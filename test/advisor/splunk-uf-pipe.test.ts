@@ -187,7 +187,8 @@ test('pipe: the last removal step is one block that takes Fluent Bit off with th
     assert.equal(last.title, 'Remove Fluent Bit');
     assert.equal(last.commandGroups, undefined);
     assert.equal(last.commands.length, 2);
-    assert.equal(last.commands[0], '# Skip this block if Fluent Bit was on the host before the install.');
+    assert.equal(last.commands[0], '# Skip this block if Fluent Bit was on the host before the install, or if anything else on the host uses it.');
+    assert.doesNotMatch(last.rationale, /Skip/);
     assert.match(last.commands[1], /^if command -v apt-get .*; then\n {2}apt-get purge .*\nelif command -v dnf .*; then\n {2}dnf remove .*\nelif command -v yum .*; then\n {2}yum remove .*\nelse\n {2}echo .*\nfi$/);
   }
 });
@@ -217,6 +218,7 @@ test('hand edit: before and after are the commands around the comments that desc
     assert.ok(stop.handEdit!.more.includes(changeLine) && stop.rationale.includes(changeLine));
     assert.ok(stop.commands.some((c) => c.startsWith(`# In the monitor of ${LOG} itself, set disabled = 1. ${changeLine.replace(/`/g, '')}`)));
     for (const marked of [LOG, 'disabled = 1']) assert.ok(back.handEdit!.instruction.includes(`\`${marked}\``), marked);
+    assert.match(back.handEdit!.more, /the lines written since then are sent again as original events\.$/);
     const sample = plan({ ...SAMPLE, route });
     assert.ok([...sample.install, ...sample.teardown].every((s) => s.handEdit === undefined));
   }
@@ -266,4 +268,19 @@ test('file relay: the forwarder owns the app before its restart, and the templat
     assert.deepEqual(probes(relay), probes(plan(opts)));
     assert.deepEqual(probes(relay).map((v) => v.name), shared);
   }
+});
+
+test('pipe: the comments say what the host needs, where the add-on starts to read and what the removal sends again', () => {
+  const [own, sample] = [plan(OWN), plan(SAMPLE)];
+  for (const p of [own, sample]) {
+    assert.equal(step(p.install, 'Start the Receiver').commands[0], '# The Receiver runs as a Docker container, so this host needs Docker.');
+    assert.doesNotMatch(JSON.stringify(p), /no files in between/);
+  }
+  const reads = (p: typeof own) => step(p.install, 'Configure the Log10x add-on').commands.at(-2);
+  assert.match(reads(own)!, /reads only the lines written after this restart:$/);
+  assert.match(reads(sample)!, /start = head makes the add-on read the sample from its start\.$/);
+  const inputs = (p: typeof own) => step(p.install, 'Configure the Log10x add-on').files![0].contents;
+  assert.doesNotMatch(inputs(own), /^start =/m);
+  assert.match(inputs(sample), /^start = head$/m);
+  assert.match(step(own.teardown, 'Return the log file to the Universal Forwarder').commands[1], /^# .* sent again as original events\.$/);
 });

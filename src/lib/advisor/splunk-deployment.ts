@@ -127,7 +127,7 @@ export type SplunkHecForwarder = 'fluentbit' | 'fluentd' | 'otel-collector';
 export const UNVERIFIED_HEC_SETTING: Readonly<Record<SplunkHecForwarder, string>> = {
   fluentbit: '`TLS.Verify Off` in both outputs',
   fluentd: '`tls_verify_mode none` in both outputs',
-  'otel-collector': 'tls: { insecure_skip_verify: true } here',
+  'otel-collector': '`tls: { insecure_skip_verify: true }` in the `splunk_hec/tenx` exporter',
 };
 
 const unverifiedWarning = (setting: string): string =>

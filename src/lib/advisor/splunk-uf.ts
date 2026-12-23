@@ -395,7 +395,7 @@ function returnMonitorEdit(log: string, after: string[], afterLabel: string): Ha
     before: [],
     beforeLabel: '',
     instruction: `In the forwarder's own monitor of \`${log}\`, undo the change that stopped it: remove \`disabled = 1\`, or the pattern added to \`blacklist\`.`,
-    more: 'The stanza is the one the install changed. The forwarder reads the log again after its restart.',
+    more: 'The stanza is the one the install changed. After its restart, the forwarder reads on from where the monitor stopped, so the lines written since then are sent again as original events.',
     after,
     afterLabel,
   };
@@ -808,7 +808,9 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         'It runs as the user the forwarder runs as, so that the add-on can write to the socket.',
       commands: [
         ...sendsToStack(opts, 'Universal Forwarder'),
-        `# Create the folder of the socket for the user the forwarder runs as, now and at each boot:`,
+        '# The Receiver runs as a Docker container, so this host needs Docker.',
+        '# The add-on in the forwarder sends each log line to the Receiver through a socket.',
+        '# Create the folder of the socket for the user the forwarder runs as, now and at each boot:',
         `stat -c 'd ${PIPE_SOCKET_FOLDER} 0750 %U %G -' ${UF_HOME}/var > ${PIPE_TMPFILES}`,
         `systemd-tmpfiles --create ${PIPE_TMPFILES}`,
         `docker run -d --restart unless-stopped --name tenx-receiver --network host \\\n  --user "$(stat -c %u:%g ${UF_HOME}/var)" -v ${PIPE_SOCKET_FOLDER}:${PIPE_SOCKET_FOLDER} ${EDGE_MANIFEST_IMAGE} \\\n  ${receiverArgs(fieldProfile, [`fluentbitInputPath ${pipeSocket(log)}`, 'fluentbitOutputPort 24225'])}`,
@@ -828,8 +830,8 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Install the Log10x add-on on the Universal Forwarder',
       rationale:
-        'The add-on `TA-tenx-pipe` gives the compact events straight to the Universal Forwarder, with no files in between. ' +
-        'It runs on Linux and needs no Python. ' +
+        'The add-on passes the compact events to the Universal Forwarder with no second folder to monitor, and its limited buffers on disk outlast a forwarder restart. ' +
+        'The add-on, `TA-tenx-pipe`, runs on Linux and needs no Python. ' +
         'Its archive keeps the execute bit of `bin/tenx_pipe.sh`, which the forwarder needs to start it.',
       commands: [
         `curl -fsSL ${PIPE_ARCHIVE} \\\n  | tar -xz -C ${UF_HOME}/etc/apps --strip-components=8 ${PIPE_ARCHIVE_FOLDER}`,
@@ -842,7 +844,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         'The stanza `templates` sends the template records to `tenx_dml`. ' +
         (sample
           ? '`start = head` reads the sample from its start. '
-          : "The restart starts the add-on at the end of the log, while the forwarder's own monitor still reads it. " +
+          : "The add-on reads only the lines written after it starts, while the forwarder's own monitor still reads the log. " +
             'From that restart until the monitor is turned off, Splunk receives each line twice, raw and compact, so that no line is lost at the switch. ') +
         'With `useACK = true`, a restarting forwarder waits until the indexers confirm the events it has sent. The setting applies to everything this forwarder sends over its TCP outputs; ' +
         'when a confirmation is lost, the forwarder sends those events again and Splunk indexes them twice. ' +
@@ -852,6 +854,9 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         '# Give the add-on to the user the forwarder runs as:',
         `chown -R "$(stat -c %U:%G ${UF_HOME}/var)" ${PIPE_APP}`,
         ...(sample ? ["# The forwarder's rate limit, maxKBps = 256 by default, sets how long the sample takes to arrive.", `# ${SAMPLE_DATES}`] : []),
+        sample
+          ? '# The setting start = head makes the add-on read the sample from its start.'
+          : '# The add-on starts at the end of the log and reads only the lines written after this restart:',
         RESTART_UF,
       ],
     },
@@ -920,10 +925,9 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   const removeFluentBit: PlanStep = {
     title: 'Remove Fluent Bit',
     rationale:
-      'Removes the Fluent Bit package the install added, with its settings and its apt or yum source. ' +
-      'Skip it if Fluent Bit was on the host before the install, or if anything else on the host uses it.',
+      'Removes the Fluent Bit package the install added, with its settings and its apt or yum source.',
     commands: [
-      '# Skip this block if Fluent Bit was on the host before the install.',
+      '# Skip this block if Fluent Bit was on the host before the install, or if anything else on the host uses it.',
       [
         'if command -v apt-get >/dev/null; then',
         '  apt-get purge -y fluent-bit && rm -rf /etc/fluent-bit /etc/apt/sources.list.d/fluent-bit.list /usr/share/keyrings/fluentbit-keyring.gpg',
@@ -965,7 +969,11 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             'Where the add-on reads other logs as well, delete the stanza of this log alone, keep the add-on and leave out the blocks that remove the rest. ' +
             'Acknowledgement goes back to the setting the forwarder had. ' +
             sentTwice(log, 'the add-on'),
-          commands: [`# ${undoMonitorEdit(log)}`, ...stopAddOn],
+          commands: [
+            `# ${undoMonitorEdit(log)}`,
+            '# When the monitor is turned back on, the lines written while the add-on ran are sent again as original events.',
+            ...stopAddOn,
+          ],
           handEdit: returnMonitorEdit(log, stopAddOn, 'Remove the add-on and restart the forwarder'),
         },
         {
