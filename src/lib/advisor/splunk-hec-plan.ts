@@ -19,6 +19,7 @@ import {
   cloudResultProbe,
   cloudTeardownStep,
   createHostTokenAction,
+  handActionData,
   isSplunkCloud,
   measuredHourSearch,
   newestEventsSearch,
@@ -135,11 +136,7 @@ export function splunkHecPrepareStep(forwarderLabel: string, splunk: SplunkHecOp
       ...tokenCheck,
       `# The rest of the app's setup: ${SPLUNK_APP_SETUP_URL}`,
     ],
-    handActions: {
-      actions: [createHostTokenAction(index, tokenIndexes), setMacroAction(index)],
-      after: tokenCheck,
-      afterLabel: HOST_TOKEN_CHECK_LABEL,
-    },
+    handActions: handActionData([createHostTokenAction(index), setMacroAction(index)], tokenCheck, HOST_TOKEN_CHECK_LABEL),
   };
 }
 

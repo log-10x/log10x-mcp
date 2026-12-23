@@ -54,7 +54,7 @@ export interface PlanStep {
    * Actions the reader does in Splunk Web, for pages that show each as a row, then the commands to run once they are done.
    * `commands` describes each action as comments and holds the entries of `after` in the same order; the text rendering uses `commands`.
    */
-  handActions?: { actions: HandAction[]; after: string[]; /** Label of the block after the actions; empty when `after` is. */ afterLabel: string };
+  handActions?: HandActions;
   /**
    * Optional single config blob to write to disk. The command list may
    * reference the resulting filename. Most steps emit at most one file;
@@ -89,6 +89,14 @@ export type HandActionId = 'indexes' | 'app' | 'hec-token' | 'macro';
 
 /** One action in Splunk Web, with the two texts of a hand edit. Each id appears once in a step. */
 export type HandAction = { id: HandActionId } & Pick<HandEdit, 'instruction' | 'more'>;
+
+/** The actions of a step, and the commands to run once they are done. */
+export interface HandActions {
+  actions: HandAction[];
+  after: string[];
+  /** Label of the block after the actions; empty when `after` is. */
+  afterLabel: string;
+}
 
 /** A search the reader runs in Splunk Web, and what its result reads when the check passes. */
 export interface WebSearch {

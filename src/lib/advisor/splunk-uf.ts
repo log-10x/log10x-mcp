@@ -373,11 +373,11 @@ function stopMonitorEdit(log: string, pattern: string, around: Pick<HandEdit, 'b
     ...around,
     instruction: `Set \`disabled = 1\` in the forwarder's own monitor stanza for \`${log}\`.`,
     more: [
-      'The list shows each stanza beside the file that sets it.',
-      DISABLED_LINE,
-      `Where a stanza for a folder above the log, or one with a wildcard, takes the log together with other files, add \`${pattern}\` to its \`blacklist\` instead.`,
+      `The list shows each stanza beside the file that sets it. ${DISABLED_LINE}`,
+      'Where a stanza for a folder above the log, or one with a wildcard, takes the log together with other files, add this to its `blacklist` instead:',
+      `\`${pattern}\``,
       ...more,
-    ].join(' '),
+    ].join('\n\n'),
     afterLabel: 'Restart the forwarder',
   };
 }
