@@ -288,7 +288,7 @@ export function cloudTeardownStep(compactIndex: string, token: CloudToken = 'cre
       {
         id: 'indexes',
         instruction: `Delete the indexes \`${compactIndex}\` and \`tenx_dml\` when no other source sends compact events to them.`,
-        more: 'In Splunk Web, both are under Settings > Indexes. Splunk deletes the events with the index, so leave an index that holds other events. When another source still sends to them, leave both indexes and the app.',
+        more: 'In Splunk Web, both are under Settings > Indexes. Splunk deletes the events with the index, so leave an index that also has other events. When another source still sends to them, leave both indexes and the app.',
       },
       {
         id: 'app',
@@ -312,7 +312,7 @@ export function cloudTemplateTeardownStep(eventIndex: string): PlanStep {
         id: 'indexes',
         instruction: `Delete the index \`tenx_dml\` once nobody searches the compact events in \`${eventIndex}\`.`,
         more:
-          `In Splunk Web, the index is under Settings > Indexes. Leave \`${eventIndex}\`, which holds the other events of the forwarders. ` +
+          `In Splunk Web, the index is under Settings > Indexes. Leave \`${eventIndex}\`, which has the other events of the forwarders. ` +
           'Without `tenx_dml` and the app, the compact events there stay compact. When another source still sends compact events, leave the index and the app.',
       },
       {

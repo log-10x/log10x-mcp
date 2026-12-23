@@ -319,7 +319,7 @@ test('heavy forwarder on Splunk Cloud: only the Splunk step and the checks in Sp
     assertSplunkSide(there.teardown.at(-1)!);
     const [dml, app] = there.teardown.at(-1)!.handActions!.actions;
     assert.equal(dml.instruction, `Delete the index \`tenx_dml\` once nobody searches the compact events in \`${index}\`.`);
-    assert.ok(dml.more.includes(`Leave \`${index}\`, which holds the other events`));
+    assert.ok(dml.more.includes(`Leave \`${index}\`, which has the other events`));
     assert.equal(app.instruction, 'Uninstall the Log10x App once `tenx_dml` is deleted.');
     assert.match(there.install[0].handActions!.actions[0].more, /^The heavy forwarder must already send to the stack through the stack's forwarder credentials package/);
     assert.equal(there.hosts, today.hosts);
