@@ -286,7 +286,7 @@ test('Universal Forwarder per host on Splunk Cloud: only the Splunk step and the
     assert.doesNotMatch(text, /\/opt\/splunk\/|:8089|:8088|services\/collector|Admin Config Service|beside the heavy forwarder|HEC on port/);
     const scope = there.notes.filter((n) => n.includes('trial stack'));
     assert.deepEqual(scope, [
-      o.route === 'pipe' && !o.sampleLog
+      !o.sampleLog
         ? 'This plan has been run on a Linux host against a Splunk Cloud trial stack of one node.'
         : 'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the forwarder side against a standalone Splunk Enterprise instance.',
     ]);
@@ -396,23 +396,22 @@ test('the token check is one block with a request for each index, on every deplo
   }
 });
 
-test('the check of the raw log leaves compact events out on the pipe route, and the file relay gives them another source', () => {
+test('per-host plans: compact events carry the source of the log, so the raw searches leave them out', () => {
   const log = UF.logPath!;
   for (const splunkDeployment of [undefined, ...SPLUNK_DEPLOYMENTS.map((d) => d.value)]) {
     for (const route of SPLUNK_UF_ROUTES) {
       const parts = splunkUfPlanParts({ ...UF, route, splunkDeployment })!;
       const probe = parts.verify.find((v) => v.name === 'raw monitor off')!;
       const search = probe.webSearches?.[0].search ?? probe.commands[0];
-      const returned = JSON.stringify(parts.teardown);
-      assert.ok(search.includes(`source="${log}"`));
-      if (route === 'pipe') {
-        assert.ok(search.includes('index=* sourcetype!=tenx_encoded '), search);
-        assert.ok(returned.includes('index=* sourcetype!=tenx_encoded '));
-      } else {
+      const raw = `index=* sourcetype!=tenx_encoded source="${log}"`;
+      assert.ok(search.includes(raw), search);
+      const returned = parts.teardown.find((s) => s.title === 'Return the log file to the Universal Forwarder')!.rationale;
+      assert.ok(returned.includes(`\`| tstats count where ${raw}\``), returned);
+      assert.ok(returned.includes(`The monitor resumes \`${log}\` where it stopped`), returned);
+      assert.doesNotMatch(returned, /\bmay\b/);
+      if (route === 'file-relay') {
         const inputs = parts.install.flatMap((s) => s.files ?? []).find((f) => f.path.endsWith('inputs.conf'))!.contents;
-        const monitors = [...inputs.matchAll(/^\[monitor:\/\/(.*)\]$/gm)].map((m) => m[1]);
-        assert.ok(monitors.length === 2 && !monitors.includes(log));
-        assert.doesNotMatch(inputs, /^source *=/m);
+        assert.deepEqual([...inputs.matchAll(/^source = (.*)$/gm)].map((m) => m[1]), [log]);
       }
     }
   }

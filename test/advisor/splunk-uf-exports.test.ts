@@ -48,7 +48,7 @@ test('sample log: the option adds the download, drops the raw-monitor step and i
   assert.deepEqual(titles(sample.install), ['Download the sample log', ...titles(own.install).filter((t) => t !== 'Stop the forwarder from reading the log')]);
   assert.equal(own.install.length, 5);
   assert.deepEqual(sample.verify.map((v) => v.name), own.verify.map((v) => v.name).filter((n) => n !== 'raw monitor off'));
-  assert.equal(own.verify.length, 6);
+  assert.equal(own.verify.length, 7);
 });
 
 test('sample log: the whole plan reads the sample with its sourcetype and field profile, outside /var/log', () => {

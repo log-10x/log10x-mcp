@@ -339,7 +339,7 @@ test('per-host plan: the guidance covers the files the plan adds, a cluster of i
   const md = String(plan.markdown);
   assert.match(md, /cluster manager/);
   assert.match(md, /Splunk Cloud/);
-  assert.match(md, /may resume `\/srv\/shop\/logs\/shop\.log` where it stopped/);
+  assert.match(md, /The monitor resumes `\/srv\/shop\/logs\/shop\.log` where it stopped/);
 });
 
 test('per-host plan: the blacklist takes the log, its rotated copies and the plan\'s own files, and leaves their neighbours', async () => {
