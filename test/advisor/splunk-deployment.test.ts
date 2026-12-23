@@ -25,6 +25,7 @@ import {
   type SplunkHecForwarder,
 } from '../../src/lib/advisor/reporter.js';
 import { SPLUNK_UF_ROUTES, splunkUfDeploymentProblem, splunkUfPlanParts, type SplunkUfPlanOptions } from '../../src/lib/advisor/splunk-uf.js';
+import { splunkResultProbe } from '../../src/lib/advisor/splunk-hec-plan.js';
 import { searchLines } from '../../src/lib/advisor/splunk-deployment.js';
 import { COLLECTOR_SPLUNK_EXPORTER } from '../../src/lib/advisor/collector-splunk.js';
 import { renderPlan } from '../../src/lib/advisor/render.js';
@@ -397,6 +398,7 @@ test('Universal Forwarder per host on Splunk Cloud: only the Splunk step and the
     assert.deepEqual([step.files, step.commandGroups, step.handActions!.after], [undefined, undefined, []]);
     assert.match(step.handActions!.actions[0].more, /^In Splunk Web, .* This needs the `sc_admin` role/);
     there.verify.forEach((v, i) => {
+      if (v.name === 'splunk-result') return assert.deepEqual(v, splunkResultProbe({ compactIndex: o.compactIndex, deployment: 'splunk-cloud' }));
       const inSplunk = today.verify[i].commands.some((c) => c.startsWith('/opt/splunk/bin/splunk search'));
       if (!inSplunk) return assert.deepEqual(v, today.verify[i]);
       assert.deepEqual(v.commands, []);

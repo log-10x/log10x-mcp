@@ -24,6 +24,7 @@ import {
   webProbe,
   type SplunkDeployment,
 } from './splunk-deployment.js';
+import { splunkResultProbe } from './splunk-hec-plan.js';
 import { fieldProfileModule, type SplunkFieldProfile } from './cribl.js';
 import { EDGE_MANIFEST_IMAGE } from '../runtime-image.js';
 
@@ -674,7 +675,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     },
     ...(sample
       ? []
-      : [rawMonitorOff(opts, log)]),
+      : [rawMonitorOff(opts, log), splunkResultProbe({ compactIndex: index, deployment: opts.splunkDeployment })]),
   ];
   const removeRelay = [
     'rm -rf /opt/splunkforwarder/etc/apps/tenx_relay',
@@ -914,7 +915,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     sharedProbe('expansion'),
     ...(sample
       ? []
-      : [rawMonitorOff(opts, log)]),
+      : [rawMonitorOff(opts, log), splunkResultProbe({ compactIndex: index, deployment: opts.splunkDeployment })]),
   ];
   // The restart comes before the checkpoint folder is removed: a forwarder that has the add-on creates that folder again.
   const stopAddOn = [`rm -rf ${PIPE_APP}`, RESTART_UF];

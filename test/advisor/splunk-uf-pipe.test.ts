@@ -6,6 +6,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, normalize } from 'node:path';
 
+import { splunkResultProbe } from '../../src/lib/advisor/splunk-hec-plan.js';
 import * as splunkUf from '../../src/lib/advisor/splunk-uf.js';
 import type { PlanStep } from '../../src/lib/advisor/types.js';
 import { EDGE_MANIFEST_IMAGE } from '../../src/lib/runtime-image.js';
@@ -54,7 +55,7 @@ test('route: a value outside the list is refused with a sentence and gets no pla
 
 // The first half of the SHA-256 of each part, with the Receiver image left out.
 const FILE_RELAY = [
-  [OWN, { hosts: '2b8c5fe53cb25648', notes: '3b5fb1a350600f25', install: '47732bd9b8e13fe1', verify: 'f16b2fe832124aa2', teardown: '72c34b5ee746b82f' }],
+  [OWN, { hosts: '2b8c5fe53cb25648', notes: '3b5fb1a350600f25', install: '47732bd9b8e13fe1', verify: 'e2f743d9ddf4f419', teardown: '72c34b5ee746b82f' }],
   [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '2116a388ec75ed2c', install: 'd816d7153e07aaae', verify: '85013b192449ee45', teardown: '56b17c41a6aa5936' }],
 ] as const;
 
@@ -106,7 +107,7 @@ test('pipe: the sample log adds the download, drops the monitor switch and its c
   ]);
   assert.deepEqual(titles(plan(SAMPLE).install), ['Download the sample log', ...own.slice(0, -1)]);
   assert.deepEqual(titles(plan({ ...OWN, fieldProfile: 'sysmon' }).install), own);
-  assert.deepEqual(plan(SAMPLE).verify.map((v) => v.name), plan(OWN).verify.map((v) => v.name).filter((n) => n !== 'raw monitor off'));
+  assert.deepEqual(plan(SAMPLE).verify.map((v) => v.name), plan(OWN).verify.map((v) => v.name).filter((n) => !['raw monitor off', 'splunk-result'].includes(n)));
   const text = JSON.stringify(plan(SAMPLE));
   for (const part of ['path = /opt/tenx-lab/otel-sample.log', 'start = head', '_meta = tenx_sourcetype::_json', '@run/fields/kubernetes-json.yaml']) assert.ok(text.includes(part), part);
   assert.ok(commands(plan(SAMPLE).install).at(-1)!.endsWith('/bin/splunk restart'));
@@ -267,6 +268,20 @@ test('file relay: the forwarder owns the app before its restart, and the templat
     const probes = (p: typeof relay) => p.verify.filter((v) => shared.includes(v.name));
     assert.deepEqual(probes(relay), probes(plan(opts)));
     assert.deepEqual(probes(relay).map((v) => v.name), shared);
+  }
+});
+
+test('per host: a plan for a log of the host ends its checks with the measured hour of the Kubernetes plans', () => {
+  for (const route of splunkUf.SPLUNK_UF_ROUTES) {
+    for (const splunkDeployment of ['standalone', 'indexer-cluster', 'splunk-cloud'] as const) {
+      const at = `${route} ${splunkDeployment}`;
+      const result = plan({ ...OWN, route, splunkDeployment }).verify.at(-1)!;
+      assert.deepEqual(result, splunkResultProbe({ compactIndex: OWN.compactIndex, deployment: splunkDeployment }), at);
+      const text = [...result.commands, ...(result.webSearches ?? []).map((w) => w.search)].join('\n');
+      assert.ok(text.includes(`index=${OWN.compactIndex}`) && text.includes('events_smaller_pct'), at);
+      // Most lines of the sample carry dates outside the last hour.
+      assert.ok(plan({ ...SAMPLE, route, splunkDeployment }).verify.every((v) => v.name !== 'splunk-result'), at);
+    }
   }
 });
 
