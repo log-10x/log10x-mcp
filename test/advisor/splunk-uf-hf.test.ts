@@ -19,7 +19,7 @@ import type { PlanStep, VerifyProbe } from '../../src/lib/advisor/types.js';
 const HF = { placement: 'heavy-forwarder' as const, sourcetype: 'XmlWinEventLog', compactIndex: 'wineventlog', fieldProfile: 'windows-security-xml' as const };
 
 function commands(steps: PlanStep[]): string[] {
-  return steps.flatMap((s) => s.commands);
+  return steps.flatMap((s) => [...s.commands, ...(s.commandGroups ?? []).flatMap((g) => g.commands)]);
 }
 
 function probe(probes: VerifyProbe[], test: (p: VerifyProbe) => boolean, what: string): VerifyProbe {
@@ -230,29 +230,64 @@ test('heavy forwarder: the teardown waits stop their block on a timeout and name
   assert.match(step.rationale, /splunk-auth/);
 });
 
-test('heavy forwarder: the login is asked for, stored for root only, and named by the leftovers check', () => {
+/** Runs a printed command that asks for the admin password against a stand-in curl, which logs its arguments and its standard input. */
+function runAsked(command: string, answer: string, refuse: string) {
+  const root = mkdtempSync(join(tmpdir(), 'tenx-auth-'));
+  const file = join(root, 'splunk-auth');
+  writeFileSync(
+    join(root, 'curl'),
+    `#!/bin/bash\necho "$*" >> ${root}/argv\nenv >> ${root}/env\ncase "$*" in *"-K -"*) { echo "## $*"; cat; } >> ${root}/stdin;; esac\nR='${refuse}'; [[ "$*" =~ $R ]] && exit 22\nexit 0\n`,
+    { mode: 0o755 },
+  );
+  const line = command.replace(' -o root', '').replaceAll('/opt/tenx/splunk-auth', file);
+  const r = spawnSync('bash', ['-c', line], { input: `${answer}\n`, encoding: 'utf8', env: { ...process.env, P: 'left over', N: 'left over', D: 'left over', PATH: `${root}:${process.env.PATH}` } });
+  const read = (f: string) => (existsSync(join(root, f)) ? readFileSync(join(root, f), 'utf8') : '');
+  const out = { stdout: r.stdout, all: r.stdout + r.stderr, argv: read('argv'), env: read('env'), stdin: read('stdin'), stored: existsSync(file) ? readFileSync(file, 'utf8') : null, mode: existsSync(file) ? statSync(file).mode & 0o777 : 0 };
+  rmSync(root, { recursive: true, force: true });
+  return out;
+}
+
+test('heavy forwarder: the admin password creates a user for the clean-up job, and only that user\'s login is stored', () => {
   const parts = splunkUfRecipe(HF);
   const cmds = parts.install.at(-1)!.commands;
   assert.match(cmds[0], /^# The clean-up job deletes a compact file only after Splunk reports it as read/);
   const login = cmds.at(-1)!;
-  for (const [answer, stored] of [['pa"s\\s %d$x', 'user = "admin:pa\\"s\\\\s %d$x"\n'], ['refused', null], ['', null]] as const) {
-    const root = mkdtempSync(join(tmpdir(), 'tenx-auth-'));
-    const file = join(root, 'splunk-auth');
-    writeFileSync(join(root, 'curl'), `#!/bin/sh\nexit ${answer === 'refused' ? 22 : 0}\n`, { mode: 0o755 });
-    const line = login.replace(' -o root', '').replaceAll('/opt/tenx/splunk-auth', file);
-    const r = spawnSync('bash', ['-c', line], { input: `${answer}\n`, encoding: 'utf8', env: { ...process.env, PATH: `${root}:${process.env.PATH}` } });
-    assert.equal(existsSync(file), stored !== null, r.stdout + r.stderr);
-    if (stored === null) assert.match(r.stdout, /No login was stored/);
-    else {
-      assert.equal(readFileSync(file, 'utf8'), stored);
-      assert.equal(statSync(file).mode & 0o777, 0o600);
-      assert.ok(!r.stdout.includes(answer));
-    }
-    rmSync(root, { recursive: true, force: true });
+  assert.match(login, /read -rs /);
+  const admin = 'pa"s\\s %d$x';
+  const ok = runAsked(login, admin, '^$');
+  const password = /^user = "tenx_cleanup:([A-Za-z0-9-]{20,})"\n$/.exec(ok.stored ?? '')?.[1];
+  assert.ok(password, ok.all);
+  assert.equal(ok.mode, 0o600);
+  assert.match(ok.stdout, /Splunk accepts the login of tenx_cleanup; it is stored\./);
+  assert.ok(ok.stdin.includes('user = "admin:pa\\"s\\\\s %d$x"\n'));
+  assert.ok(ok.stdin.includes(`data = "password=${password}"`));
+  assert.ok(!ok.stdin.includes('left over'));
+  for (const secret of [admin, password]) assert.ok(!ok.argv.includes(secret) && !ok.env.includes(secret) && !ok.all.includes(secret));
+  assert.match(ok.argv, /-d capabilities=list_inputs \S+\/authorization\/roles\/tenx_cleanup\n/);
+
+  const badAdmin = runAsked(login, 'wrong', 'current-context');
+  assert.equal(badAdmin.stored, null);
+  assert.match(badAdmin.stdout, /Nothing was changed/);
+  assert.equal(badAdmin.argv.trim().split('\n').length, 1);
+
+  for (const refuse of ['roles=tenx_cleanup', 'inputstatus']) {
+    const r = runAsked(login, admin, refuse);
+    assert.equal(r.stored, null, refuse);
+    assert.match(r.stdout, /No login was stored/);
+    assert.match(r.argv, /-X DELETE \S+users\/tenx_cleanup\n.*-X DELETE \S+roles\/tenx_cleanup\n$/);
   }
   assert.match(login, /install -m 600 -o root \/dev\/null \/opt\/tenx\/splunk-auth && printf/);
-  assert.match(login, /curl -skf -o \/dev\/null -K \/opt\/tenx\/splunk-auth/);
-  const last = parts.teardown.at(-1)!.commands;
+});
+
+test('heavy forwarder: the removal deletes the user and the role, and the leftovers check names the login file', () => {
+  const [host, user, { commands: last }] = splunkUfRecipe(HF).teardown.at(-1)!.commandGroups!;
+  assert.match(host.commands.at(-1)!, /splunk restart$/, 'Splunk runs again before its user is removed');
+  const remove = user.commands.at(-1)!;
+  assert.match(remove, /read -rs /);
+  const gone = runAsked(remove, 'pw', '-K - https.*tenx_cleanup$');
+  assert.match(gone.stdout, /The user and the role tenx_cleanup are removed\./);
+  assert.match(gone.argv, /-X DELETE \S+users\/tenx_cleanup\n.*-X DELETE \S+roles\/tenx_cleanup\n/);
+  assert.match(runAsked(remove, 'pw', '^$').stdout, /still there/);
   assert.match(last.at(-2)!, /^# This prints "nothing left", .*\/opt\/tenx\/splunk-auth/);
   assert.match(last.at(-1)!, /find \/opt\/tenx$/);
 });
@@ -263,8 +298,12 @@ test('heavy forwarder: a refused login stops the clean-up and the teardown wait,
   const events = join(root, 'compact/events/win');
   mkdirSync(events, { recursive: true });
   const read = join(events, 'read.ndjson');
+  const batch = join(events, 'batch.ndjson');
+  const open = join(events, 'open.ndjson');
   const unread = join(events, 'unread.ndjson');
-  for (const f of [read, unread]) {
+  const grown = join(events, 'grown.ndjson');
+  const grownBatch = join(events, 'grown-batch.ndjson');
+  for (const f of [read, batch, open, unread, grown, grownBatch]) {
     writeFileSync(f, '~a\n');
     utimesSync(f, 1, 1);
   }
@@ -278,10 +317,20 @@ test('heavy forwarder: a refused login stops the clean-up and the teardown wait,
   assert.ok(existsSync(read) && existsSync(unread));
   const wait = splunkUfRecipe(HF).teardown[1].commands.at(-1)!.split(/\s*\\\n\s*&& /)[1].replaceAll('/opt/tenx', root);
   assert.equal(spawnSync('bash', ['-c', wait], { env, encoding: 'utf8', timeout: 20000 }).status, 1);
-  const inputs = { [read]: { type: 'finished reading' }, [unread]: { type: 'open file' } };
+  const at = (type: string, position: number) => ({ type, 'file position': position, 'file size': position, percent: 100 });
+  const inputs = {
+    [events]: { type: 'directory' },
+    [join(events, 'gone.ndjson')]: at('finished reading', 3),
+    [read]: at('finished reading', 3),
+    [batch]: at('done reading (batch)', 3),
+    [open]: at('open file', 3),
+    [unread]: at('reading (batch)', 2),
+    [grown]: at('finished reading', 2),
+    [grownBatch]: at('done reading (batch)', 2),
+  };
   curl(`cat <<'X'\n${JSON.stringify({ entry: [{ content: { inputs } }] })}\nX`);
   assert.equal(spawnSync('sh', [join(root, 'compact-clean.sh')], { env, encoding: 'utf8' }).status, 0);
-  assert.ok(!existsSync(read) && existsSync(unread));
+  assert.deepEqual([read, batch, open, unread, grown, grownBatch].map((f) => existsSync(f)), [false, false, false, true, true, true]);
   rmSync(root, { recursive: true, force: true });
 });
 

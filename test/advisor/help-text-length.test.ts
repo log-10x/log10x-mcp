@@ -9,7 +9,7 @@ import assert from 'node:assert/strict';
 
 import { buildReporterPlan } from '../../src/lib/advisor/reporter.js';
 import { SPLUNK_DEPLOYMENTS } from '../../src/lib/advisor/splunk-deployment.js';
-import { SPLUNK_UF_ROUTES, splunkUfPlanParts, type SplunkUfPlanOptions } from '../../src/lib/advisor/splunk-uf.js';
+import { SPLUNK_UF_ROUTES, splunkUfPlanParts, type SplunkUfPlanOptions, type SplunkUfPlanParts } from '../../src/lib/advisor/splunk-uf.js';
 import { SNAPSHOT_SCHEMA_VERSION, type DiscoverySnapshot, type ForwarderKind } from '../../src/lib/discovery/types.js';
 
 const PARAGRAPH_WORDS = 45;
@@ -134,4 +134,18 @@ test('every help text of every Splunk plan is short', async () => {
   }
   assert.ok(seen.more > 0 && seen.expect > 0);
   assert.deepEqual([...found.values()], []);
+});
+
+test('a step with command groups has every command in a group: the homepage draws such a step from its groups alone', async () => {
+  let grouped = 0;
+  for (const { name, plan } of await everySplunkPlan()) {
+    const { install, teardown } = plan as Pick<SplunkUfPlanParts, 'install' | 'teardown'>;
+    for (const step of [...install, ...teardown]) {
+      if (!step.commandGroups) continue;
+      grouped++;
+      const beside = step.commands.flatMap((c) => c.split('\n')).filter((line) => line.trim() && !line.trim().startsWith('#'));
+      assert.deepEqual(beside, [], `${name}: ${step.title}`);
+    }
+  }
+  assert.ok(grouped > 0);
 });

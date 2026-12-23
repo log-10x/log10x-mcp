@@ -1003,8 +1003,46 @@ const HF_DEFAULT_SOURCETYPE = 'XmlWinEventLog';
 const HF_DEFAULT_INDEX = '<index>';
 /** The login the clean-up job reads, as a curl config file. */
 const HF_AUTH = '/opt/tenx/splunk-auth';
-/** Splunk's status of each monitored file; the clean-up deletes those it reports as finished reading. */
+/** The Splunk user of the clean-up job, and the role of the same name. `list_inputs` is the capability the file status asks for. */
+const HF_CLEAN_USER = 'tenx_cleanup';
+/** Splunk's status of each monitored file; the clean-up deletes those whose reported position is their
+ * size on disk. The size in the status lags behind a file that grows, and a large file that grew can keep the type
+ * `open file` after Splunk has read and closed it. */
 const HF_STATUS_URL = 'https://localhost:8089/services/admin/inputstatus/TailingProcessor:FileStatus?output_mode=json';
+/**
+ * Opens a command that asks for the admin password: `api` calls Splunk with it. The parentheses make the shell read the
+ * whole command before the prompt, and the passwords reach curl on its standard input,
+ * from variables that are not exported, so none is in the process list or in the environment of a process.
+ */
+const HF_ASK_ADMIN = [
+  '(',
+  '  unset P N D; S=https://localhost:8089/services',
+  `  printf 'Splunk admin password: '; read -rs P; echo`,
+  `  api() { printf 'user = "admin:%s"\\n%s\\n' "$(printf '%s' "$P" | sed 's/[\\\\"]/\\\\&/g')" "$D" | curl -skf -o /dev/null -K - "$@"; }`,
+  '  api $S/authentication/current-context || { echo "Nothing was changed: Splunk refused the admin password or did not answer on port 8089. Run this again."; exit 1; }',
+];
+const HF_USER_URL = `$S/authentication/users/${HF_CLEAN_USER}`;
+const HF_ROLE_URL = `$S/authorization/roles/${HF_CLEAN_USER}`;
+/** A new role also gets Splunk's default capabilities; the second call for the role leaves the one named. */
+const HF_CREATE_LOGIN = [
+  ...HF_ASK_ADMIN,
+  `  N="Tx1-$(head -c 30 /dev/urandom | base64 | tr -d '+/=\\n')"`,
+  `  api -X DELETE ${HF_USER_URL}`,
+  `  api -d name=${HF_CLEAN_USER} $S/authorization/roles`,
+  `  if api -d capabilities=list_inputs ${HF_ROLE_URL} \\`,
+  `    && D="data = \\"password=$N\\"" && api -d name=${HF_CLEAN_USER} -d roles=${HF_CLEAN_USER} $S/authentication/users && D= \\`,
+  `    && install -m 600 -o root /dev/null ${HF_AUTH} && printf 'user = "${HF_CLEAN_USER}:%s"\\n' "$N" > ${HF_AUTH} \\`,
+  `    && curl -skf -o /dev/null -K ${HF_AUTH} '${HF_STATUS_URL}'`,
+  `  then echo "Splunk accepts the login of ${HF_CLEAN_USER}; it is stored."`,
+  `  else D=; rm -f ${HF_AUTH}; api -X DELETE ${HF_USER_URL}; api -X DELETE ${HF_ROLE_URL}; echo "No login was stored: Splunk did not create the user ${HF_CLEAN_USER} or refused its login. Run this again."; fi`,
+  ')',
+].join('\n');
+const HF_REMOVE_LOGIN = [
+  ...HF_ASK_ADMIN,
+  `  api -X DELETE ${HF_USER_URL}; api -X DELETE ${HF_ROLE_URL}`,
+  `  if api ${HF_USER_URL} || api ${HF_ROLE_URL}; then echo "The user or the role ${HF_CLEAN_USER} is still there. Run this again."; else echo "The user and the role ${HF_CLEAN_USER} are removed."; fi`,
+  ')',
+].join('\n');
 /** The app folder the `_indexers` package installs into. */
 const HF_INDEXERS_APP = '/opt/splunk/etc/apps/tenx-for-splunk';
 const HF_ROUTE_APP = '/opt/splunk/etc/apps/tenx_route/local';
@@ -1138,9 +1176,10 @@ crcSalt = <SOURCE>
   logger -t tenx-compact-clean "$m" 2>/dev/null
   exit 1
 }
-printf '%s' "$status" | python3 -c 'import json, sys
+printf '%s' "$status" | python3 -c 'import json, os, sys
 for path, status in json.load(sys.stdin)["entry"][0]["content"]["inputs"].items():
-    if status.get("type") == "finished reading":
+    if (status.get("type") in ("open file", "finished reading", "done reading (batch)") and os.path.isfile(path)
+            and status.get("file position") == os.path.getsize(path)):
         print(path)' > /opt/tenx/compact-finished.txt
 find /opt/tenx/compact -type f -mmin +"$MINUTES" | grep -Fx -f /opt/tenx/compact-finished.txt |
   while read -r f; do rm -f "$f"; done
@@ -1177,7 +1216,7 @@ function cloudPrepareForHeavyForwarder(index: string): PlanStep {
 const HF_CLOUD_NOTES = [
   'This plan has been run with one heavy forwarder against a Splunk Cloud trial stack of one node.',
   'Run the commands on the heavy forwarder\'s host as root, except where a block names the user Splunk runs as. Where systemd runs Splunk there, restart its unit, Splunkd, in place of each splunk restart of the plan.',
-  'The Splunk admin login that the commands and the clean-up job use is the heavy forwarder\'s own, for its management port on localhost. The plan never asks for a login of the stack.',
+  'The Splunk admin login the commands ask for is the heavy forwarder\'s own, for its management port on localhost. The plan never asks for a login of the stack.',
 ];
 
 function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
@@ -1306,18 +1345,16 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       title: 'Schedule the clean-up of the files already read',
       rationale:
         'Two scheduled jobs delete the event files and the compact files after use, so that they do not fill the disk. ' +
-        `The jobs run every ten minutes and delete files older than ${minutes} minutes, the second job only those the heavy forwarder reports as finished reading. ` +
+        `The jobs run every ten minutes and delete files older than ${minutes} minutes, the second job only those the heavy forwarder has read to the end. ` +
         'Keep the minutes above the longest time the Receiver may be stopped. ' +
-        `Splunk reports which files it has read only to a logged-in user, so the second job reads the heavy forwarder's admin login from \`${HF_AUTH}\`, which only root can read. The commands that remove the Receiver delete the file. When Splunk refuses the login, the job deletes nothing and writes a line to the system log.`,
+        `The second job signs in to Splunk as the user \`${HF_CLEAN_USER}\`, whose role has the one capability \`list_inputs\`.`,
       files: [f.cleanScript, f.cron],
       commands: [
         `# The clean-up job deletes a compact file only after Splunk reports it as read, and Splunk reports that only to a logged-in user.`,
-        `# This asks for the heavy forwarder's admin password and stores the login in ${HF_AUTH}, which only root can read. The commands that remove the Receiver delete it.`,
+        `# This asks for the heavy forwarder's admin password once, creates the user ${HF_CLEAN_USER} for the job, and does not store the admin password.`,
+        `# The login of ${HF_CLEAN_USER} goes to ${HF_AUTH}, which only root can read.`,
         '# Run it as root in your own terminal.',
-        `printf 'Splunk admin password: '; read -rs P; echo; if [ -z "$P" ]; then echo 'No login was stored: the password is empty.'; ` +
-          `elif install -m 600 -o root /dev/null ${HF_AUTH} && printf 'user = "admin:%s"\\n' "$(printf '%s' "$P" | sed 's/[\\\\"]/\\\\&/g')" > ${HF_AUTH} && ` +
-          `curl -skf -o /dev/null -K ${HF_AUTH} '${HF_STATUS_URL}'; then echo 'Splunk accepts the login; it is stored.'; ` +
-          `else rm -f ${HF_AUTH}; echo 'No login was stored: Splunk refused it or did not answer on port 8089. Run this again.'; fi; unset P`,
+        HF_CREATE_LOGIN,
       ],
     },
   ];
@@ -1403,7 +1440,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       rationale:
         'Waits until the Receiver has processed every routed event and Splunk has read every compact file, so that no event is lost. ' +
         `The first command waits until the Receiver runs, Fluent Bit holds no unsent chunk in \`/opt/tenx/fluent-bit-state\`, and no file of \`/opt/tenx/rfs\` or \`/opt/tenx/compact\` has changed for two minutes. ` +
-        'The second runs the clean-up script with zero minutes until the compact folder is empty: it deletes each file the heavy forwarder reports as finished reading. ' +
+        'The second runs the clean-up script with zero minutes until the compact folder is empty: it deletes each file the heavy forwarder has read to the end. ' +
         'Each stops with status 1 after 30 minutes and lists what holds it, and the second does not start when the first stops. ' +
         'It stops at once when Splunk refuses the login in `' + HF_AUTH + '`. ' +
         'Remove the containers and files once both end with status 0, or once each file left is accounted for.',
@@ -1412,7 +1449,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         `sh -c 'n=0; until [ -z "$(find /opt/tenx/rfs /opt/tenx/compact -type f -mmin -2)" ] && [ -z "$(find /opt/tenx/fluent-bit-state -name "*.flb")" ] && [ -n "$(docker ps -q --filter name=^${receiver}$ --filter status=running)" ]; ` +
           `do n=$((n+1)); if [ $n -gt 60 ]; then echo "Still waiting after 30 minutes. Changed in the last two minutes:"; find /opt/tenx/rfs /opt/tenx/compact -type f -mmin -2; ` +
           `echo "Unsent Fluent Bit chunks:"; find /opt/tenx/fluent-bit-state -name "*.flb"; echo "Receiver container:"; docker ps -a --filter name=^${receiver}$ --format "{{.Names}} {{.Status}}"; exit 1; fi; sleep 30; done' \\` +
-          `\n  && sh -c 'n=0; until MINUTES=0 sh /opt/tenx/compact-clean.sh || exit 1; [ -z "$(find /opt/tenx/compact -type f)" ]; do n=$((n+1)); if [ $n -gt 60 ]; then echo "Not reported as finished reading after 30 minutes:"; find /opt/tenx/compact -type f; exit 1; fi; sleep 30; done'`,
+          `\n  && sh -c 'n=0; until MINUTES=0 sh /opt/tenx/compact-clean.sh || exit 1; [ -z "$(find /opt/tenx/compact -type f)" ]; do n=$((n+1)); if [ $n -gt 60 ]; then echo "Not reported as read to the end after 30 minutes:"; find /opt/tenx/compact -type f; exit 1; fi; sleep 30; done'`,
       ],
     },
     {
@@ -1422,17 +1459,31 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         'Remove the containers, the jobs, the route app and the `_indexers` package of the Log10x App, restart the heavy forwarder, then delete the paths the install created under `/opt/tenx` and the folder itself. ' +
         'Where another Receiver sends compact events through this heavy forwarder, leave `' + HF_INDEXERS_APP + '` in place. ' +
         'Keep the Log10x App on the search head and the `tenx_dml` index for the compact events already indexed.',
-      commands: [
-        `docker rm -f tenx-fluentbit ${receiver} tenx-fluentbit-back`,
-        'rm -f /etc/cron.d/tenx-rfs',
-        `rm -rf ${HF_ROUTE_APP.replace(/\/local$/, '')} ${HF_INDEXERS_APP}`,
-        'find /opt/splunk/etc/users -type d -name tenx-for-splunk -prune -exec rm -rf {} +',
-        RESTART_HF,
-        `# Delete the files of the install, with the admin login in ${HF_AUTH}:`,
-        `rm -rf ${created.join(' ')}`,
-        'rmdir /opt/tenx',
-        `# This prints "nothing left", or the files that remain, such as ${HF_AUTH}:`,
-        '[ ! -e /opt/tenx ] && echo "nothing left" || find /opt/tenx',
+      commands: [],
+      commandGroups: [
+        {
+          label: 'Remove the containers, the clean-up job and the apps, and restart the heavy forwarder',
+          commands: [
+            `docker rm -f tenx-fluentbit ${receiver} tenx-fluentbit-back`,
+            'rm -f /etc/cron.d/tenx-rfs',
+            `rm -rf ${HF_ROUTE_APP.replace(/\/local$/, '')} ${HF_INDEXERS_APP}`,
+            'find /opt/splunk/etc/users -type d -name tenx-for-splunk -prune -exec rm -rf {} +',
+            RESTART_HF,
+          ],
+        },
+        {
+          label: 'Remove the Splunk user of the clean-up job, as root in your own terminal',
+          commands: [`# This asks for the heavy forwarder's admin password and removes the user and the role ${HF_CLEAN_USER}.`, HF_REMOVE_LOGIN],
+        },
+        {
+          label: 'Delete the files of the install',
+          commands: [
+            `rm -rf ${created.join(' ')}`,
+            'rmdir /opt/tenx',
+            `# This prints "nothing left", or the files that remain, such as ${HF_AUTH}:`,
+            '[ ! -e /opt/tenx ] && echo "nothing left" || find /opt/tenx',
+          ],
+        },
       ],
     },
     ...(onCloud(opts) ? [cloudTemplateTeardownStep(index)] : []),
