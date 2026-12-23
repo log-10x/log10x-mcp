@@ -1009,13 +1009,14 @@ const HF_CLEAN_USER = 'tenx_cleanup';
 const HF_STATUS_URL = 'https://localhost:8089/services/admin/inputstatus/TailingProcessor:FileStatus?output_mode=json';
 /**
  * Opens a command that asks for the admin password: `api` calls Splunk with it. The parentheses make the shell read the
- * whole command before the prompt, and the passwords reach curl on its standard input, so none is in the process list.
+ * whole command before the prompt, and the passwords reach curl on its standard input,
+ * from variables that are not exported, so none is in the process list or in the environment of a process.
  */
 const HF_ASK_ADMIN = [
   '(',
+  '  unset P N D; S=https://localhost:8089/services',
   `  printf 'Splunk admin password: '; read -rs P; echo`,
-  '  S=https://localhost:8089/services; SECRET=',
-  `  api() { printf 'user = "admin:%s"\\n%s\\n' "$(printf '%s' "$P" | sed 's/[\\\\"]/\\\\&/g')" "$SECRET" | curl -skf -o /dev/null -K - "$@"; }`,
+  `  api() { printf 'user = "admin:%s"\\n%s\\n' "$(printf '%s' "$P" | sed 's/[\\\\"]/\\\\&/g')" "$D" | curl -skf -o /dev/null -K - "$@"; }`,
   '  api $S/authentication/current-context || { echo "Nothing was changed: Splunk refused the admin password or did not answer on port 8089. Run this again."; exit 1; }',
 ];
 const HF_USER_URL = `$S/authentication/users/${HF_CLEAN_USER}`;
@@ -1027,11 +1028,11 @@ const HF_CREATE_LOGIN = [
   `  api -X DELETE ${HF_USER_URL}`,
   `  api -d name=${HF_CLEAN_USER} $S/authorization/roles`,
   `  if api -d capabilities=list_inputs ${HF_ROLE_URL} \\`,
-  `    && SECRET="data = \\"password=$N\\"" api -d name=${HF_CLEAN_USER} -d roles=${HF_CLEAN_USER} $S/authentication/users \\`,
+  `    && D="data = \\"password=$N\\"" && api -d name=${HF_CLEAN_USER} -d roles=${HF_CLEAN_USER} $S/authentication/users && D= \\`,
   `    && install -m 600 -o root /dev/null ${HF_AUTH} && printf 'user = "${HF_CLEAN_USER}:%s"\\n' "$N" > ${HF_AUTH} \\`,
   `    && curl -skf -o /dev/null -K ${HF_AUTH} '${HF_STATUS_URL}'`,
   `  then echo "Splunk accepts the login of ${HF_CLEAN_USER}; it is stored."`,
-  `  else rm -f ${HF_AUTH}; api -X DELETE ${HF_USER_URL}; api -X DELETE ${HF_ROLE_URL}; echo "No login was stored: Splunk did not create the user ${HF_CLEAN_USER} or refused its login. Run this again."; fi`,
+  `  else D=; rm -f ${HF_AUTH}; api -X DELETE ${HF_USER_URL}; api -X DELETE ${HF_ROLE_URL}; echo "No login was stored: Splunk did not create the user ${HF_CLEAN_USER} or refused its login. Run this again."; fi`,
   ')',
 ].join('\n');
 const HF_REMOVE_LOGIN = [
@@ -1461,13 +1462,21 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         `rm -rf ${HF_ROUTE_APP.replace(/\/local$/, '')} ${HF_INDEXERS_APP}`,
         'find /opt/splunk/etc/users -type d -name tenx-for-splunk -prune -exec rm -rf {} +',
         RESTART_HF,
-        `# Remove the user and the role ${HF_CLEAN_USER}. This asks for the heavy forwarder's admin password:`,
-        HF_REMOVE_LOGIN,
-        `# Delete the files of the install, with the login in ${HF_AUTH}:`,
-        `rm -rf ${created.join(' ')}`,
-        'rmdir /opt/tenx',
-        `# This prints "nothing left", or the files that remain, such as ${HF_AUTH}:`,
-        '[ ! -e /opt/tenx ] && echo "nothing left" || find /opt/tenx',
+      ],
+      commandGroups: [
+        {
+          label: 'Remove the Splunk user of the clean-up job, as root in your own terminal',
+          commands: [`# This asks for the heavy forwarder's admin password and removes the user and the role ${HF_CLEAN_USER}.`, HF_REMOVE_LOGIN],
+        },
+        {
+          label: 'Delete the files of the install',
+          commands: [
+            `rm -rf ${created.join(' ')}`,
+            'rmdir /opt/tenx',
+            `# This prints "nothing left", or the files that remain, such as ${HF_AUTH}:`,
+            '[ ! -e /opt/tenx ] && echo "nothing left" || find /opt/tenx',
+          ],
+        },
       ],
     },
     ...(onCloud(opts) ? [cloudTemplateTeardownStep(index)] : []),
