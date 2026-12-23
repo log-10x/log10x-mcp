@@ -845,7 +845,7 @@
    },
    {
     "title": "Write the Helm values file",
-    "rationale": "The values add the Receiver to each Fluent Bit pod, pass every event through it, and send the events it returns to Splunk over HEC. In both Splunk outputs, replace `splunk.example.com` with the HEC host and `<HEC token>` with the HEC token created in Splunk Web, and for a lab HEC with Splunk's self-signed certificate set `TLS.Verify Off`.",
+    "rationale": "The values add the Receiver to each Fluent Bit pod, pass every event through it, and send the events it returns to Splunk over HEC. In both Splunk outputs, replace `splunk.example.com` with the HEC host and `<HEC token>` with the HEC token created in Splunk Web, and for a lab HEC with Splunk's self-signed certificate set `TLS.Verify Off`; production keeps verification on.",
     "files": [
      {
       "path": "fb-values.yaml",

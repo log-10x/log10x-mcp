@@ -86,9 +86,12 @@ import {
   DEFAULT_SPLUNK_DEPLOYMENT,
   INDEXER_CLUSTER_NOTE,
   SPLUNK_CLOUD_HEC_MISSING,
+  hecUnverified,
   isSplunkCloud,
   splunkCloudHecProblem,
   splunkDeploymentProblem,
+  splunkHecCertificateProblem,
+  splunkHecCertificateWarning,
   trialCertificate,
   type SplunkDeployment,
 } from './splunk-deployment.js';
@@ -104,10 +107,16 @@ export {
 } from './existing-release.js';
 export {
   DEFAULT_SPLUNK_DEPLOYMENT,
+  DEFAULT_SPLUNK_HEC_CERTIFICATE,
   SPLUNK_DEPLOYMENTS,
+  SPLUNK_HEC_CERTIFICATES,
   splunkCloudHecProblem,
   splunkDeploymentProblem,
+  splunkHecCertificateProblem,
+  splunkHecCertificateWarning,
   type SplunkDeployment,
+  type SplunkHecCertificate,
+  type SplunkHecForwarder,
 } from './splunk-deployment.js';
 export type { HandAction, HandActionId } from './types.js';
 
@@ -476,6 +485,8 @@ export async function buildReporterPlan(given: ReporterAdviseArgs): Promise<Advi
   }
   if (app === 'receiver' && destination === 'splunk') {
     if (deploymentProblem) blockers.push(deploymentProblem);
+    const certificateProblem = args.splunk?.hecCertificate !== undefined && !args.skipInstall ? splunkHecCertificateProblem(args.splunk.hecCertificate, deployment, args.splunk.hecUrl) : '';
+    if (certificateProblem) blockers.push(certificateProblem);
     if (deployment === 'splunk-cloud' && !args.skipInstall) {
       if (!effectiveOptimize) {
         blockers.push('The Splunk Cloud plans send compact events, which the Log10x App expands. Use destination=splunk with optimize=true.');
@@ -582,6 +593,9 @@ export async function buildReporterPlan(given: ReporterAdviseArgs): Promise<Advi
     );
   }
   if (deployment === 'indexer-cluster' && app === 'receiver' && destination === 'splunk' && effectiveOptimize) notes.push(INDEXER_CLUSTER_NOTE);
+  if ((hecCompact || collectorSplunk) && installMode === 'fresh-release' && !beside && hecUnverified(args.splunk)) {
+    notes.push('This plan has been run against a Splunk Cloud trial stack of one node with certificate verification off.');
+  }
   if (collectorSplunk) notes.push(COLLECTOR_SPLUNK_RESTART_NOTE);
   if (hecCompact && !args.splunk?.sourcetype) notes.push(SPLUNK_HEC_NO_SOURCETYPE_NOTE);
   const appTitle = app === 'reporter' ? 'Reporter' : 'Receiver';
@@ -1404,9 +1418,11 @@ function valuesRationale(o: {
       if (cloud) {
         parts.push(
           `${fills.length > 0 ? `In both Splunk outputs, replace ${fills.join(' and ')}. ` : ''}` +
-            trialCertificate(`Both Splunk outputs of ${label} verify`)
+            (hecUnverified(o.splunk)
+              ? splunkHecCertificateWarning(label === 'Fluentd' ? 'fluentd' : 'fluentbit')
+              : trialCertificate(`Both Splunk outputs of ${label} verify`))
         );
-      } else parts.push(`In both Splunk outputs, ${fills.length > 0 ? `replace ${fills.join(' and ')}, and ` : ''}for a lab HEC with Splunk's self-signed certificate set ${tls}.`);
+      } else parts.push(`In both Splunk outputs, ${fills.length > 0 ? `replace ${fills.join(' and ')}, and ` : ''}for a lab HEC with Splunk's self-signed certificate set ${tls}; production keeps verification on.`);
     }
   }
   if (o.beside) parts.push(`The pods read the container logs of the namespace \`${o.beside.logsNamespace}\` and of no other.`);

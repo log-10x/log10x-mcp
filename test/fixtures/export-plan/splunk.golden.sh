@@ -63,8 +63,8 @@ case "$HOST" in
   *) HOST="$HOST:8089" ;;
 esac
 
-# Add --insecure here if your search head serves a self-signed certificate
-# and you have decided that is acceptable.
+# For a lab search head with a self-signed certificate, add --insecure here.
+# Production keeps verification on.
 CURL_OPTS=(--silent --show-error --fail)
 
 TMPDIR_RUN=$(mktemp -d)

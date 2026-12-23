@@ -23,11 +23,14 @@ import {
   createTokenAction,
   handActionData,
   handActionStep,
+  hecUnverified,
   installAppAction,
   isSplunkCloud,
   setMacroAction,
   trialCertificateComment,
+  UNVERIFIED_HEC_SETTING,
   type SplunkDeployment,
+  type SplunkHecCertificate,
 } from './splunk-deployment.js';
 
 export interface CollectorSplunkOptions {
@@ -41,6 +44,8 @@ export interface CollectorSplunkOptions {
   fieldProfile?: SplunkFieldProfile;
   /** Where Splunk runs. The plan builder sets it from its `splunkDeployment`. */
   deployment?: SplunkDeployment;
+  /** Whether the certificate of a Splunk Cloud stack's HEC address can be verified; `verified` when left out. */
+  hecCertificate?: SplunkHecCertificate;
 }
 
 /** The Secret the Collector reads its HEC token from, as `SPLUNK_HEC_TOKEN`. */
@@ -153,7 +158,8 @@ ${statements.map((s) => `        - ${s}`).join('\n')}
 export function collectorSplunkExporter(opts: CollectorSplunkOptions = {}): string {
   const hec = cloudHec(opts);
   const tls = isSplunkCloud(opts)
-    ? trialCertificateComment(`The ${COLLECTOR_SPLUNK_EXPORTER} exporter verifies`, '  ').trimStart()
+    ? trialCertificateComment(`The ${COLLECTOR_SPLUNK_EXPORTER} exporter verifies`, '  ', hecUnverified(opts) && UNVERIFIED_HEC_SETTING['otel-collector']).trimStart() +
+      (hecUnverified(opts) ? '\n  tls:\n    insecure_skip_verify: true' : '')
     : `# Shares no settings with another splunk_hec exporter: add the tls block
   # your Splunk endpoint needs.`;
   return `${COLLECTOR_SPLUNK_EXPORTER}:
@@ -261,6 +267,7 @@ function collectorCloudSteps(compactIndex: string, opts: CollectorSplunkOptions)
         cloudHec(opts),
         compactIndex,
         '#    The Collector drops the events Splunk refuses for a wrong token or index, so continue once each answer is Success.',
+        hecUnverified(opts),
       ),
       afterLabel: CLOUD_TOKEN_CHECK_LABEL,
     }),
