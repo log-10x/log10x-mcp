@@ -44,7 +44,7 @@ function words(cmd: string): string[] {
 }
 
 function commands(steps: PlanStep[]): string[] {
-  return steps.flatMap((s) => s.commands);
+  return steps.flatMap((s) => [...s.commands, ...(s.commandGroups ?? []).flatMap((g) => g.commands)]);
 }
 
 test('per-host files: with the recipe values they equal the recipe blocks', () => {
