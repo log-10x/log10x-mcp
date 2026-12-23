@@ -275,7 +275,7 @@ test('the certificate of the HEC address: the choice is data, and verification i
 });
 
 test('the certificate choice `unverified` is refused for a HEC address on port 443', async () => {
-  const refusal = 'A stack that answers on port 443, the default when the address gives no port, has a certificate that verifies, so `unverified` is only for the port 8088 address of a trial stack.';
+  const refusal = 'A stack that answers on port 443, the default when the address gives no port, has a certificate that verifies, so verification can be turned off only for the port 8088 address of a trial stack.';
   const at443 = ['https://http-inputs-acme.splunkcloud.com:443', 'https://http-inputs-acme.splunkcloud.com', 'https://http-inputs-acme.splunkcloud.com/services/collector', 'https://http-inputs-acme.splunkcloud.com:0443'];
   for (const forwarder of HEC_FORWARDERS) {
     for (const hecUrl of at443) {
