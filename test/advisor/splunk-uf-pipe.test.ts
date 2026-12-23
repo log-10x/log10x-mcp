@@ -54,7 +54,7 @@ test('route: a value outside the list is refused with a sentence and gets no pla
 
 // The first half of the SHA-256 of each part, with the Receiver image left out.
 const FILE_RELAY = [
-  [OWN, { hosts: '2b8c5fe53cb25648', notes: 'bf2a26252f57728c', install: 'cc1f877d0b36c38e', verify: '0d7e1ec4adec6772', teardown: 'c653c56483ac1d34' }],
+  [OWN, { hosts: '2b8c5fe53cb25648', notes: 'bf2a26252f57728c', install: '0b7d8a3f76475c58', verify: '0d7e1ec4adec6772', teardown: 'c653c56483ac1d34' }],
   [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '2116a388ec75ed2c', install: 'c1bde2c572a2f108', verify: 'cf6dd5b607592ea0', teardown: '56b17c41a6aa5936' }],
 ] as const;
 
@@ -195,6 +195,9 @@ test('hand edit: before and after are the commands around the comments that desc
     assert.deepEqual(stop.handEdit!.after, [stop.commands.at(-1)]);
     assert.match(stop.handEdit!.instruction, /^Set `disabled = 1` in the forwarder's own monitor stanza for `\/var\/log\/shop\/shop\.log`\.$/);
     assert.equal(back.commands[0], `# ${back.handEdit!.instruction.replace(/`/g, '')}`);
+    const changeLine = 'Where the stanza already has a `disabled` line, change that line,';
+    assert.ok(stop.handEdit!.more.includes(changeLine) && stop.rationale.includes(changeLine));
+    assert.ok(stop.commands.some((c) => c.startsWith(`# In the monitor of ${LOG} itself, set disabled = 1. ${changeLine.replace(/`/g, '')}`)));
     for (const marked of [LOG, 'disabled = 1']) assert.ok(back.handEdit!.instruction.includes(`\`${marked}\``), marked);
     const sample = plan({ ...SAMPLE, route });
     assert.ok([...sample.install, ...sample.teardown].every((s) => s.handEdit === undefined));

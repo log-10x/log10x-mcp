@@ -345,6 +345,9 @@ function rotatedNames(file: string): string {
   return `${names.slice(0, -1).join(', ')} and ${names[names.length - 1]}`;
 }
 
+/** `splunk add monitor` writes `disabled = false` into the stanza, and of two such lines Splunk applies the later one. */
+const DISABLED_LINE = 'Where the stanza already has a `disabled` line, change that line, because Splunk applies the later of two.';
+
 /** The edit that turns off the forwarder's own monitor of the log, as data beside the commands of its step. */
 function stopMonitorEdit(log: string, pattern: string, around: Pick<HandEdit, 'before' | 'beforeLabel' | 'after'>, more: string[] = []): HandEdit {
   return {
@@ -352,6 +355,7 @@ function stopMonitorEdit(log: string, pattern: string, around: Pick<HandEdit, 'b
     instruction: `Set \`disabled = 1\` in the forwarder's own monitor stanza for \`${log}\`.`,
     more: [
       'The list shows each stanza beside the file that sets it.',
+      DISABLED_LINE,
       `Where a stanza for a folder above the log, or one with a wildcard, takes the log together with other files, add \`${pattern}\` to its \`blacklist\` instead.`,
       ...more,
     ].join(' '),
@@ -517,13 +521,13 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
               `While the forwarder's own monitor of \`${log}\` runs, Splunk receives each line twice, raw and compact. ` +
               'Stop that monitor before the containers start. ' +
               'The btool command lists every monitor stanza with the file that sets it. ' +
-              'Set `disabled = 1` on a stanza for the log file itself. ' +
+              `Set \`disabled = 1\` on a stanza for the log file itself. ${DISABLED_LINE} ` +
               `A stanza for a folder above it, or a wildcard that matches it, keeps its other files: add \`${blacklistRegex(log)}\` to its \`blacklist\`. The pattern also takes the log's rotated copies named like ${rotatedNames(file)}, with or without \`.gz\`, \`.bz2\` or \`.xz\`, the Fluent Bit tail database beside it and the Fluent Bit buffers in its folder. ` +
               `Add the same pattern to a stanza for \`/var/log\` or another folder above \`${folderB}\`, so the forwarder reads \`${folderB}\` only through the app \`tenx_relay\`. ` +
               'Then restart the forwarder.',
             commands: [
               ...LIST_MONITORS,
-              `# In the monitor of ${log} itself, set disabled = 1.`,
+              `# In the monitor of ${log} itself, set disabled = 1. ${DISABLED_LINE.replace(/`/g, '')}`,
               `# In a monitor of a folder above it or above ${folderB}, or with a wildcard that matches either, add this pattern to blacklist:`,
               `#    ${blacklistRegex(log)}`,
               RESTART_UF,
@@ -822,12 +826,12 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
               `Turns off the forwarder's own monitor of \`${log}\`, so that Splunk receives each line once, compact. ` +
               'The btool command lists every monitor stanza with the file that sets it. ' +
               'The next command waits until the add-on runs, because the monitor is what sends the log until then. ' +
-              'Set `disabled = 1` on a stanza for the log file itself. ' +
+              `Set \`disabled = 1\` on a stanza for the log file itself. ${DISABLED_LINE} ` +
               `A stanza for a folder above it, or a wildcard that matches it, keeps its other files: add \`${blacklist}\` to its \`blacklist\`. The pattern also takes the log's rotated copies named like ${rotatedNames(file)}, with or without \`.gz\`, \`.bz2\` or \`.xz\`. ` +
               'Then restart the forwarder; the add-on reads on from its saved position.',
             commands: [
               ...listAndWait,
-              `# In the monitor of ${log} itself, set disabled = 1.`,
+              `# In the monitor of ${log} itself, set disabled = 1. ${DISABLED_LINE.replace(/`/g, '')}`,
               '# In a monitor of a folder above it, or with a wildcard that matches it, add this pattern to blacklist:',
               `#    ${blacklist}`,
               RESTART_UF,
