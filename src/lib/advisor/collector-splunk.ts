@@ -21,6 +21,7 @@ import {
   createHostTokenAction,
   createIndexesAction,
   createTokenAction,
+  handActionData,
   handActionStep,
   installAppAction,
   isSplunkCloud,
@@ -221,7 +222,7 @@ function collectorSplunkSide(compactIndex: string): PlanStep[] {
         HEC_ACK_COMMENT,
         ...tokenCheck,
       ],
-      handActions: { actions: [createHostTokenAction(compactIndex, tokenIndexes)], after: tokenCheck, afterLabel: HOST_TOKEN_CHECK_LABEL },
+      handActions: handActionData([createHostTokenAction(compactIndex)], tokenCheck, HOST_TOKEN_CHECK_LABEL),
     },
     {
       title: 'Install the Log10x App',
@@ -241,7 +242,7 @@ function collectorSplunkSide(compactIndex: string): PlanStep[] {
         '#    The app rebuilds the original events at search time through its tx macro, which reads only the indexes tenx-events names.',
         `# The rest of the app's setup: ${SPLUNK_APP_SETUP_URL}`,
       ],
-      handActions: { actions: [setMacroAction(compactIndex)], after: [], afterLabel: '' },
+      handActions: handActionData([setMacroAction(compactIndex)]),
     },
   ];
 }

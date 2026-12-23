@@ -115,8 +115,8 @@ test('Splunk Cloud: the Splunk steps carry their actions as data, and the text s
       assert.equal(new Set(actions.map((a) => a.id)).size, actions.length);
       for (const { instruction, more } of actions) {
         assert.match(instruction, /^[A-Z][^.]*\.$/);
-        assert.match(more, /\bSplunk Web\b.*\.$/);
-        assert.doesNotMatch(more, /(^|\. )It /);
+        assert.match(more, /\bSplunk Web\b.*\.$/s);
+        assert.doesNotMatch(more, /(^|\.\s+|- )It /);
         assert.doesNotMatch(more, /New Index|New Token|Find More Apps|Manage Apps|Input Settings|\bchoose\b|restart/);
         assert.ok(md.includes(instruction.replace(/`/g, '')), instruction);
       }
@@ -146,7 +146,7 @@ test('Splunk Cloud: the checks in Splunk are searches with the result to expect'
         assert.ok(curls.includes(`search='search ${oneLine(search)}'`), 'the same search as the other deployments run');
         assert.ok(search.split('\n').every((line) => line.length <= 160 && line.trimEnd() === line), search);
         for (const [, read] of oneLine(search).matchAll(/(?:^|\[search )index=(?:app_compact|tenx_dml)( NOT sourcetype=hec_token_check)?/g)) assert.ok(read, search);
-        assert.match(expect, /^One row.*\.$/);
+        assert.match(expect, /^One row.*\.$/s);
         assert.ok(renderPlan(p, 'verify').includes(`\`\`\`spl\n${search}\n\`\`\``));
       }
     }
@@ -183,7 +183,10 @@ test('Splunk Cloud: every sender writes the HEC address as given, and checks its
       assert.doesNotMatch(text, /Verify Off|tls_verify_mode none|insecure_skip_verify| -k on|verification turned off/i, forwarder);
       assert.equal(check[1], "#    These commands and the forwarder verify the stack's HEC certificate.");
       assert.match(check.join('\n'), /#    The HEC certificate of a Splunk Cloud trial stack cannot be verified/);
-      assert.match(JSON.stringify(trial.install), /https:\/\/http-inputs-<stack>\.splunkcloud\.com:443` on AWS, `https:\/\/http-inputs\.<stack>\.splunkcloud\.com:443` on Google Cloud and Azure/);
+      const token = trial.install.flatMap((s) => s.handActions?.actions ?? []).find((a) => a.id === 'hec-token')!.more;
+      assert.ok(token.includes('On AWS it is `https://http-inputs-<stack>.splunkcloud.com:443`.'), token);
+      assert.ok(token.includes('On Google Cloud and Azure it is `https://http-inputs.<stack>.splunkcloud.com:443`.'), token);
+      assert.ok(token.includes('On a trial stack it is `https://<stack>.splunkcloud.com:8088`.'), token);
     }
   }
 });
@@ -296,7 +299,7 @@ test('Universal Forwarder per host on Splunk Cloud: only the Splunk step and the
     const step = there.install.find((s) => s.title === 'Prepare Splunk')!;
     assert.deepEqual(step.handActions!.actions.map((a) => a.id), ['indexes', 'app', 'macro']);
     assert.deepEqual([step.files, step.commandGroups, step.handActions!.after], [undefined, undefined, []]);
-    assert.match(step.handActions!.actions[0].more, /^As a user with the role `sc_admin`/);
+    assert.match(step.handActions!.actions[0].more, /^In Splunk Web, .* This needs the `sc_admin` role/);
     there.verify.forEach((v, i) => {
       const inSplunk = today.verify[i].commands.some((c) => c.startsWith('/opt/splunk/bin/splunk search'));
       if (!inSplunk) return assert.deepEqual(v, today.verify[i]);
@@ -333,7 +336,7 @@ test('heavy forwarder on Splunk Cloud: only the Splunk step and the checks in Sp
     assert.equal(dml.instruction, `Delete the index \`tenx_dml\` once nobody searches the compact events in \`${index}\`.`);
     assert.ok(dml.more.includes(`Leave \`${index}\`, which has the other events`));
     assert.equal(app.instruction, 'Uninstall the Log10x App once `tenx_dml` is deleted.');
-    assert.match(there.install[0].handActions!.actions[0].more, /^As a user with the role `sc_admin`/);
+    assert.match(there.install[0].handActions!.actions[0].more, /^In Splunk Web, .* This needs the `sc_admin` role/);
     assert.equal(there.hosts, today.hosts);
     assert.deepEqual(there.notes.filter((n) => !today.notes.includes(n)).length, 3);
     assert.deepEqual(today.notes.filter((n) => !there.notes.includes(n)), []);
@@ -480,9 +483,11 @@ test('standalone and indexer cluster: the acts in Splunk Web are data beside the
       const comments = steps.flatMap((s) => s.commands).join('\n');
       const [token, macro] = steps.flatMap((s) => s.handActions!.actions);
       assert.equal(token.instruction, `Create an HEC token that may write to \`${index}\` and \`tenx_dml\`.`);
-      assert.match(token.more, /^In Splunk Web, under Settings > Data inputs > HTTP Event Collector, enable HEC under Global Settings, then create the token\. /);
-      assert.ok(token.more.includes(`its default index is \`${index}\``));
-      for (const sentence of token.more.split(/(?<=\.) (?=[A-Z])/).slice(2)) assert.ok(comments.includes(`#    ${sentence}`), sentence);
+      assert.match(token.more, /^In Splunk Web, under Settings > Data inputs > HTTP Event Collector, enable HEC under Global Settings, then create the token\.\n\n/);
+      assert.ok(token.more.includes(`\n- Its allowed indexes are \`${index}\` and \`tenx_dml\`.\n- Its default index is \`${index}\`.\n`));
+      const acknowledgement = token.more.split('\n- ').at(-1)!;
+      assert.match(acknowledgement, /^Leave indexer acknowledgement off/);
+      assert.ok(comments.includes(`#    ${acknowledgement}`));
       assert.equal(macro.instruction, `Add \`${index}\` to the \`tenx-events\` macro of the Log10x App.`);
       const definitions = [...macro.more.matchAll(/`([^`]*sourcetype::tenx_encoded[^`]*)`/g)].map((m) => m[1]);
       assert.equal(definitions.length, 2);

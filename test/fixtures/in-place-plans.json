@@ -826,12 +826,12 @@
       {
        "id": "hec-token",
        "instruction": "Create an HEC token that may write to `app_compact` and `tenx_dml`.",
-       "more": "In Splunk Web, under Settings > Data inputs > HTTP Event Collector, enable HEC under Global Settings, then create the token. Its allowed indexes are `app_compact` and `tenx_dml`, and its default index is `app_compact`. The Fluent Bit outputs name both indexes, so the token must be allowed to write to each. Leave indexer acknowledgement off: with it on, Splunk refuses a request that names no data channel, such as the token check."
+       "more": "In Splunk Web, under Settings > Data inputs > HTTP Event Collector, enable HEC under Global Settings, then create the token.\n\n- Its allowed indexes are `app_compact` and `tenx_dml`.\n- Its default index is `app_compact`.\n- Leave indexer acknowledgement off: with it on, Splunk refuses a request that names no data channel, such as the token check."
       },
       {
        "id": "macro",
        "instruction": "Add `app_compact` to the `tenx-events` macro of the Log10x App.",
-       "more": "In Splunk Web, the page Settings > Advanced search > Search macros lists the macros of every app; this one belongs to the Log10x App. Set the definition of `tenx-events` to `index=app_compact (sourcetype::tenx_encoded OR tenx_sourcetype::*)`. Where the macro already names an index, keep that one and add the new one with OR: `(index=<existing index> OR index=app_compact) (sourcetype::tenx_encoded OR tenx_sourcetype::*)`. The `tx` macro reads only the indexes that `tenx-events` names."
+       "more": "In Splunk Web, under Settings > Advanced search > Search macros, set the definition of `tenx-events`, a macro of the Log10x App, to `index=app_compact (sourcetype::tenx_encoded OR tenx_sourcetype::*)`.\n\nWhere the macro already names an index, keep that one and add the new one with OR: `(index=<existing index> OR index=app_compact) (sourcetype::tenx_encoded OR tenx_sourcetype::*)`."
       }
      ],
      "after": [
