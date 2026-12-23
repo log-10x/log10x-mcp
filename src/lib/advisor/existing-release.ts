@@ -286,7 +286,7 @@ export function recordExistingStep(b: BesideRelease): PlanStep {
   return {
     title: 'Record the state of the existing release',
     rationale:
-      `The record of \`${b.existing.name}\` lets a check and the teardown show that the trial left it unchanged. ` +
+      `The record of \`${b.existing.name}\` lets a check and the removal show that the trial left it unchanged. ` +
       `The script reads the release and changes nothing. Continue once the last command prints the revision, the objects and the pods of \`${b.existing.name}\`.`,
     files: [stateScriptFile(b.existing)],
     commands: [`[ -s ${record} ] || bash ${stateScript(b.existing)} > ${record}; cat ${record}`],

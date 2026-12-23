@@ -107,25 +107,24 @@ export function tenxEventsMacro(index: string, existing?: string): string {
 export const HEC_ACK_OFF =
   'Leave indexer acknowledgement off: with it on, Splunk refuses a request that names no data channel, such as the token check.';
 
-/** `sender` is a sentence on the forwarder's own connection to the stack, for a plan that sends through it. */
-export function createIndexesAction(compactIndex: string, sender = ''): HandAction {
+export function createIndexesAction(compactIndex: string): HandAction {
   return {
     id: 'indexes',
     instruction: `Create the indexes \`${compactIndex}\` and \`tenx_dml\`.`,
     more:
-      `${sender && `${sender} `}As a user with ${CLOUD_ADMIN}, create them in Splunk Web under Settings > Indexes, leaving out one that exists. ` +
+      `As a user with ${CLOUD_ADMIN}, create them in Splunk Web under Settings > Indexes, leaving out one that exists. ` +
       `\`${compactIndex}\` receives the compact events, each with the id of its template and the event's own values. ` +
       templateRecords(compactIndex, "The form's defaults for size and retention suit a trial that is shorter than the default retention. "),
   };
 }
 
 /** The index for template records, beside an index the forwarders already send the raw events to. */
-export function createTemplateIndexAction(eventIndex: string, sender = ''): HandAction {
+export function createTemplateIndexAction(eventIndex: string): HandAction {
   return {
     id: 'indexes',
     instruction: `Create the index \`tenx_dml\`, and \`${eventIndex}\` where the stack does not have it.`,
     more:
-      `${sender && `${sender} `}As a user with ${CLOUD_ADMIN}, create them in Splunk Web under Settings > Indexes. ` +
+      `As a user with ${CLOUD_ADMIN}, create them in Splunk Web under Settings > Indexes. ` +
       `\`${eventIndex}\` is the index the forwarders give the events, and it receives the compact events, each with the id of its template and the event's own values. ` +
       templateRecords(eventIndex, 'A trial needs only a retention that is longer than the trial. '),
   };
@@ -207,7 +206,7 @@ export function handActionStep(o: { title: string; rationale: string; actions: H
 
 /** Which connections check the HEC certificate, and what follows on a trial stack. `verifies` is a subject with its verb. */
 export function trialCertificate(verifies: string): string {
-  return `${verifies} the HEC certificate of the stack. The HEC certificate of a Splunk Cloud trial stack cannot be verified, so the connection to a trial stack is refused.`;
+  return `${verifies} the stack's HEC certificate. The HEC certificate of a Splunk Cloud trial stack cannot be verified, so the connection to a trial stack is refused.`;
 }
 
 /** The same text as wrapped comment lines of a configuration file. */
@@ -226,7 +225,7 @@ export function cloudTokenCheck(hec: HecAddress | undefined, compactIndex: strin
   const base = hec?.base ?? '<HEC address>';
   return [
     `# Check the token before the install, with the token in place of <HEC token>. Each answer is {"text":"Success","code":0}:`,
-    ...trialCertificate('These commands and the output of the forwarder verify').split(/(?<=\.) /).map((sentence) => `#    ${sentence}`),
+    ...trialCertificate('These commands and the forwarder verify').split(/(?<=\.) /).map((sentence) => `#    ${sentence}`),
     ...[compactIndex, 'tenx_dml'].map(
       (index) =>
         `curl ${base}/services/collector/event -H "Authorization: Splunk <HEC token>" -d '{"event":"token check","sourcetype":"hec_token_check"${index ? `,"index":"${index}"` : ''}}'`,

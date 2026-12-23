@@ -342,7 +342,7 @@ test('Receiver plans: teardown deletes the policy ConfigMap, Role and RoleBindin
   ];
   const named = 'configmap/log10x-action-intent role/log10x-policy-reader rolebinding/log10x-policy-reader';
   for (const plan of [await collectorPlan(), await collectorPlan({ destination: 'mock', optimize: false })]) {
-    const cmds = plan.teardown.find((s) => s.title === 'Delete the cluster objects the plan created')!.commands;
+    const cmds = plan.teardown.find((s) => s.title === 'Delete the cluster objects of the install')!.commands;
     for (const c of deletes) assert.ok(cmds.includes(c), cmds.join('\n'));
     const check = plan.teardown.find((s) => s.title === 'Verify the release and its objects are gone')!.commands;
     assert.ok(check.some((c) => c.includes(named) && c.endsWith('--ignore-not-found')), check.join('\n'));

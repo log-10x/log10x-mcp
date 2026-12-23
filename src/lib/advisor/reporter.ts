@@ -1242,7 +1242,7 @@ function buildInstallSteps(opts: {
 
   steps.push({
     title: `Wait for the ${podsOf} pods to be Ready`,
-    rationale: 'The checks of the plan read from running pods.',
+    rationale: 'The checks after the install read from running pods.',
     commands: [
       '# The release runs a DaemonSet, a Deployment or a StatefulSet. The commands for the other two find nothing, which is expected.',
       `kubectl -n ${namespace} rollout status daemonset -l ${spec.selectorLabel(releaseName)} --timeout=5m || true`,
@@ -1404,7 +1404,7 @@ function valuesRationale(o: {
       if (cloud) {
         parts.push(
           `${fills.length > 0 ? `In both Splunk outputs, replace ${fills.join(' and ')}. ` : ''}` +
-            trialCertificate('Both outputs verify')
+            trialCertificate(`Both Splunk outputs of ${label} verify`)
         );
       } else parts.push(`In both Splunk outputs, ${fills.length > 0 ? `replace ${fills.join(' and ')}, and ` : ''}for a lab HEC with Splunk's self-signed certificate set ${tls}.`);
     }
@@ -1521,7 +1521,7 @@ function buildTeardownSteps(
       ? {
           title: 'Roll back the Helm release',
           rationale:
-            `Returns \`${releaseName}\` to the revision the upgrade step recorded: the chart version and values it had before the plan, with no Receiver. ` +
+            `Returns \`${releaseName}\` to the revision the upgrade step recorded: the chart version and values it had before the upgrade, with no Receiver. ` +
             'Changes made to the release after the upgrade are reverted too.',
           commands: [
             rollbackCommand(releaseName, namespace),
@@ -1538,11 +1538,11 @@ function buildTeardownSteps(
   ];
   if (deletes.length > 0) {
     steps.push({
-      title: 'Delete the cluster objects the plan created',
+      title: 'Delete the cluster objects of the install',
       rationale: opts.upgradedExisting
-        ? `The rollback leaves the objects the plan created outside the release. The commands delete ${list}.`
+        ? `The rollback leaves the objects the install created outside the release. The commands delete ${list}.`
         : madeHere.length > 0
-          ? `Helm leaves the release's volume claims and what the plan created outside the release. The commands delete the claims, ${list}.`
+          ? `Helm leaves the release's volume claims and what the install created outside the release. The commands delete the claims, ${list}.`
           : "Helm leaves the release's volume claims after the uninstall, so the command deletes them.",
       commands: deletes,
     });
@@ -1550,7 +1550,7 @@ function buildTeardownSteps(
   steps.push({
     title: opts.upgradedExisting ? 'Verify the Receiver is gone' : 'Verify the release and its objects are gone',
     rationale: opts.upgradedExisting
-      ? `Each command prints nothing once the ${opts.podsOf} pods run without the Receiver and what the plan created is deleted.`
+      ? `Each command prints nothing once the ${opts.podsOf} pods run without the Receiver and what the install created is deleted.`
       : 'Each command prints nothing, or `No resources found`, once nothing remains.' + namespaceStays,
     commands: verify,
   });

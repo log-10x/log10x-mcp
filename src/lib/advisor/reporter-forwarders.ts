@@ -3238,7 +3238,7 @@ function renderFluentBitDestinationOutput(
     const fields = [...(splunk?.sourcetype ? ['tenx_sourcetype'] : []), SPLUNK_TIME_FIELD, ...SPLUNK_K8S_FIELDS]
       .map((f) => `        event_field       ${f} $${f}`)
       .join('\n');
-    return `${cloud ? `${trialCertificateComment('Both Splunk outputs verify', '    ')}` : `    # For a lab HEC with Splunk's default self-signed certificate, set
+    return `${cloud ? `${trialCertificateComment('Both Splunk outputs of Fluent Bit verify', '    ')}` : `    # For a lab HEC with Splunk's default self-signed certificate, set
     # TLS.Verify Off in both Splunk outputs. Production keeps On.`}
     # Fluent Bit sends a batch again after a connection error, a 408, a 429 or a 5xx.
     # It drops a batch HEC refuses with another 4xx, such as 403 for a bad token.
@@ -3464,7 +3464,7 @@ ${fluentdDiskBuffer(FLUENTD_DESTINATION_ID, '5s')}
     const hec = (id: string) => fluentdHecOutput(id, outputHost, splunkHecToken, cloudHec(splunk)?.base);
     return `# Both outputs post to Splunk's HTTP Event Collector (HEC) with Fluentd's
 ${isSplunkCloud(splunk) ? `# built-in http output.
-${trialCertificateComment('Both outputs verify')}` : `# built-in http output. For a lab HEC with Splunk's default self-signed
+${trialCertificateComment('Both Splunk outputs of Fluentd verify')}` : `# built-in http output. For a lab HEC with Splunk's default self-signed
 # certificate, set tls_verify_mode none in both. Production keeps peer.`}
 
 # Template records go to tenx_dml, where the Log10x App reads them.

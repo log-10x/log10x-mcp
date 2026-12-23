@@ -76,7 +76,7 @@
    },
    {
     "title": "Wait for the Fluent Bit pods to be Ready",
-    "rationale": "The checks of the plan read from running pods.",
+    "rationale": "The checks after the install read from running pods.",
     "commands": [
      "# The release runs a DaemonSet, a Deployment or a StatefulSet. The commands for the other two find nothing, which is expected.",
      "kubectl -n logging rollout status daemonset -l app.kubernetes.io/instance=fb --timeout=5m || true",
@@ -128,14 +128,14 @@
   "teardown": [
    {
     "title": "Roll back the Helm release",
-    "rationale": "Returns `fb` to the revision the upgrade step recorded: the chart version and values it had before the plan, with no Receiver. Changes made to the release after the upgrade are reverted too.",
+    "rationale": "Returns `fb` to the revision the upgrade step recorded: the chart version and values it had before the upgrade, with no Receiver. Changes made to the release after the upgrade are reverted too.",
     "commands": [
      "# If the file is missing, take the revision from: helm -n logging history fb\nhelm -n logging rollback fb \"$(cat fb-revision-before-receiver)\" --wait --timeout 10m && rm -f fb-revision-before-receiver fb-chart-version-before-receiver fb-values-before-receiver.yaml"
     ]
    },
    {
-    "title": "Delete the cluster objects the plan created",
-    "rationale": "The rollback leaves the objects the plan created outside the release. The commands delete the policy ConfigMap with its Role and RoleBinding.",
+    "title": "Delete the cluster objects of the install",
+    "rationale": "The rollback leaves the objects the install created outside the release. The commands delete the policy ConfigMap with its Role and RoleBinding.",
     "commands": [
      "kubectl -n logging delete configmap log10x-action-intent --ignore-not-found",
      "kubectl -n logging delete role,rolebinding log10x-policy-reader --ignore-not-found"
@@ -143,7 +143,7 @@
    },
    {
     "title": "Verify the Receiver is gone",
-    "rationale": "Each command prints nothing once the Fluent Bit pods run without the Receiver and what the plan created is deleted.",
+    "rationale": "Each command prints nothing once the Fluent Bit pods run without the Receiver and what the install created is deleted.",
     "commands": [
      "kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].spec.containers[*].image}' | tr ' ' '\\n' | grep 'log10x/' || true",
      "kubectl -n logging get configmap/log10x-action-intent role/log10x-policy-reader rolebinding/log10x-policy-reader --ignore-not-found"
@@ -322,7 +322,7 @@
    },
    {
     "title": "Wait for the Fluent Bit pods to be Ready",
-    "rationale": "The checks of the plan read from running pods.",
+    "rationale": "The checks after the install read from running pods.",
     "commands": [
      "# The release runs a DaemonSet, a Deployment or a StatefulSet. The commands for the other two find nothing, which is expected.",
      "kubectl -n logging rollout status daemonset -l app.kubernetes.io/instance=fb --timeout=5m || true",
@@ -374,14 +374,14 @@
   "teardown": [
    {
     "title": "Roll back the Helm release",
-    "rationale": "Returns `fb` to the revision the upgrade step recorded: the chart version and values it had before the plan, with no Receiver. Changes made to the release after the upgrade are reverted too.",
+    "rationale": "Returns `fb` to the revision the upgrade step recorded: the chart version and values it had before the upgrade, with no Receiver. Changes made to the release after the upgrade are reverted too.",
     "commands": [
      "# If the file is missing, take the revision from: helm -n logging history fb\nhelm -n logging rollback fb \"$(cat fb-revision-before-receiver)\" --wait --timeout 10m && rm -f fb-revision-before-receiver fb-chart-version-before-receiver fb-values-before-receiver.yaml"
     ]
    },
    {
-    "title": "Delete the cluster objects the plan created",
-    "rationale": "The rollback leaves the objects the plan created outside the release. The commands delete the policy ConfigMap with its Role and RoleBinding and the Secret `elasticsearch-log-output`.",
+    "title": "Delete the cluster objects of the install",
+    "rationale": "The rollback leaves the objects the install created outside the release. The commands delete the policy ConfigMap with its Role and RoleBinding and the Secret `elasticsearch-log-output`.",
     "commands": [
      "kubectl -n logging delete configmap log10x-action-intent --ignore-not-found",
      "kubectl -n logging delete role,rolebinding log10x-policy-reader --ignore-not-found",
@@ -390,7 +390,7 @@
    },
    {
     "title": "Verify the Receiver is gone",
-    "rationale": "Each command prints nothing once the Fluent Bit pods run without the Receiver and what the plan created is deleted.",
+    "rationale": "Each command prints nothing once the Fluent Bit pods run without the Receiver and what the install created is deleted.",
     "commands": [
      "kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].spec.containers[*].image}' | tr ' ' '\\n' | grep 'log10x/' || true",
      "kubectl -n logging get configmap/log10x-action-intent role/log10x-policy-reader rolebinding/log10x-policy-reader secret/elasticsearch-log-output --ignore-not-found"
@@ -491,7 +491,7 @@
    },
    {
     "title": "Wait for the Fluent Bit pods to be Ready",
-    "rationale": "The checks of the plan read from running pods.",
+    "rationale": "The checks after the install read from running pods.",
     "commands": [
      "# The release runs a DaemonSet, a Deployment or a StatefulSet. The commands for the other two find nothing, which is expected.",
      "kubectl -n logging rollout status daemonset -l app.kubernetes.io/instance=fb --timeout=5m || true",
@@ -543,14 +543,14 @@
   "teardown": [
    {
     "title": "Roll back the Helm release",
-    "rationale": "Returns `fb` to the revision the upgrade step recorded: the chart version and values it had before the plan, with no Receiver. Changes made to the release after the upgrade are reverted too.",
+    "rationale": "Returns `fb` to the revision the upgrade step recorded: the chart version and values it had before the upgrade, with no Receiver. Changes made to the release after the upgrade are reverted too.",
     "commands": [
      "# If the file is missing, take the revision from: helm -n logging history fb\nhelm -n logging rollback fb \"$(cat fb-revision-before-receiver)\" --wait --timeout 10m && rm -f fb-revision-before-receiver fb-chart-version-before-receiver fb-values-before-receiver.yaml"
     ]
    },
    {
-    "title": "Delete the cluster objects the plan created",
-    "rationale": "The rollback leaves the objects the plan created outside the release. The commands delete the policy ConfigMap with its Role and RoleBinding and the Secret `datadog-log-output`.",
+    "title": "Delete the cluster objects of the install",
+    "rationale": "The rollback leaves the objects the install created outside the release. The commands delete the policy ConfigMap with its Role and RoleBinding and the Secret `datadog-log-output`.",
     "commands": [
      "kubectl -n logging delete configmap log10x-action-intent --ignore-not-found",
      "kubectl -n logging delete role,rolebinding log10x-policy-reader --ignore-not-found",
@@ -559,7 +559,7 @@
    },
    {
     "title": "Verify the Receiver is gone",
-    "rationale": "Each command prints nothing once the Fluent Bit pods run without the Receiver and what the plan created is deleted.",
+    "rationale": "Each command prints nothing once the Fluent Bit pods run without the Receiver and what the install created is deleted.",
     "commands": [
      "kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].spec.containers[*].image}' | tr ' ' '\\n' | grep 'log10x/' || true",
      "kubectl -n logging get configmap/log10x-action-intent role/log10x-policy-reader rolebinding/log10x-policy-reader secret/datadog-log-output --ignore-not-found"
@@ -660,7 +660,7 @@
    },
    {
     "title": "Wait for the Fluent Bit pods to be Ready",
-    "rationale": "The checks of the plan read from running pods.",
+    "rationale": "The checks after the install read from running pods.",
     "commands": [
      "# The release runs a DaemonSet, a Deployment or a StatefulSet. The commands for the other two find nothing, which is expected.",
      "kubectl -n logging rollout status daemonset -l app.kubernetes.io/instance=fb --timeout=5m || true",
@@ -712,14 +712,14 @@
   "teardown": [
    {
     "title": "Roll back the Helm release",
-    "rationale": "Returns `fb` to the revision the upgrade step recorded: the chart version and values it had before the plan, with no Receiver. Changes made to the release after the upgrade are reverted too.",
+    "rationale": "Returns `fb` to the revision the upgrade step recorded: the chart version and values it had before the upgrade, with no Receiver. Changes made to the release after the upgrade are reverted too.",
     "commands": [
      "# If the file is missing, take the revision from: helm -n logging history fb\nhelm -n logging rollback fb \"$(cat fb-revision-before-receiver)\" --wait --timeout 10m && rm -f fb-revision-before-receiver fb-chart-version-before-receiver fb-values-before-receiver.yaml"
     ]
    },
    {
-    "title": "Delete the cluster objects the plan created",
-    "rationale": "The rollback leaves the objects the plan created outside the release. The commands delete the policy ConfigMap with its Role and RoleBinding and the Secret `cloudwatch-log-output`.",
+    "title": "Delete the cluster objects of the install",
+    "rationale": "The rollback leaves the objects the install created outside the release. The commands delete the policy ConfigMap with its Role and RoleBinding and the Secret `cloudwatch-log-output`.",
     "commands": [
      "kubectl -n logging delete configmap log10x-action-intent --ignore-not-found",
      "kubectl -n logging delete role,rolebinding log10x-policy-reader --ignore-not-found",
@@ -728,7 +728,7 @@
    },
    {
     "title": "Verify the Receiver is gone",
-    "rationale": "Each command prints nothing once the Fluent Bit pods run without the Receiver and what the plan created is deleted.",
+    "rationale": "Each command prints nothing once the Fluent Bit pods run without the Receiver and what the install created is deleted.",
     "commands": [
      "kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].spec.containers[*].image}' | tr ' ' '\\n' | grep 'log10x/' || true",
      "kubectl -n logging get configmap/log10x-action-intent role/log10x-policy-reader rolebinding/log10x-policy-reader secret/cloudwatch-log-output --ignore-not-found"
@@ -867,7 +867,7 @@
    },
    {
     "title": "Wait for the Fluent Bit pods to be Ready",
-    "rationale": "The checks of the plan read from running pods.",
+    "rationale": "The checks after the install read from running pods.",
     "commands": [
      "# The release runs a DaemonSet, a Deployment or a StatefulSet. The commands for the other two find nothing, which is expected.",
      "kubectl -n logging rollout status daemonset -l app.kubernetes.io/instance=fb --timeout=5m || true",
@@ -930,14 +930,14 @@
   "teardown": [
    {
     "title": "Roll back the Helm release",
-    "rationale": "Returns `fb` to the revision the upgrade step recorded: the chart version and values it had before the plan, with no Receiver. Changes made to the release after the upgrade are reverted too.",
+    "rationale": "Returns `fb` to the revision the upgrade step recorded: the chart version and values it had before the upgrade, with no Receiver. Changes made to the release after the upgrade are reverted too.",
     "commands": [
      "# If the file is missing, take the revision from: helm -n logging history fb\nhelm -n logging rollback fb \"$(cat fb-revision-before-receiver)\" --wait --timeout 10m && rm -f fb-revision-before-receiver fb-chart-version-before-receiver fb-values-before-receiver.yaml"
     ]
    },
    {
-    "title": "Delete the cluster objects the plan created",
-    "rationale": "The rollback leaves the objects the plan created outside the release. The commands delete the policy ConfigMap with its Role and RoleBinding.",
+    "title": "Delete the cluster objects of the install",
+    "rationale": "The rollback leaves the objects the install created outside the release. The commands delete the policy ConfigMap with its Role and RoleBinding.",
     "commands": [
      "kubectl -n logging delete configmap log10x-action-intent --ignore-not-found",
      "kubectl -n logging delete role,rolebinding log10x-policy-reader --ignore-not-found"
@@ -945,7 +945,7 @@
    },
    {
     "title": "Verify the Receiver is gone",
-    "rationale": "Each command prints nothing once the Fluent Bit pods run without the Receiver and what the plan created is deleted.",
+    "rationale": "Each command prints nothing once the Fluent Bit pods run without the Receiver and what the install created is deleted.",
     "commands": [
      "kubectl -n logging get pod -l app.kubernetes.io/instance=fb -o jsonpath='{.items[*].spec.containers[*].image}' | tr ' ' '\\n' | grep 'log10x/' || true",
      "kubectl -n logging get configmap/log10x-action-intent role/log10x-policy-reader rolebinding/log10x-policy-reader --ignore-not-found"

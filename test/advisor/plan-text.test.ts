@@ -114,7 +114,7 @@ for (const fw of SPLUNK_FORWARDERS) {
     const plan = await splunkPlan(fw);
     const all = plan.teardown.flatMap((s) => s.commands).join('\n');
     assert.doesNotMatch(all, /-credentials/);
-    const del = plan.teardown.find((s) => s.title === 'Delete the cluster objects the plan created')!;
+    const del = plan.teardown.find((s) => s.title === 'Delete the cluster objects of the install')!;
     assert.ok(del.commands.includes('kubectl -n logging delete configmap log10x-action-intent --ignore-not-found'));
     assert.ok(del.commands.includes('kubectl -n logging delete role,rolebinding log10x-policy-reader --ignore-not-found'));
     const alias = plan.install[0].commands[0].split(' ')[3];
@@ -138,7 +138,7 @@ for (const fw of SPLUNK_FORWARDERS) {
 
 test('otel-collector to Splunk: teardown deletes the HEC token Secret its install creates', async () => {
   const plan = await splunkPlan('otel-collector');
-  const del = plan.teardown.find((s) => s.title === 'Delete the cluster objects the plan created')!;
+  const del = plan.teardown.find((s) => s.title === 'Delete the cluster objects of the install')!;
   assert.ok(del.commands.includes('kubectl -n logging delete secret splunk-hec-token --ignore-not-found'), del.commands.join('\n'));
 });
 
@@ -147,7 +147,7 @@ test('a license Secret the install creates is deleted in teardown, and none is d
     snapshot: snapshot(), app: 'receiver', forwarder: 'fluentbit', releaseName: 'tenx-lab', namespace: 'logging',
     destination: 'mock', licenseJwt: 'eyJ.test.jwt', isDemoLicense: false, backends: [],
   });
-  const del = withJwt.teardown.find((s) => s.title === 'Delete the cluster objects the plan created')!;
+  const del = withJwt.teardown.find((s) => s.title === 'Delete the cluster objects of the install')!;
   assert.ok(del.commands.includes('kubectl -n logging delete secret log10x-license --ignore-not-found'), del.commands.join('\n'));
   const builtin = await buildReporterPlan({
     snapshot: snapshot(), app: 'receiver', forwarder: 'fluentbit', releaseName: 'tenx-lab', namespace: 'logging', destination: 'mock', builtinLicense: true, backends: [],

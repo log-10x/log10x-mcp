@@ -211,9 +211,9 @@ const PH_FOLDER_B = '/var/log/tenx';
 
 const onCloud = (opts: Pick<SplunkUfPlanOptions, 'splunkDeployment'>): boolean => opts.splunkDeployment === 'splunk-cloud';
 
-/** What a forwarder needs before it can send to a stack. */
-const sendsToStack = (forwarder: string): string =>
-  `The ${forwarder} must already send to the stack through the stack's forwarder credentials package, the app downloaded from the Universal Forwarder page of Splunk Web.`;
+/** What a forwarder needs before it can send to a stack, as the comment that opens the commands for its host. */
+const sendsToStack = (opts: SplunkUfPlanOptions, forwarder: string): string[] =>
+  !onCloud(opts) ? [] : [`# The ${forwarder} must already send to the stack through the stack's forwarder credentials package, the app downloaded from the Universal Forwarder page of Splunk Web.`];
 
 /** The Splunk side of the per-host plans on Splunk Cloud. The forwarder keeps the credentials it sends to the stack with. */
 function cloudPrepareStep(index: string): PlanStep {
@@ -224,7 +224,7 @@ function cloudPrepareStep(index: string): PlanStep {
       'Set them up in Splunk Web as an admin of the stack. ' +
       'The forwarder sends with the credentials it already has for the stack, so no HEC token is needed. ' +
       `Where it sends through a heavy forwarder, install the app on that one too: ${APP_TIERS_URL}`,
-    actions: [createIndexesAction(index, sendsToStack('Universal Forwarder')), installAppAction(), setMacroAction(index)],
+    actions: [createIndexesAction(index), installAppAction(), setMacroAction(index)],
   });
 }
 
@@ -528,6 +528,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         `With \`Read_from_Head true\` the first Fluent Bit reads the whole file once, from its start${sample ? '' : ', including any lines the forwarder has already sent raw. Splunk receives those lines again as compact events, and they count as ingest'}.`,
       files: [files.front, files.back],
       commands: [
+        ...sendsToStack(opts, 'Universal Forwarder'),
         `# Fluent Bit reads the log in ${dir} and writes the compact events and the template records to ${folderB}.`,
         `mkdir -p ${folderB} /opt/tenx/fluent-bit /opt/tenx/fluent-bit-back`,
       ],
@@ -703,7 +704,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       : {
           title: 'Return the log file to the Universal Forwarder',
           rationale:
-            `Returns \`${log}\` to the forwarder's own monitor, and removes the containers and files the plan added to the host. ` +
+            `Returns \`${log}\` to the forwarder's own monitor, and removes the containers and files the install added to the host. ` +
             `Remove the app \`tenx_relay\` from the Universal Forwarder, undo the change that stopped the forwarder's own monitor of \`${log}\`, then restart it. ` +
             'Remove the containers and the folder of compact events. ' +
             sentTwice(log, 'the relay'),
@@ -803,6 +804,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         "It returns its records to the add-on on 127.0.0.1, so it runs in the host's network. " +
         'It runs as the user the forwarder runs as, so that the add-on can write to the socket.',
       commands: [
+        ...sendsToStack(opts, 'Universal Forwarder'),
         `# Create the folder of the socket for the user the forwarder runs as, now and at each boot:`,
         `stat -c 'd ${PIPE_SOCKET_FOLDER} 0750 %U %G -' ${UF_HOME}/var > ${PIPE_TMPFILES}`,
         `systemd-tmpfiles --create ${PIPE_TMPFILES}`,
@@ -915,7 +917,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   const removeFluentBit: PlanStep = {
     title: 'Remove Fluent Bit',
     rationale:
-      'Removes the Fluent Bit package the plan installed, with its settings and its apt or yum source. ' +
+      'Removes the Fluent Bit package the install added, with its settings and its apt or yum source. ' +
       'Skip it if Fluent Bit was on the host before the install, or if anything else on the host uses it.',
     commands: [
       '# Skip this block if Fluent Bit was on the host before the install.',
@@ -1165,7 +1167,7 @@ function cloudPrepareForHeavyForwarder(index: string): PlanStep {
       'Set them up in Splunk Web as an admin of the stack. ' +
       'The heavy forwarder sends through its `[tcpout]` groups with the credentials it already has for the stack, so no HEC token is needed and those credentials stay as they are. ' +
       `They must be able to write to \`${index}\` and to \`tenx_dml\`.`,
-    actions: [createTemplateIndexAction(index, sendsToStack('heavy forwarder')), installAppAction(), setMacroAction(index)],
+    actions: [createTemplateIndexAction(index), installAppAction(), setMacroAction(index)],
   });
 }
 
@@ -1239,6 +1241,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         {
           label: 'Get the package, on the heavy forwarder or another machine with Splunk',
           commands: [
+            ...sendsToStack(opts, 'heavy forwarder'),
             "# The heavy forwarder reads the compact events and template records back from files. The app's _indexers package has the rules that index them, so this host needs it beside the app on the search head.",
             '# Run this block and the next as the user Splunk runs as. If the heavy forwarder has no outbound route, run this block on another machine with Splunk.',
             `mkdir -p ${appWork}`,
@@ -1412,7 +1415,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Remove Fluent Bit, the Receiver and the files',
       rationale:
-        'Removes what the plan added to the host of the heavy forwarder, and restarts the heavy forwarder without it. ' +
+        'Removes what the install added to the host of the heavy forwarder, and restarts the heavy forwarder without it. ' +
         'Remove the containers, the jobs, the route app and the `_indexers` package of the Log10x App, restart the heavy forwarder, then delete the paths the install created under `/opt/tenx` and the folder itself. ' +
         'Where another Receiver sends compact events through this heavy forwarder, leave `' + HF_INDEXERS_APP + '` in place. ' +
         'Keep the Log10x App on the search head and the `tenx_dml` index for the compact events already indexed.',

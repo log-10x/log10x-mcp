@@ -152,7 +152,7 @@ ${statements.map((s) => `        - ${s}`).join('\n')}
 export function collectorSplunkExporter(opts: CollectorSplunkOptions = {}): string {
   const hec = cloudHec(opts);
   const tls = isSplunkCloud(opts)
-    ? trialCertificateComment('This exporter verifies', '  ').trimStart()
+    ? trialCertificateComment(`The ${COLLECTOR_SPLUNK_EXPORTER} exporter verifies`, '  ').trimStart()
     : `# Shares no settings with another splunk_hec exporter: add the tls block
   # your Splunk endpoint needs.`;
   return `${COLLECTOR_SPLUNK_EXPORTER}:
