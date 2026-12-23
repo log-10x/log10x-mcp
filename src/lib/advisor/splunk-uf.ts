@@ -259,7 +259,7 @@ function rawMonitorOff(opts: SplunkUfPlanOptions, log: string): VerifyProbe {
   }
   return {
     name: 'raw monitor off',
-    question: `${first} Run it on a search head ten minutes after the forwarder restart; the count of raw events from \`${log}\` is 0. A log that wrote nothing in those five minutes also gives 0, so run the check while the log is being written.`,
+    question: `${first} Run it on a search head ten minutes after the forwarder restart; the count of raw events from \`${log}\` is 0. A log that wrote nothing in the last five minutes also gives 0, so run the check while the log is being written.`,
     commands: [`/opt/splunk/bin/splunk search '| tstats count where ${where}' -earliest_time -5m`],
     expectOutput: COUNT_ZERO,
     timeoutSec: 900,

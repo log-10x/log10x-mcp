@@ -2565,7 +2565,7 @@ presets:
       const tokenEnv = splunkCompact
         ? `
 
-# The HEC token, from the Secret created before the install, and the node name, which
+# The HEC token, from its Secret, and the node name, which
 # transform/splunk sends as the host. Helm replaces lists whole, so add any
 # extraEnvs your values already set.
 ${collectorSplunkTokenEnv()}
