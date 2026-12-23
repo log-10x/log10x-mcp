@@ -183,7 +183,10 @@ test('Splunk Cloud: every sender writes the HEC address as given, and checks its
       assert.doesNotMatch(text, /Verify Off|tls_verify_mode none|insecure_skip_verify| -k on|verification turned off/i, forwarder);
       assert.equal(check[1], "#    These commands and the forwarder verify the stack's HEC certificate.");
       assert.match(check.join('\n'), /#    The HEC certificate of a Splunk Cloud trial stack cannot be verified/);
-      assert.match(JSON.stringify(trial.install), /https:\/\/http-inputs-<stack>\.splunkcloud\.com:443` on AWS, `https:\/\/http-inputs\.<stack>\.splunkcloud\.com:443` on Google Cloud and Azure/);
+      const token = trial.install.flatMap((s) => s.handActions?.actions ?? []).find((a) => a.id === 'hec-token')!.more;
+      assert.ok(token.includes('On AWS it is `https://http-inputs-<stack>.splunkcloud.com:443`.'), token);
+      assert.ok(token.includes('On Google Cloud and Azure it is `https://http-inputs.<stack>.splunkcloud.com:443`.'), token);
+      assert.ok(token.includes('On a trial stack it is `https://<stack>.splunkcloud.com:8088`.'), token);
     }
   }
 });
