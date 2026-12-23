@@ -403,14 +403,15 @@ test('per-host plans: compact events carry the source of the log, so the raw sea
       const parts = splunkUfPlanParts({ ...UF, route, splunkDeployment })!;
       const probe = parts.verify.find((v) => v.name === 'raw monitor off')!;
       const search = probe.webSearches?.[0].search ?? probe.commands[0];
-      const raw = `index=* sourcetype!=tenx_encoded source="${log}"`;
+      const raw = `index=* NOT tenx_sourcetype=* source="${log}"`;
       assert.ok(search.includes(raw), search);
       const returned = parts.teardown.find((s) => s.title === 'Return the log file to the Universal Forwarder')!.rationale;
       assert.ok(returned.includes(`\`| tstats count where ${raw}\``), returned);
       assert.ok(returned.includes(`The monitor resumes \`${log}\` where it stopped`), returned);
       assert.doesNotMatch(returned, /\bmay\b/);
+      const inputs = parts.install.flatMap((s) => s.files ?? []).find((f) => f.path.endsWith('inputs.conf'))!.contents;
+      assert.match(inputs, /^_meta = tenx_sourcetype::\S+$/m);
       if (route === 'file-relay') {
-        const inputs = parts.install.flatMap((s) => s.files ?? []).find((f) => f.path.endsWith('inputs.conf'))!.contents;
         assert.deepEqual([...inputs.matchAll(/^source = (.*)$/gm)].map((m) => m[1]), [log]);
       }
     }

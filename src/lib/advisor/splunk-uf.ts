@@ -228,8 +228,8 @@ const CLOUD_NOTES = [
 const CLOUD_SCOPE = 'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the forwarder side against a standalone Splunk Enterprise instance.';
 const CLOUD_SCOPE_ONE_LOG = 'This plan has been run on a Linux host against a Splunk Cloud trial stack of one node.';
 
-/** Selects the raw events of a log. Its compact events carry the same source. */
-const rawEvents = (log: string): string => `index=* sourcetype!=tenx_encoded source="${log}"`;
+/** Selects the raw events of a log. Its compact events carry the same source, and the original sourcetype where the app's transform sets it. */
+const rawEvents = (log: string): string => `index=* NOT tenx_sourcetype=* source="${log}"`;
 
 /** What the forwarder's own monitor does when a per-host plan is removed, and how to find the lines it sends twice. */
 const sentTwice = (log: string, ran: string): string =>

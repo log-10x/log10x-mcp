@@ -54,7 +54,7 @@ test('route: a value outside the list is refused with a sentence and gets no pla
 
 // The first half of the SHA-256 of each part, with the Receiver image left out.
 const FILE_RELAY = [
-  [OWN, { hosts: '2b8c5fe53cb25648', notes: '3b5fb1a350600f25', install: 'a2a64aab7d8a846e', verify: '6074fd43f06db23f', teardown: '1cf4e3945e05a7c3' }],
+  [OWN, { hosts: '2b8c5fe53cb25648', notes: '3b5fb1a350600f25', install: 'a2a64aab7d8a846e', verify: 'c2cb816c7ba7255a', teardown: '69285b94ad330173' }],
   [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '2116a388ec75ed2c', install: 'cfbb1c62a8e76cba', verify: '6cc190aa87dee013', teardown: '56b17c41a6aa5936' }],
 ] as const;
 
@@ -149,7 +149,7 @@ test('pipe: the blacklist takes the log and its rotated copies alone', () => {
 
 test('pipe: the raw count leaves out the compact events, which carry the same source', () => {
   const raw = plan(OWN).verify.find((v) => v.name === 'raw monitor off')!;
-  assert.match(raw.commands[0], /sourcetype!=tenx_encoded source="\/var\/log\/shop\/shop\.log"/);
+  assert.match(raw.commands[0], /index=\* NOT tenx_sourcetype=\* source="\/var\/log\/shop\/shop\.log"/);
 });
 
 test('pipe: the teardown removes the add-on, its checkpoint folder and the Receiver', () => {
