@@ -23,13 +23,13 @@ export const EXISTING_RELEASE_ROUTES: ReadonlyArray<{
   {
     value: 'beside',
     label: 'Install a second release beside the existing one',
-    does: 'The existing release keeps running unchanged, and until the teardown the chosen logs are sent twice, once by each release, so the destination stores both copies and bills for both.',
+    does: 'The existing release keeps running unchanged, and until the removal the chosen logs are sent twice, once by each release, so the destination stores both copies and bills for both.',
     forwarders: ['fluentbit', 'fluentd'],
   },
   {
     value: 'in-place',
     label: 'Upgrade the existing release in place',
-    does: 'The Receiver joins the pods of the existing release, and until the teardown rolls it back the inputs, filters and outputs of that release are replaced by those of the plan.',
+    does: 'The Receiver joins the pods of the existing release, and until the removal rolls it back the inputs, filters and outputs of that release are replaced by those of the plan.',
     forwarders: ['fluentbit'],
   },
 ];
@@ -202,7 +202,7 @@ export function besideNote(o: {
 }): string {
   const { releaseName, existing, logsNamespace } = o.beside;
   const twice = (second: string) =>
-    `Until the teardown, the container logs of \`${logsNamespace}\` are sent twice: once by \`${existing.name}\`, as today, and once by \`${releaseName}\`, ${second}.`;
+    `Until the removal, the container logs of \`${logsNamespace}\` are sent twice: once by \`${existing.name}\`, as today, and once by \`${releaseName}\`, ${second}.`;
   // A forwarder that reads every pod's log reads those of the second release too.
   const alsoCollects = (lines: string) =>
     ` A forwarder that collects the output of every pod sends ${lines} as well.` +
@@ -228,7 +228,7 @@ export function besideNote(o: {
       );
     case 'mock':
       return (
-        `Until the teardown, both releases read the container logs of \`${logsNamespace}\`: \`${existing.name}\` sends them as today, and \`${releaseName}\` prints them in the output of its own pods.${alsoCollects('those lines')}`
+        `Until the removal, both releases read the container logs of \`${logsNamespace}\`: \`${existing.name}\` sends them as today, and \`${releaseName}\` prints them in the output of its own pods.${alsoCollects('those lines')}`
       );
   }
 }

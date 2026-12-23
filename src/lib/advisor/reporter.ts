@@ -588,7 +588,7 @@ export async function buildReporterPlan(given: ReporterAdviseArgs): Promise<Advi
   const changesReceiver = installMode === 'upgrade-existing' && existing?.runsReceiver === true;
   if (changesReceiver) {
     notes.push(
-      `The release \`${releaseName}\` in \`${namespace}\` already runs the Receiver. This plan changes its settings, and the teardown returns the release to the settings it had before.`
+      `The release \`${releaseName}\` in \`${namespace}\` already runs the Receiver. This plan changes its settings, and the removal returns the release to the settings it had before.`
     );
   } else if (snapshot.recommendations.alreadyInstalled[app]) {
     notes.push(
@@ -661,7 +661,7 @@ export async function buildReporterPlan(given: ReporterAdviseArgs): Promise<Advi
   // a second forwarder alongside the user's existing one.
   if (installMode === 'upgrade-existing' && existing && !changesReceiver) {
     notes.push(
-      `This plan upgrades the existing Helm release \`${existing.name}\` in \`${existing.namespace}\` to ${spec?.hasTenxSidecar === false ? 'run the Log10x Receiver in' : 'add the Log10x Receiver to'} its pods. It replaces ${spec?.upgrade.replaces}, until the teardown rolls the release back. ${spec?.upgrade.effect} The release keeps its other values and its chart version; the plan deploys no second ${spec?.label ?? forwarder}.`
+      `This plan upgrades the existing Helm release \`${existing.name}\` in \`${existing.namespace}\` to ${spec?.hasTenxSidecar === false ? 'run the Log10x Receiver in' : 'add the Log10x Receiver to'} its pods. It replaces ${spec?.upgrade.replaces}, until the removal rolls the release back. ${spec?.upgrade.effect} The release keeps its other values and its chart version; the plan deploys no second ${spec?.label ?? forwarder}.`
     );
   }
   if (spec && !args.skipVerify) {

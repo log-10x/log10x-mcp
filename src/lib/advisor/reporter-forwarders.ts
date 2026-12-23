@@ -84,7 +84,7 @@ import {
   collectorSplunkTokenEnv,
   collectorSplunkTrailingModules,
 } from './collector-splunk.js';
-import { splunkHecPrepareStep, splunkResultProbe } from './splunk-hec-plan.js';
+import { SEARCH_HEAD_CERTIFICATE_COMMENT, splunkHecPrepareStep, splunkResultProbe } from './splunk-hec-plan.js';
 import { allExpandedSearch, cloudHec, cloudResultProbe, isSplunkCloud, trialCertificateComment, webProbe } from './splunk-deployment.js';
 import type { VerifyProbe } from './types.js';
 
@@ -2786,7 +2786,8 @@ ${fromTenx}
             commands: [
               '# The app loads new template records every five minutes, so this reads the events of the last hour that are at least ten minutes old: run it ten minutes after the first events. While none is that old, it reads `no event that old yet`.',
               '# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; curl asks for the password.',
-              `curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search ${allExpandedSearch(ci)}'`,
+              SEARCH_HEAD_CERTIFICATE_COMMENT,
+              `curl -sS -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search ${allExpandedSearch(ci)}'`,
             ],
             expectOutput: 'all expanded',
             timeoutSec: 120,
@@ -2810,8 +2811,9 @@ ${fromTenx}
               '# events and original_chars: the events of the last hour after tx rebuilds them. compact_chars: the same events as indexed.',
               '# template_chars: the template records, sent once per pattern. license_bytes: what Splunk counted against the license for both indexes.',
               '# events_smaller_pct and smaller_pct_with_templates: how much smaller the compact events are, without and with the template records.',
-              `curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search index=${ci} NOT sourcetype=hec_token_check earliest=-60m | head 1 | eval compact=_raw | table _time compact | appendcols [search earliest=-60m \`tx\` index=${ci} | head 1 | eval expanded=_raw | table expanded]' && \\
-curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search earliest=-60m \`tx\` index=${ci} | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=${ci} NOT sourcetype=hec_token_check earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml NOT sourcetype=hec_token_check earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=${ci} OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, "measured", "no figure")'`,
+              SEARCH_HEAD_CERTIFICATE_COMMENT,
+              `curl -sS -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search index=${ci} NOT sourcetype=hec_token_check earliest=-60m | head 1 | eval compact=_raw | table _time compact | appendcols [search earliest=-60m \`tx\` index=${ci} | head 1 | eval expanded=_raw | table expanded]' && \\
+curl -sS -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search earliest=-60m \`tx\` index=${ci} | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=${ci} NOT sourcetype=hec_token_check earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml NOT sourcetype=hec_token_check earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=${ci} OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, "measured", "no figure")'`,
             ],
             expectOutput: 'measured',
             timeoutSec: 120,

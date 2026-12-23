@@ -317,7 +317,7 @@ test('per-host plan: every verify probe states its pass, and one checks the raw 
   assert.ok(raw, 'no probe checks the raw monitor');
   assert.match('count\n-----\n    0\n', new RegExp(raw!.expectOutput!));
   assert.doesNotMatch('count\n-----\n   12\n', new RegExp(raw!.expectOutput!));
-  const compact = probes.find((p) => p.commands.some((c) => c.includes('sourcetype=tenx_encoded') && c.includes('tstats')))!;
+  const compact = probes.find((p) => p.commands.some((c) => c.includes('index=shop_compact tenx_sourcetype=*') && c.includes('tstats')))!;
   assert.doesNotMatch('count\n-----\n    0\n', new RegExp(compact.expectOutput!));
   assert.match('count\n-----\n   10\n', new RegExp(compact.expectOutput!));
 });

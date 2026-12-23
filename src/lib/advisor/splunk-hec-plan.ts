@@ -140,6 +140,10 @@ export function splunkHecPrepareStep(forwarderLabel: string, splunk: SplunkHecOp
   };
 }
 
+/** Printed once in each block that searches through the search head's management port. */
+export const SEARCH_HEAD_CERTIFICATE_COMMENT =
+  '# If curl refuses the certificate, run this on the search head itself with `-k` and `localhost` as the host, or run the search in Splunk Web.';
+
 /**
  * The result of the test, read in Splunk: the newest compact event beside the
  * newest event `tx` rebuilds, then one row for the last hour with the length
@@ -151,7 +155,7 @@ export function splunkResultProbe(splunk: SplunkHecOptions | undefined): VerifyP
   const ci = splunk?.compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
   if (isSplunkCloud(splunk)) return cloudResultProbe(ci);
   const exportSearch = (search: string) =>
-    `curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='${search}'`;
+    `curl -sS -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='${search}'`;
   const newest = exportSearch(`search ${newestEventsSearch(ci)}`);
   const measured = exportSearch(`search ${measuredHourSearch(ci)}`);
   return {
@@ -170,6 +174,7 @@ export function splunkResultProbe(splunk: SplunkHecOptions | undefined): VerifyP
       '#   verdict: measured once compact events have arrived, no figure before that.',
       '# Expected: one row whose verdict reads measured, with compact_chars, the size of the events in Splunk, beside original_chars, their original size.',
       '# A short run counts every template record in full, so smaller_pct_with_templates can be below zero on a first small run.',
+      SEARCH_HEAD_CERTIFICATE_COMMENT,
       // One command: each curl reads the password from the terminal.
       `${newest} && \\\n${measured}`,
     ],

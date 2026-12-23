@@ -388,7 +388,7 @@ test('each placement has a plan for each place Splunk runs', async () => {
   const call = async (splunk_uf: Record<string, unknown>) =>
     (await executeAdviseInstall({ forwarder: 'splunk-uf', splunk_deployment: 'splunk-cloud', splunk_uf } as never, {} as never)).data as { mode: string; markdown: string; blockers?: string[] };
   const { markdown } = await call({ placement: 'per-host', host_os: 'linux', log_path: '/var/log/shop/shop.log', compact_index: 'app_compact', sourcetype: 'shop:app' });
-  assert.match(markdown, /```spl\n\| tstats count where index=app_compact sourcetype=tenx_encoded earliest=0\n```/);
+  assert.match(markdown, /```spl\n\| tstats count where index=app_compact tenx_sourcetype=\* earliest=0\n```/);
   assert.match(markdown, /# 3\. Add app_compact to the tenx-events macro/);
   const heavy = await call({ placement: 'heavy-forwarder', host_os: 'linux', compact_index: 'wineventlog', sourcetype: 'XmlWinEventLog' });
   assert.equal(heavy.mode, 'splunk_uf_plan');
@@ -514,9 +514,24 @@ test('a search in lines is the same search', () => {
   assert.equal(searchLines('index=a | eval x=1, y="p, q" | append [search b | head 1]'), 'index=a\n| eval x=1,\n    y="p, q"\n| append\n    [search b\n    | head 1]');
 });
 
+test('a search on the search head checks its certificate, and each block says once what to do when curl refuses it', async () => {
+  const line = '# If curl refuses the certificate, run this on the search head itself with `-k` and `localhost` as the host, or run the search in Splunk Web.';
+  for (const forwarder of [...new Set([...HEC_FORWARDERS, 'otel-collector' as const])]) {
+    const p = await plan(forwarder);
+    const blocks = [...p.install, ...p.verify, ...p.teardown].map((s) => s.commands.join('\n')).filter((c) => c.includes('$SPLUNK_SEARCH_HEAD:8089'));
+    assert.ok(blocks.length >= (forwarder === 'otel-collector' ? 2 : 1), forwarder);
+    for (const block of blocks) {
+      assert.equal(block.split(line).length, 2, forwarder);
+      assert.ok(block.indexOf(line) < block.indexOf('curl -sS'), forwarder);
+      for (const [options] of block.matchAll(/^curl [^"]*/gm)) assert.equal(options, 'curl -sS -u ', forwarder);
+      assert.match(block, /# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; .*asks for the password\./, forwarder);
+    }
+  }
+});
+
 test('the result check leaves the event of the token check out, on every deployment', async () => {
   const curl = (search: string) =>
-    `curl -sk -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search ${search}'`;
+    `curl -sS -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search ${search}'`;
   const NOT = ' NOT sourcetype=hec_token_check';
   const newest = `index=app_compact${NOT} earliest=-60m | head 1 | eval compact=_raw | table _time compact | appendcols [search earliest=-60m \`tx\` index=app_compact | head 1 | eval expanded=_raw | table expanded]`;
   const measured =

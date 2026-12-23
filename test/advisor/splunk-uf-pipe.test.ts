@@ -54,8 +54,8 @@ test('route: a value outside the list is refused with a sentence and gets no pla
 
 // The first half of the SHA-256 of each part, with the Receiver image left out.
 const FILE_RELAY = [
-  [OWN, { hosts: '2b8c5fe53cb25648', notes: '3b5fb1a350600f25', install: '47732bd9b8e13fe1', verify: 'c3e3bf91ec5c0e96', teardown: '72c34b5ee746b82f' }],
-  [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '2116a388ec75ed2c', install: 'd816d7153e07aaae', verify: '6cc190aa87dee013', teardown: '56b17c41a6aa5936' }],
+  [OWN, { hosts: '2b8c5fe53cb25648', notes: '3b5fb1a350600f25', install: '47732bd9b8e13fe1', verify: 'f16b2fe832124aa2', teardown: '72c34b5ee746b82f' }],
+  [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '2116a388ec75ed2c', install: 'd816d7153e07aaae', verify: '85013b192449ee45', teardown: '56b17c41a6aa5936' }],
 ] as const;
 
 test('file relay: every field but `handEdit` keeps its exact text', () => {
@@ -64,6 +64,24 @@ test('file relay: every field but `handEdit` keeps its exact text', () => {
     for (const [part, hash] of Object.entries(want)) {
       const text = JSON.stringify(parts[part as keyof typeof parts], (key, value) => (key === 'handEdit' ? undefined : value)).replaceAll(EDGE_MANIFEST_IMAGE, 'IMAGE');
       assert.equal(createHash('sha256').update(text).digest('hex').slice(0, 16), hash, part);
+    }
+  }
+});
+
+test('per host: the checks in Splunk find compact events by the indexed field their stanza sets, whichever sourcetype they have', () => {
+  for (const base of [OWN, SAMPLE]) {
+    for (const route of ['pipe', 'file-relay'] as const) {
+      for (const splunkDeployment of ['standalone', 'indexer-cluster', 'splunk-cloud'] as const) {
+        const parts = plan({ ...base, route, splunkDeployment });
+        const inputs = parts.install.flatMap((s) => s.files ?? []).find((f) => f.path.endsWith('inputs.conf'))!.contents;
+        assert.match(inputs, new RegExp(`index = ${base.compactIndex}\\n(sourcetype = tenx_encoded\\n)?_meta = tenx_sourcetype::`));
+        for (const name of ['compact events', 'expansion']) {
+          const probe = parts.verify.find((v) => v.name === name)!;
+          const text = [...probe.commands, ...(probe.webSearches ?? []).map((w) => w.search)].join('\n');
+          assert.ok(text.includes(`index=${base.compactIndex} tenx_sourcetype=*`), text);
+          assert.doesNotMatch(text, /sourcetype=tenx_encoded/);
+        }
+      }
     }
   }
 });

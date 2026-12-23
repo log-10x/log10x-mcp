@@ -107,7 +107,7 @@ test('heavy forwarder: every verify probe states its pass, and the Splunk probes
     assert.ok(c.includes('index=wineventlog (sourcetype=tenx_encoded OR tenx_sourcetype::*) _index_earliest=-24h'), p.name);
   }
   assert.match(indexed.question, /indexed in the last 24 hours/);
-  assert.match(indexed.question, /re-install within 24 hours of a teardown/);
+  assert.match(indexed.question, /re-install within 24 hours of a removal/);
   assert.doesNotMatch(indexed.question, /equals/);
 });
 
