@@ -22,7 +22,7 @@ import type { PlanStep } from '../../src/lib/advisor/types.js';
 const PH_TENX_COMMAND = "tenx @run/input/forwarder/fluentbit @apps/receiver receiverOptimize true varMaxRecurIndexes 0 timestampZone UTC timestampMaxPerObject 1 groupJoinLines false\n";
 const PH_FLUENT_BIT = "[SERVICE]\n    HTTP_Server     On\n    HTTP_Port       2020\n    storage.path    /var/log/app/flb-storage\n\n[INPUT]\n    Name            tail\n    Path            /var/log/app/app.log\n    DB              /var/log/app/app.log.db\n    Tag             app.logs\n    Read_from_Head  true\n    storage.type    filesystem\n\n[OUTPUT]\n    Name            forward\n    Match           app.*\n    Host            127.0.0.1\n    Port            24224\n    Retry_Limit     False\n";
 const PH_FLUENT_BIT_BACK = "[SERVICE]\n    HTTP_Server     On\n    HTTP_Port       2021\n    storage.path    /var/log/app/flb-storage-back\n\n[INPUT]\n    Name            forward\n    Listen          0.0.0.0\n    Port            24225\n    Tag_Prefix      tenx.\n    storage.type    filesystem\n\n[OUTPUT]\n    Name            file\n    Match           tenx.app.logs\n    Path            /var/log/tenx\n    File            app.log\n    Format          template\n    Template        {log}\n\n[OUTPUT]\n    Name            file\n    Match           tenx.tenx-template\n    Path            /var/log/tenx\n    File            templates.log\n    Format          plain\n";
-const PH_INPUTS = "[monitor:///var/log/tenx/app.log]\nindex = your_logs_index\nsourcetype = tenx_encoded\n_meta = tenx_sourcetype::your:original:sourcetype\n\n[monitor:///var/log/tenx/templates.log]\nindex = tenx_dml\nsourcetype = tenx_dml_raw_json\n";
+const PH_INPUTS = "[monitor:///var/log/tenx/app.log]\nsource = /var/log/app/app.log\nindex = your_logs_index\nsourcetype = tenx_encoded\n_meta = tenx_sourcetype::your:original:sourcetype\n\n[monitor:///var/log/tenx/templates.log]\nindex = tenx_dml\nsourcetype = tenx_dml_raw_json\n";
 const HF_OUTPUTS = "[rfs:tenx]\npath = file:///opt/tenx/rfs\nformat = ndjson\ncompression = none\npartitionBy = day, sourcetype\nbatchTimeout = 5\nfs.timeBeforeClosingFileSecs = 30\n";
 const HF_PROPS = "[XmlWinEventLog]\nTRANSFORMS-zzz_tenx = tenx_route_file\n";
 const HF_TRANSFORMS = "[tenx_route_file]\nINGEST_EVAL = $pd:_destinationKey$=if(index==\"<index>\" AND isnull(tenx_sourcetype), \"rfs:tenx\", null())\n";
@@ -69,6 +69,7 @@ test('per-host files: the log path, index and sourcetype fill the recipe slots',
   assert.equal(
     f.inputs.contents,
     PH_INPUTS.replace('/var/log/tenx/app.log', '/var/log/tenx/access.log')
+      .replace('/var/log/app/app.log', '/var/log/nginx/access.log')
       .replace('your_logs_index', 'web_compact')
       .replace('your:original:sourcetype', 'nginx:plus:kv'),
   );
@@ -254,7 +255,7 @@ test('advise_install: the plan keeps answers across calls and fills the per-host
   await advise({ snapshot_id: q1.snapshot_id, splunk_uf: { compact_index: 'k8s_compact', log_path: '/var/log/pods/app.log' } });
   const plan = await advise({ snapshot_id: q1.snapshot_id, splunk_uf: { host_os: 'linux', route: 'file-relay', sourcetype: '_json', field_profile: 'kubernetes-json' } });
   const md = linuxPlan(plan, 'per-host');
-  assert.match(md, /\[monitor:\/\/\/var\/log\/tenx\/app\.log\]\nindex = k8s_compact\nsourcetype = tenx_encoded\n_meta = tenx_sourcetype::_json\n/);
+  assert.match(md, /\[monitor:\/\/\/var\/log\/tenx\/app\.log\]\nsource = \/var\/log\/pods\/app\.log\nindex = k8s_compact\nsourcetype = tenx_encoded\n_meta = tenx_sourcetype::_json\n/);
   assert.match(md, /Path            \/var\/log\/pods\/app\.log\n/);
   assert.match(md, /groupJoinLines false @run\/fields\/kubernetes-json\.yaml/);
   assert.equal(plan.install_step_count, 5);

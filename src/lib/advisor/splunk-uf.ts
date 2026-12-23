@@ -226,10 +226,22 @@ const CLOUD_NOTES = [
   'Run the commands on each host as root. Where systemd runs the Universal Forwarder, restart its unit, SplunkForwarder, in place of each splunk restart of the plan.',
 ];
 const CLOUD_SCOPE = 'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the forwarder side against a standalone Splunk Enterprise instance.';
-const CLOUD_SCOPE_ADD_ON = 'This plan has been run on a Linux host against a Splunk Cloud trial stack of one node.';
+const CLOUD_SCOPE_ONE_LOG = 'This plan has been run on a Linux host against a Splunk Cloud trial stack of one node.';
 
-/** The check that the raw log no longer reaches Splunk; `where` selects its raw events. */
-function rawMonitorOff(opts: SplunkUfPlanOptions, log: string, where: string): VerifyProbe {
+/** Selects the raw events of a log. Its compact events carry the same source, and the original sourcetype where the app's transform sets it. */
+const rawEvents = (log: string): string => `index=* NOT tenx_sourcetype=* source="${log}"`;
+
+/** What the forwarder's own monitor does when a per-host plan is removed, and how to find the lines it sends twice. */
+const sentTwice = (log: string, ran: string): string =>
+  `The monitor resumes \`${log}\` where it stopped when the install turned it off and sends raw the lines written since, which Splunk already holds compact. ` +
+  'Those lines are then indexed twice, and the second copy counts as ingest. ' +
+  `To find the raw copies, run \`| tstats count where ${rawEvents(log)}\` over the time ${ran} ran; the search misses lines whose timestamp Splunk cannot parse. ` +
+  'A user with the `delete_by_keyword` capability, which Splunk grants through the `can_delete` role and not to admin, can remove such lines from search with `| delete`. ' +
+  'They stay on disk: `| delete` frees no disk space and does not undo the license usage of their indexing.';
+
+/** The check that the raw log no longer reaches Splunk. */
+function rawMonitorOff(opts: SplunkUfPlanOptions, log: string): VerifyProbe {
+  const where = rawEvents(log);
   const first = 'Has the forwarder stopped sending the log raw?';
   if (onCloud(opts)) {
     return webProbe({
@@ -451,6 +463,7 @@ export function perHostFiles(opts: Omit<SplunkUfPlanOptions, 'placement'> = {}):
     Format          plain
 `;
   const inputs = `[monitor://${folderB}/${file}]
+source = ${log}
 index = ${index}
 sourcetype = tenx_encoded
 _meta = tenx_sourcetype::${sourcetype}
@@ -506,7 +519,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         'Fluent Bit runs twice beside the forwarder: once to read the log for the Log10x Receiver, and once to write the compact events to files. ' +
         `The first Fluent Bit reads \`${log}\` and sends each line to the Receiver. ` +
         `The second writes the compact events to \`${relayed}\` and the template records to \`${folderB}/templates.log\`. ` +
-        `With \`Read_from_Head true\` the first Fluent Bit reads the whole file once, from its start${sample ? '' : ', including any lines the forwarder has already sent raw'}.`,
+        `With \`Read_from_Head true\` the first Fluent Bit reads the whole file once, from its start${sample ? '' : ', including any lines the forwarder has already sent raw. Splunk receives those lines again as compact events, and they count as ingest'}.`,
       files: [files.front, files.back],
       commands: [
         `# Fluent Bit reads the log in ${dir} and writes the compact events and the template records to ${folderB}.`,
@@ -557,7 +570,8 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       title: 'Send the compact events with the Universal Forwarder',
       rationale:
         `The Universal Forwarder reads the compact events and template records in \`${folderB}\` and sends them to Splunk. ` +
-        'Add a monitor for both files of the folder and restart the forwarder.',
+        'Add a monitor for both files of the folder and restart the forwarder. ' +
+        `The \`source\` setting gives the compact events the path of the original log, \`${log}\`, so that a search on that source finds them.`,
       files: [files.inputs],
       commands: [
         ...(sample
@@ -566,6 +580,8 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
               `# ${SAMPLE_DATES}`,
             ]
           : []),
+        '# Give the app to the user the forwarder runs as:',
+        `chown -R "$(stat -c %U:%G /opt/splunkforwarder/var)" /opt/splunkforwarder/etc/apps/tenx_relay`,
         RESTART_UF,
       ],
     },
@@ -595,6 +611,18 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       commands: [`tail -n 2 ${relayed}`, `wc -l ${relayed} ${folderB}/templates.log`],
       expectOutput: '^~',
       timeoutSec: 120,
+    },
+    onCloud(opts) ? webProbe({
+      name: 'template records',
+      question: 'Are the template records indexed? Run the search in Splunk Web.',
+      searches: [{ search: '| tstats count where index=tenx_dml sourcetype=tenx_dml_raw_json earliest=0', expect: 'One row whose `count` is above 0.' }],
+      timeoutSec: 600,
+    }) : {
+      name: 'template records',
+      question: 'Are the template records indexed? Run on a search head; the count is above 0.',
+      commands: ["/opt/splunk/bin/splunk search '| tstats count where index=tenx_dml sourcetype=tenx_dml_raw_json' -earliest_time 0"],
+      expectOutput: COUNT_ABOVE_ZERO,
+      timeoutSec: 600,
     },
     onCloud(opts) ? webProbe({
       name: 'compact events',
@@ -636,7 +664,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     },
     ...(sample
       ? []
-      : [rawMonitorOff(opts, log, `index=* source="${log}"`)]),
+      : [rawMonitorOff(opts, log)]),
   ];
   const removeRelay = [
     'rm -rf /opt/splunkforwarder/etc/apps/tenx_relay',
@@ -672,10 +700,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             `Returns \`${log}\` to the forwarder's own monitor, and removes the containers and files the plan added to the host. ` +
             `Remove the app \`tenx_relay\` from the Universal Forwarder, undo the change that stopped the forwarder's own monitor of \`${log}\`, then restart it. ` +
             'Remove the containers and the folder of compact events. ' +
-            `The forwarder may resume \`${log}\` where it stopped when the install turned that monitor off, and send raw the lines written since, which Splunk already holds compact. ` +
-            `To check, run \`| tstats count where index=* source="${log}"\` over the time the relay ran: a count above 0 means those lines are indexed twice, and the search misses lines whose timestamp Splunk cannot parse. ` +
-            'A user with the `delete_by_keyword` capability, which Splunk grants through the `can_delete` role and not to admin, can remove such lines from search with `| delete`. ' +
-              'They stay on disk: `| delete` frees no disk space and does not undo the license usage of their indexing.',
+            sentTwice(log, 'the relay'),
           commands: [
             `# ${undoMonitorEdit(log)}`,
             ...removeRelay,
@@ -690,10 +715,10 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       ...(sample
         ? [SAMPLE_DATES]
         : [
-            'The plan reads one log file. Each further file takes its own `tail` input and `file` output, and a source of another field profile takes its own set of containers.',
+            'The plan reads one log file. Each further file takes its own `tail` input, its own `file` output and its own monitor stanza with its path as `source`, and a source of another field profile takes its own set of containers.',
             `Rotate the files of \`${folderB}\` with the host's log rotation, as for the application's log.`,
           ]),
-      ...(onCloud(opts) ? [...CLOUD_NOTES, CLOUD_SCOPE] : []),
+      ...(onCloud(opts) ? [...CLOUD_NOTES, sample ? CLOUD_SCOPE : CLOUD_SCOPE_ONE_LOG] : []),
       'On each host the heavy forwarder\'s index-time rules (index overrides, masks, `nullQueue` filters) do not apply to compact events.' +
         (onCloud(opts) ? '' : ` To keep them, place the Receiver beside the heavy forwarder: ${SPLUNK_UF_HF_DOC_URL}`),
     ],
@@ -845,7 +870,6 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           },
         ]),
   ];
-  const rawCount = `index=* sourcetype!=tenx_encoded source="${log}"`;
   const verify: VerifyProbe[] = [
     {
       name: 'receiver',
@@ -868,23 +892,12 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       expectOutput: '^\\s*(useACK = (true|1)\\s*)+$',
       timeoutSec: 60,
     },
-    onCloud(opts) ? webProbe({
-      name: 'template records',
-      question: 'Are the template records indexed? Run the search in Splunk Web.',
-      searches: [{ search: '| tstats count where index=tenx_dml sourcetype=tenx_dml_raw_json earliest=0', expect: 'One row whose `count` is above 0.' }],
-      timeoutSec: 600,
-    }) : {
-      name: 'template records',
-      question: 'Are the template records indexed? Run on a search head; the count is above 0.',
-      commands: ["/opt/splunk/bin/splunk search '| tstats count where index=tenx_dml sourcetype=tenx_dml_raw_json' -earliest_time 0"],
-      expectOutput: COUNT_ABOVE_ZERO,
-      timeoutSec: 600,
-    },
+    sharedProbe('template records'),
     sharedProbe('compact events'),
     sharedProbe('expansion'),
     ...(sample
       ? []
-      : [rawMonitorOff(opts, log, rawCount)]),
+      : [rawMonitorOff(opts, log)]),
   ];
   // The restart comes before the checkpoint folder is removed: a forwarder that has the add-on creates that folder again.
   const stopAddOn = [`rm -rf ${PIPE_APP}`, RESTART_UF];
@@ -937,10 +950,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             'Undo the change to the monitor, delete the add-on, then restart the forwarder. ' +
             'Where the add-on reads other logs as well, delete the stanza of this log alone, keep the add-on and leave out the blocks that remove the rest. ' +
             'Acknowledgement goes back to the setting the forwarder had. ' +
-            `The monitor resumes \`${log}\` where it stopped when the install turned it off and sends raw the lines written since, which Splunk already holds compact. ` +
-            `To check, run \`| tstats count where ${rawCount}\` over the time the add-on ran: a count above 0 means those lines are indexed twice, and the search misses lines whose timestamp Splunk cannot parse. ` +
-            'A user with the `delete_by_keyword` capability, which Splunk grants through the `can_delete` role and not to admin, can remove such lines from search with `| delete`. ' +
-            'They stay on disk: `| delete` frees no disk space and does not undo the license usage of their indexing.',
+            sentTwice(log, 'the add-on'),
           commands: [`# ${undoMonitorEdit(log)}`, ...stopAddOn],
           handEdit: returnMonitorEdit(log, stopAddOn, 'Remove the add-on and restart the forwarder'),
         },
@@ -963,7 +973,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             'The plan reads one log file, and each line is one event. Each further source takes its own stanza and its own Receiver on another socket; `event_start` in a stanza joins the lines of a multi-line event.',
             'Where a deployment server manages the forwarders, install the add-on in its `deployment-apps` folder: a push replaces the whole app on the forwarder, `local` included.',
           ]),
-      ...(onCloud(opts) ? [...CLOUD_NOTES, sample ? CLOUD_SCOPE : CLOUD_SCOPE_ADD_ON] : []),
+      ...(onCloud(opts) ? [...CLOUD_NOTES, sample ? CLOUD_SCOPE : CLOUD_SCOPE_ONE_LOG] : []),
       relay.notes[relay.notes.length - 1],
     ],
     install,
