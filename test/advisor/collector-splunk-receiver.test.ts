@@ -12,6 +12,7 @@ import { parse } from 'yaml';
 import { adviseInstallSchema } from '../../src/tools/advise-install.js';
 
 import { buildReporterPlan } from '../../src/lib/advisor/reporter.js';
+import { splunkResultProbe } from '../../src/lib/advisor/splunk-hec-plan.js';
 import type { AdvisePlan, PlanFile } from '../../src/lib/advisor/types.js';
 import type { DiscoverySnapshot } from '../../src/lib/discovery/types.js';
 import { SNAPSHOT_SCHEMA_VERSION } from '../../src/lib/discovery/types.js';
@@ -318,14 +319,7 @@ test('otel-collector to Splunk: verify needs records sent by the Splunk exporter
   assert.match(failed!.commands.join('\n'), /exporter="splunk_hec\\\/tenx"/);
   assert.equal(failed!.expectOutput, 'no failed records');
   assert.match(failed!.commands.join('\n'), /"no exporter metrics"/);
-  const expanded = verify.find((p) => p.name === 'splunk-expanded');
-  assert.ok(expanded, names.join(' | '));
-  const search = expanded!.commands.join('\n');
-  assert.match(search, /index=k8s_compact/);
-  assert.match(search, /`tx`/);
-  assert.match(search, /tenx_expand_refused/);
-  assert.match(search, /:8089\/services\/search\/jobs\/export/);
-  assert.equal(expanded!.expectOutput, 'all expanded');
+  assert.ok(!names.includes('splunk-expanded'));
 });
 
 test('otel-collector to Splunk: teardown deletes the HEC token Secret', async () => {
@@ -489,23 +483,10 @@ test('otel-collector, new release to any destination: the values set the chart m
   assert.deepEqual(v.image, { repository: 'otel/opentelemetry-collector-contrib' });
 });
 
-test('otel-collector to Splunk: a result probe shows one compact event beside its expansion and the license bytes beside the expanded size', async () => {
-  const probe = (await collectorPlan()).verify.find((p) => p.name === 'splunk-result');
-  assert.ok(probe);
-  const searches = [...probe!.commands.at(-1)!.matchAll(/search='(.*?)'(?= &&|$)/gm)].map((m) => m[1]);
-  assert.deepEqual(searches, [
-    'search index=k8s_compact NOT sourcetype=hec_token_check earliest=-60m | head 1 | eval compact=_raw | table _time compact | appendcols [search earliest=-60m `tx` index=k8s_compact | head 1 | eval expanded=_raw | table expanded]',
-    'search earliest=-60m `tx` index=k8s_compact | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=k8s_compact NOT sourcetype=hec_token_check earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml NOT sourcetype=hec_token_check earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=k8s_compact OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, "measured", "no figure")',
-  ]);
-  assert.equal(probe!.expectOutput, 'measured');
-  assert.doesNotMatch(probe!.question, /What did the test save|curl asks/);
-  assert.equal(probe!.question, 'How much smaller is the last hour of events in Splunk? The last row reads `measured`, and `events_smaller_pct` gives the answer in percent. `license_bytes` is what Splunk counted against the license.');
-  const comment = probe!.commands.filter((l) => l.startsWith('# ')).join('\n');
-  for (const column of ['original_chars', 'compact_chars', 'template_chars', 'license_bytes', 'events_smaller_pct', 'smaller_pct_with_templates']) {
-    assert.match(comment, new RegExp(column), column);
-  }
-  const verify = (await collectorPlan()).verify;
-  assert.equal(verify[verify.length - 1].name, 'splunk-result');
+test('otel-collector to Splunk: the last check is the result on the Overview page', async () => {
+  const { verify } = await collectorPlan();
+  assert.equal(verify.filter((p) => p.name === 'splunk-result').length, 1);
+  assert.deepEqual(verify.at(-1), splunkResultProbe('k8s_compact'));
 });
 
 test('otel-collector to Splunk: reader-facing text glosses its terms and names each thing one way', async () => {
@@ -530,8 +511,6 @@ test('otel-collector to Splunk: reader-facing text glosses its terms and names e
   assert.match(prepare, /as a compact event, its own values/);
   const app = mine.find((s) => s.title === 'Install the Log10x App')!.rationale;
   assert.match(app, /^The Log10x App from Splunkbase rebuilds the original events/);
-  const expanded = plan.verify.find((p) => p.name === 'splunk-expanded')!.question;
-  assert.match(expanded, /`tx` search macro .+\? .+ The Log10x App's macro rebuilds/);
   const values = planFiles(plan).find((f) => f.path.endsWith('-values.yaml'))!.contents;
   assert.doesNotMatch(values.split('\n').filter((l) => l.trim().startsWith('#')).join('\n'), /log10x sidecar|the sidecar\b|\bLog10x (listens|answers|returns|is unreachable)/);
 });
@@ -540,13 +519,11 @@ test('otel-collector to Splunk: every tx search puts tx in the base search, with
   const plan = await collectorPlan();
   const texts = [...plan.verify.flatMap((p) => p.commands), ...plan.notes, ...plan.install.flatMap((s) => [s.rationale, ...s.commands])];
   const withTx = texts.filter((t) => t.includes('`tx`') && /search/.test(t));
-  assert.ok(withTx.length >= 3, String(withTx.length));
+  assert.ok(withTx.length >= 1, String(withTx.length));
   for (const t of texts) {
     assert.doesNotMatch(t, /\|\s*`tx`/, t);
     assert.doesNotMatch(t, /`tx`[^|\]]*\b(earliest|latest)=/, t);
   }
-  const expanded = plan.verify.find((p) => p.name === 'splunk-expanded')!.commands.at(-1)!;
-  assert.match(expanded, /search='search earliest=-60m latest=-10m `tx` index=k8s_compact \| head 1000 \|/);
 });
 
 test('otel-collector to Splunk: Prepare Splunk names the compact index in the app\'s tenx-events macro', async () => {
@@ -565,7 +542,7 @@ test('otel-collector to Splunk: teardown names what stays on the Splunk side', a
 test('otel-collector to Splunk: every verify question is a question, and every probe has an expected output', async () => {
   for (const p of (await collectorPlan()).verify) {
     assert.match(p.question, /^[^?]+\?( [A-Z][^?]+\.)?$/, p.name);
-    assert.ok(p.expectOutput, p.name);
+    assert.ok(p.expectOutput ?? p.webPage?.expect, p.name);
   }
 });
 
@@ -628,11 +605,4 @@ test('otel-collector: the log files of the release\'s own pods are left out, wha
     const v = values(await collectorPlan({ destination, optimize: destination === 'splunk' }));
     assert.deepEqual(v.config.receivers.filelog.exclude, ['/var/log/pods/otel_*/opentelemetry-collector/*.log', '/var/log/pods/otel_*/log10x/*.log'], destination);
   }
-});
-
-test('otel-collector to Splunk: the expansion check has a verdict of its own while no event is old enough', async () => {
-  const probe = (await collectorPlan()).verify.find((p) => p.name === 'splunk-expanded')!;
-  assert.match(probe.commands.at(-1)!, /eval verdict=case\(events==0, "no event that old yet", refused==0, "all expanded", true\(\), refused\." of "\.events\." refused"\) \| fields verdict'$/);
-  assert.match(probe.commands[0], /While none is that old, it reads `no event that old yet`\.$/);
-  assert.doesNotMatch('no event that old yet', new RegExp(probe.expectOutput!));
 });

@@ -16,14 +16,11 @@ import {
   HOST_TOKEN_CHECK_LABEL,
   cloudHec,
   cloudHecPrepareStep,
-  cloudResultProbe,
   cloudTeardownStep,
   createHostTokenAction,
   handActionData,
   hecUnverified,
   isSplunkCloud,
-  measuredHourSearch,
-  newestEventsSearch,
   setMacroAction,
   tenxEventsMacro,
 } from './splunk-deployment.js';
@@ -141,51 +138,24 @@ export function splunkHecPrepareStep(forwarderLabel: string, splunk: SplunkHecOp
   };
 }
 
-/** What a result check on self-managed Splunk shows before the app has loaded the templates. */
-export const TEMPLATES_NOT_LOADED_COMMENT =
-  '# When `expanded` starts with `~` too, run both searches again after five minutes, because the app loads new templates every five minutes and `events_smaller_pct` is near 0 until then.';
-
-/** Printed once in each block that searches through the search head's management port. */
-export const SEARCH_HEAD_CERTIFICATE_COMMENT =
-  '# If curl refuses the certificate, run this on the search head itself with `-k` and `localhost` as the host, or run the search in Splunk Web.';
-
-/**
- * The result of the test, read in Splunk: the newest compact event beside the
- * newest event `tx` rebuilds, then one row for the last hour with the length
- * of the events before and after `tx`, the template records, and the bytes
- * `license_usage.log` counted for both indexes. Always the last probe of a
- * Splunk plan.
- */
-export function splunkResultProbe(splunk: SplunkHecOptions | undefined): VerifyProbe {
-  const ci = splunk?.compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
-  if (isSplunkCloud(splunk)) return cloudResultProbe(ci);
-  const exportSearch = (search: string) =>
-    `curl -sS -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='${search}'`;
-  const newest = exportSearch(`search ${newestEventsSearch(ci)}`);
-  const measured = exportSearch(`search ${measuredHourSearch(ci)}`);
+/** The result of the test, read on the Overview page of the Log10x App. Always the last probe of a Splunk plan. */
+export function splunkResultProbe(compactIndex: string | undefined): VerifyProbe {
+  const index = compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
   return {
     name: 'splunk-result',
-    question: 'How much smaller is the last hour of events in Splunk? The last row reads `measured`, and `events_smaller_pct` gives the answer in percent. `license_bytes` is what Splunk counted against the license.',
-    commands: [
-      '# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; each of the two searches asks for the password.',
-      '# The first shows the newest compact event beside the newest event `tx` rebuilds.',
-      '# The second prints one row for the last hour. Lengths are in characters.',
-      `#   events: the compact events in ${ci}.`,
-      '#   original_chars: their length after `tx` expands them, the length of the original events.',
-      '#   compact_chars: their length as Splunk stores them.',
-      '#   template_chars: the length of the template records in tenx_dml. The Receiver sends one per template (again after it restarts), so their share falls as events arrive.',
-      '#   license_bytes: what Splunk counted against the license for both indexes.',
-      '#   events_smaller_pct, smaller_pct_with_templates: how much smaller the events are, without and with the template records.',
-      '#   verdict: measured once compact events have arrived, no figure before that.',
-      '# Expected: one row whose verdict reads measured, with compact_chars, the size of the events in Splunk, beside original_chars, their original size.',
-      TEMPLATES_NOT_LOADED_COMMENT,
-      '# A short run counts every template record in full, so smaller_pct_with_templates can be below zero on a first small run.',
-      SEARCH_HEAD_CERTIFICATE_COMMENT,
-      // One command: each curl reads the password from the terminal.
-      `${newest} && \\\n${measured}`,
-    ],
-    expectOutput: '(^|,|\\n)"?measured"?(,|\\r?\\n|$)',
-    timeoutSec: 120,
+    question: 'How much smaller are the events in Splunk? In Splunk Web, open the Log10x App, where the table `By source` of the Overview page gives the answer in its column `Text saved %`.',
+    commands: [],
+    webPage: {
+      name: 'Log10x App, Overview',
+      path: '/app/tenx-for-splunk/tenx_overview',
+      expect:
+        `Each row of \`${index}\` shows a percentage under \`Text saved %\`, and the panel \`Events that did not expand\` reads 0.\n\n` +
+        '- When `Events that did not expand` is above 0, reload after six minutes, because the app loads templates every five minutes.\n' +
+        `- When the panels show no numbers, check that the \`tenx-events\` macro names \`${index}\`, send events and reload.\n` +
+        '- When events still do not expand, the Health page gives the reason.\n' +
+        '- The panel `Reduction` also counts template records, so a small test reads lower, even below zero.',
+    },
+    timeoutSec: 600,
   };
 }
 

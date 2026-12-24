@@ -212,8 +212,8 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
   test(`${fw} to Splunk: every verify probe has an expected line, and none ends in a pipe that always exits 0`, async () => {
     const plan = await splunkPlan(fw);
     for (const v of plan.verify) {
-      assert.ok(v.expectOutput, v.name);
-      assert.doesNotThrow(() => new RegExp(v.expectOutput!), v.name);
+      assert.ok(v.expectOutput ?? v.webPage?.expect, v.name);
+      assert.doesNotThrow(() => new RegExp(v.expectOutput ?? ''), v.name);
       assert.match(v.question, /^[^?]+\?( [A-Z][^?]+\.)?$/, v.question);
       for (const c of v.commands) {
         assert.doesNotMatch(c, /\| head -\d+$/, c);
@@ -238,39 +238,12 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
     }
   });
 
-  test(`${fw} to Splunk: the result probe pins the searches and keeps its question to one sentence`, async () => {
-    const plan = await splunkPlan(fw);
-    const result = plan.verify.find((v) => v.name === 'splunk-result')!;
-    assert.equal(result.question, 'How much smaller is the last hour of events in Splunk? The last row reads `measured`, and `events_smaller_pct` gives the answer in percent. `license_bytes` is what Splunk counted against the license.');
-    assert.ok(result.commands.some((c) => /^# Expected: one row whose verdict reads measured, with compact_chars, .+ beside original_chars, /.test(c)));
-    assert.ok(result.commands.some((c) => /^# A short run counts every template record in full, .+ can be below zero/.test(c)));
-    const re = new RegExp(result.expectOutput!);
-    assert.ok(re.test('events,original_chars,compact_chars,template_chars,license_bytes,events_smaller_pct,smaller_pct_with_templates,verdict\n12,4000,1500,300,1800,62.5,55,measured\n'));
-    assert.ok(!re.test('events,original_chars,compact_chars,template_chars,license_bytes,events_smaller_pct,smaller_pct_with_templates,verdict\n0,0,0,0,0,,,"no figure"\n'));
-    const commands = result.commands.filter((c) => !c.startsWith('#'));
-    assert.deepEqual(commands, result.commands.slice(-1), 'one command, at the end');
-    const searches = commands[0].split(' && \\\n');
-    assert.equal(searches.length, 2);
-    assert.ok(searches.every((c) => c.startsWith(`curl -sS -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv`)));
-    assert.ok(searches[0].includes("--data-urlencode search='search index=app_compact NOT sourcetype=hec_token_check earliest=-60m | head 1 | eval compact=_raw | table _time compact | appendcols [search earliest=-60m `tx` index=app_compact | head 1 | eval expanded=_raw | table expanded]'"));
-    assert.ok(searches[1].endsWith(
-      "--data-urlencode search='search earliest=-60m `tx` index=app_compact | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=app_compact NOT sourcetype=hec_token_check earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml NOT sourcetype=hec_token_check earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=app_compact OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, \"measured\", \"no figure\")'"
-    ));
-    const comments = result.commands.filter((c) => c.startsWith('#')).join('\n');
-    for (const col of ['events', 'original_chars', 'compact_chars', 'template_chars', 'license_bytes', 'events_smaller_pct', 'verdict']) {
-      assert.match(comments, new RegExp(`#\\s+${col}[:,]`), col);
-    }
-    assert.match(comments, /original_chars: their length after `tx` expands them/);
-    assert.match(comments, /one per template \(again after it restarts\), so their share falls as events arrive/);
-    assert.match(comments, /license_bytes: what Splunk counted against the license for both indexes/);
-    for (const c of searches) {
-      // `tx` opens a base search: it cannot follow a pipe, and the app refuses earliest= or latest= after it.
-      assert.ok(!c.includes('| `tx`'), c);
-      for (const search of c.split('[')) {
-        const at = search.indexOf('`tx`');
-        if (at >= 0) assert.doesNotMatch(search.slice(at).split(' | ')[0], /\b(earliest|latest)=/, search);
-      }
-    }
+  test(`${fw} to Splunk: the result probe names the panels of the Overview page`, async () => {
+    const result = (await splunkPlan(fw)).verify.at(-1)!;
+    assert.equal(result.question, 'How much smaller are the events in Splunk? In Splunk Web, open the Log10x App, where the table `By source` of the Overview page gives the answer in its column `Text saved %`.');
+    for (const panel of ['`Text saved %`', '`Events that did not expand`', '`Reduction`']) assert.ok(result.webPage!.expect.includes(panel), panel);
+    assert.match(result.webPage!.expect, /reload after six minutes, because the app loads templates every five minutes\./);
+    assert.doesNotMatch(JSON.stringify(result), /license/);
   });
 }
 
@@ -283,7 +256,7 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
     const values = plan.install.find((s) => s.title.startsWith('Write the Helm values'))!.files![0].contents;
     assert.match(values, fw === 'fluentbit' ? /^ {8}event_index {7}zz_idx$/m : /^ +index zz_idx$/m);
     assert.ok(plan.install.find((s) => s.title === 'Prepare Splunk')!.commands.join('\n').includes('index=zz_idx (sourcetype::tenx_encoded OR tenx_sourcetype::*)'));
-    assert.ok(plan.verify.find((v) => v.name === 'splunk-result')!.commands.every((c) => !c.startsWith('curl') || c.includes('index=zz_idx')));
+    assert.ok(plan.verify.find((v) => v.name === 'splunk-result')!.webPage!.expect.includes('macro names `zz_idx`'));
     assert.match(plan.teardown.find((s) => s.title === 'Remove the Splunk side')!.rationale, /`zz_idx`/);
     const all = JSON.stringify(plan);
     assert.doesNotMatch(all, /app_compact|<compact index>/);

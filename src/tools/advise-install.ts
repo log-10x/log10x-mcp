@@ -267,7 +267,7 @@ export const adviseInstallSchema = {
     .describe(
       'Where Splunk runs, for a Receiver plan that compacts for Splunk. `standalone` (default): one Splunk Enterprise instance, with the commands for Splunk run on its host. ' +
         '`indexer-cluster`: the same steps, with a note on the cluster manager\'s bundle and the app on each tier. ' +
-        '`splunk-cloud`: the indexes, the HEC token and the Log10x App are set up in Splunk Web, and the checks in Splunk are searches to run there (`webSearches` of a check). ' +
+        '`splunk-cloud`: the indexes, the HEC token and the Log10x App are set up in Splunk Web, and the checks in Splunk are read there, from searches (`webSearches` of a check) or on a page of the app (`webPage`). ' +
         'With `"fluentbit"`, `"fluentd"` or `"otel-collector"` it needs `splunk.hec_url`, the HEC address of the stack. ' +
         'With `"splunk-uf"`, the plan holds the index file of the place named, or both files when this is left out. With `splunk-cloud`, the forwarder keeps the credentials it already has for the stack.'
     ),

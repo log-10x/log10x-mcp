@@ -25,7 +25,7 @@ export const SPLUNK_DEPLOYMENTS: ReadonlyArray<{ value: SplunkDeployment; label:
   {
     value: 'splunk-cloud',
     label: 'Splunk Cloud',
-    does: 'The indexes, the HEC token and the Log10x App are set up in Splunk Web and the checks in Splunk are searches there; that Splunk side has been run on a Splunk Cloud trial stack (one node, HEC on port 8088).',
+    does: 'The indexes, the HEC token and the Log10x App are set up in Splunk Web and the checks in Splunk are read there; that Splunk side has been run on a Splunk Cloud trial stack (one node, HEC on port 8088).',
   },
 ];
 
@@ -432,24 +432,6 @@ export function cloudTemplateTeardownStep(eventIndex: string): PlanStep {
 
 // ── Searches of the checks ──
 
-/** Leaves out the event the token check writes to the index; `tx` never selects it. */
-const NO_TOKEN_CHECK = ' NOT sourcetype=hec_token_check';
-
-/** The newest compact event beside the newest event `tx` rebuilds. */
-export function newestEventsSearch(index: string): string {
-  return `index=${index}${NO_TOKEN_CHECK} earliest=-60m | head 1 | eval compact=_raw | table _time compact | appendcols [search earliest=-60m \`tx\` index=${index} | head 1 | eval expanded=_raw | table expanded]`;
-}
-
-/** One row on the last hour: the size of the events before and after `tx`, the template records and the license bytes. */
-export function measuredHourSearch(index: string): string {
-  return `earliest=-60m \`tx\` index=${index} | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=${index}${NO_TOKEN_CHECK} earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml${NO_TOKEN_CHECK} earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=${index} OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, "measured", "no figure")`;
-}
-
-/** Whether `tx` rebuilt the events of the last hour that are at least ten minutes old. */
-export function allExpandedSearch(index: string): string {
-  return `earliest=-60m latest=-10m \`tx\` index=${index} | head 1000 | stats count as events, count(tenx_expand_refused) as refused | eval verdict=case(events==0, "no event that old yet", refused==0, "all expanded", true(), refused." of ".events." refused") | fields verdict`;
-}
-
 /**
  * A search with a line for each command, each subsearch and each value of an `eval`.
  * Only white space between commands and arguments changes.
@@ -492,32 +474,4 @@ export function searchLines(search: string): string {
 /** A check whose searches run in Splunk Web. */
 export function webProbe(o: { name: string; question: string; searches: WebSearch[]; timeoutSec?: number }): VerifyProbe {
   return { name: o.name, question: o.question, commands: [], webSearches: o.searches.map((s) => ({ ...s, search: searchLines(s.search) })), ...(o.timeoutSec ? { timeoutSec: o.timeoutSec } : {}) };
-}
-
-/** The result of the test on Splunk Cloud. Always the last probe of a plan that sends from Kubernetes. */
-export function cloudResultProbe(compactIndex: string): VerifyProbe {
-  return webProbe({
-    name: 'splunk-result',
-    question: 'How much smaller is the last hour of events in Splunk? Run both searches in Splunk Web; `events_smaller_pct` of the second gives the answer in percent.',
-    searches: [
-      {
-        search: newestEventsSearch(compactIndex),
-        expect:
-          'One row, where `compact` starts with `~` and `expanded` is an original event. ' +
-          'The two columns show one example each and may be different events.\n\n' +
-          '- When `expanded` starts with `~` too, run the search again after five minutes, because the app loads new templates every five minutes.\n' +
-          '- An empty result means that no compact event arrived in the last hour: send some events and run the search again.',
-      },
-      {
-        search: measuredHourSearch(compactIndex),
-        expect:
-          'One row whose `verdict` reads `measured`. Run the search once the first one shows an original event, because `events_smaller_pct` is near 0 while the templates are not loaded.\n\n' +
-          '- `events_smaller_pct` compares the events alone.\n' +
-          '- `smaller_pct_with_templates` counts the template records as well.\n' +
-          '- `license_bytes`, what Splunk counted against the license, reads 0 until Splunk has reported usage for the hour.\n\n' +
-          'A `verdict` of `no figure` means that `tx` found no compact event in the last hour: check that the `tenx-events` macro names the index, send some events and run the search again.',
-      },
-    ],
-    timeoutSec: 600,
-  });
 }
