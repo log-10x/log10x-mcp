@@ -143,17 +143,17 @@ export function splunkResultProbe(compactIndex: string | undefined): VerifyProbe
   const index = compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
   return {
     name: 'splunk-result',
-    question: 'How much smaller are the events in Splunk? In Splunk Web, open the Log10x App: `Text saved %` in the table `By source` of its Overview page gives the answer.',
+    question: 'How much smaller are the events in Splunk? In Splunk Web, open the Log10x App, where the table `By source` of the Overview page gives the answer in its column `Text saved %`.',
     commands: [],
     webPage: {
       name: 'Log10x App, Overview',
       path: '/app/tenx-for-splunk/tenx_overview',
       expect:
-        `The row of \`${index}\` shows a percentage under \`Text saved %\`, and \`Events that did not expand\` reads 0. The app loads templates every five minutes.\n\n` +
-        '- When `Events that did not expand` is above 0, reload the page six minutes after the first events.\n' +
+        `Each row of \`${index}\` shows a percentage under \`Text saved %\`, and the panel \`Events that did not expand\` reads 0.\n\n` +
+        '- When `Events that did not expand` is above 0, reload after six minutes, because the app loads templates every five minutes.\n' +
         `- When the panels show no numbers, check that the \`tenx-events\` macro names \`${index}\`, send events and reload.\n` +
         '- When events still do not expand, the Health page gives the reason.\n' +
-        '- `Reduction` also counts template records, so a small run reads lower there, even below zero.',
+        '- The panel `Reduction` also counts template records, so a small test reads lower, even below zero.',
     },
     timeoutSec: 600,
   };

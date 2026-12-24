@@ -241,7 +241,7 @@ test('advise_install: Splunk Cloud asks for the HEC address, then gives the plan
   const { markdown } = await call({ splunk: { hec_url: HEC_URL } });
   assert.match(markdown, /# 1\. Create the indexes zz_idx and tenx_dml\.\n# {4}As a user with the role sc_admin, which the admin account of a trial has, create them in Splunk Web under Settings > Indexes,/);
   assert.match(markdown, /curl https:\/\/acme\.splunkcloud\.com:8088\/services\/collector\/event /);
-  assert.match(markdown, /Open in Splunk Web: Log10x App, Overview \(`\/app\/tenx-for-splunk\/tenx_overview`\)\n\nExpect: The row of `zz_idx` shows a percentage [\s\S]*names `zz_idx`/);
+  assert.match(markdown, /Open in Splunk Web: Log10x App, Overview \(`\/app\/tenx-for-splunk\/tenx_overview`\)\n\nExpect: Each row of `zz_idx` shows a percentage [\s\S]*names `zz_idx`/);
   assert.doesNotMatch(markdown, /:8089|SPLUNK_HOME/);
   assert.doesNotMatch(markdown, /curl -k /);
   const trial = await call({ splunk: { hec_certificate: 'unverified' } });
