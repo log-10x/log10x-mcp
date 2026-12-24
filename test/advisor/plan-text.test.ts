@@ -240,9 +240,9 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
 
   test(`${fw} to Splunk: the result probe names the panels of the Overview page`, async () => {
     const result = (await splunkPlan(fw)).verify.at(-1)!;
-    assert.equal(result.question, 'How much smaller are the events in Splunk? In Splunk Web, open the Log10x App: `Reduction` on its Overview page gives the answer in percent.');
-    for (const panel of ['`Reduction`', '`Events that did not expand`', '`Compact events`']) assert.ok(result.webPage!.expect.includes(panel), panel);
-    assert.match(result.webPage!.expect, /reload the page after five minutes, because the app loads new templates every five minutes\./);
+    assert.equal(result.question, 'How much smaller are the events in Splunk? In Splunk Web, open the Log10x App: `Text saved %` in the table `By source` of its Overview page gives the answer.');
+    for (const panel of ['`Text saved %`', '`Events that did not expand`', '`Reduction`']) assert.ok(result.webPage!.expect.includes(panel), panel);
+    assert.match(result.webPage!.expect, /reload the page six minutes after the first events\./);
     assert.doesNotMatch(JSON.stringify(result), /license/);
   });
 }
