@@ -150,10 +150,10 @@ export function splunkResultProbe(compactIndex: string | undefined): VerifyProbe
       path: '/app/tenx-for-splunk/tenx_overview',
       expect:
         `The row of \`${index}\` shows a percentage under \`Text saved %\`, and \`Events that did not expand\` reads 0. The app loads templates every five minutes.\n\n` +
-        '- When `Events that did not expand` is above 0 or a figure is below zero, reload the page six minutes after the first events.\n' +
+        '- When `Events that did not expand` is above 0, reload the page six minutes after the first events.\n' +
         `- When the panels show no numbers, check that the \`tenx-events\` macro names \`${index}\`, send events and reload.\n` +
         '- When events still do not expand, the Health page gives the reason.\n' +
-        '- `Reduction` also counts template records, so it reads lower.',
+        '- `Reduction` also counts template records, so a small run reads lower there, even below zero.',
     },
     timeoutSec: 600,
   };
