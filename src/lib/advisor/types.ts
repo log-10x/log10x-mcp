@@ -105,15 +105,26 @@ export interface WebSearch {
   expect: string;
 }
 
+/** A page of Splunk Web that answers a check, and what it reads when the check passes. */
+export interface WebPage {
+  /** What the reader opens ("Log10x App, Overview"). */
+  name: string;
+  /** Its path in Splunk Web, without the host. */
+  path: string;
+  expect: string;
+}
+
 /** One verify probe — a specific fact that must hold after install. */
 export interface VerifyProbe {
   name: string;
   /** One-line question being answered ("Are Reporter pods ready?"). */
   question: string;
-  /** Commands that, collectively, answer the question. Empty when `webSearches` does. */
+  /** Commands that, collectively, answer the question. Empty when `webSearches` or `webPage` does. */
   commands: string[];
   /** Searches to run in Splunk Web, in order, for a check that has no command to run. */
   webSearches?: WebSearch[];
+  /** The page of Splunk Web to open, for a check that is read there. */
+  webPage?: WebPage;
   /**
    * Regex (as a string) the command output should match for success.
    * Optional — the advisor surfaces this so a subagent can grade its own

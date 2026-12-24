@@ -84,8 +84,8 @@ import {
   collectorSplunkTokenEnv,
   collectorSplunkTrailingModules,
 } from './collector-splunk.js';
-import { SEARCH_HEAD_CERTIFICATE_COMMENT, splunkHecPrepareStep, splunkResultProbe, TEMPLATES_NOT_LOADED_COMMENT } from './splunk-hec-plan.js';
-import { allExpandedSearch, cloudHec, cloudResultProbe, hecUnverified, isSplunkCloud, trialCertificateComment, webProbe } from './splunk-deployment.js';
+import { splunkHecPrepareStep, splunkResultProbe } from './splunk-hec-plan.js';
+import { cloudHec, hecUnverified, isSplunkCloud, trialCertificateComment } from './splunk-deployment.js';
 import type { VerifyProbe } from './types.js';
 
 export type OutputDestination = 'mock' | 'elasticsearch' | 'splunk' | 'datadog' | 'cloudwatch';
@@ -1383,7 +1383,7 @@ ${destOutput}
         });
       }
       // Splunk outputs print no event to the Fluent Bit log, so Splunk shows the result.
-      if (optimize && destination === 'splunk') probes.push(splunkResultProbe(splunk));
+      if (optimize && destination === 'splunk') probes.push(splunkResultProbe(splunk?.compactIndex));
       return probes;
     },
   },
@@ -1812,7 +1812,7 @@ bash "%~dp0post-render.sh"
         });
       }
       // Splunk outputs print no event to the Fluentd log, so Splunk shows the result.
-      if (optimize && destination === 'splunk') probes.push(splunkResultProbe(splunk));
+      if (optimize && destination === 'splunk') probes.push(splunkResultProbe(splunk?.compactIndex));
       return probes;
     },
   },
@@ -2751,7 +2751,6 @@ ${fromTenx}
         });
       }
       if (optimize && destination === 'splunk') {
-        const ci = splunk?.compactIndex ?? '<compact index>';
         probes.push(
           {
             name: 'splunk-hec-sent',
@@ -2772,26 +2771,6 @@ ${fromTenx}
             expectOutput: 'no failed records',
             timeoutSec: 120,
           },
-          isSplunkCloud(splunk) ? webProbe({
-            name: 'splunk-expanded',
-            question: 'Does the `tx` search macro return every original event? Run the search in Splunk Web; the Log10x App\'s macro rebuilds each original event from its compact one.',
-            searches: [{
-              search: allExpandedSearch(ci),
-              expect: 'One row whose `verdict` reads `all expanded`. The search reads the events of the last hour that are at least ten minutes old, so run it ten minutes after the first events. While none is that old, `verdict` reads `no event that old yet`.',
-            }],
-            timeoutSec: 900,
-          }) : {
-            name: 'splunk-expanded',
-            question: 'Does the `tx` search macro return every original event? The result reads `all expanded`. The Log10x App\'s macro rebuilds each original event from its compact one.',
-            commands: [
-              '# The app loads new template records every five minutes, so this reads the events of the last hour that are at least ten minutes old: run it ten minutes after the first events. While none is that old, it reads `no event that old yet`.',
-              '# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; curl asks for the password.',
-              SEARCH_HEAD_CERTIFICATE_COMMENT,
-              `curl -sS -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search ${allExpandedSearch(ci)}'`,
-            ],
-            expectOutput: 'all expanded',
-            timeoutSec: 120,
-          },
           {
             name: 'splunk-hec-errors',
             question: `Is the Collector's log free of ${COLLECTOR_SPLUNK_EXPORTER} errors? The result reads \`no errors\`. An error line gives the reason when Splunk refuses records.`,
@@ -2802,23 +2781,7 @@ ${fromTenx}
             timeoutSec: 120,
           },
           // Last, so the plan ends on the result of the test.
-          isSplunkCloud(splunk) ? cloudResultProbe(ci) : {
-            name: 'splunk-result',
-            question: 'How much smaller is the last hour of events in Splunk? The last row reads `measured`, and `events_smaller_pct` gives the answer in percent. `license_bytes` is what Splunk counted against the license.',
-            commands: [
-              '# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; each of the two searches asks for the password.',
-              '# The first shows the newest compact event beside the newest event `tx` rebuilds. The second prints one row for the last hour.',
-              '# events and original_chars: the events of the last hour after tx rebuilds them. compact_chars: the same events as indexed.',
-              '# template_chars: the template records, sent once per pattern. license_bytes: what Splunk counted against the license for both indexes.',
-              '# events_smaller_pct and smaller_pct_with_templates: how much smaller the compact events are, without and with the template records.',
-              TEMPLATES_NOT_LOADED_COMMENT,
-              SEARCH_HEAD_CERTIFICATE_COMMENT,
-              `curl -sS -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search index=${ci} NOT sourcetype=hec_token_check earliest=-60m | head 1 | eval compact=_raw | table _time compact | appendcols [search earliest=-60m \`tx\` index=${ci} | head 1 | eval expanded=_raw | table expanded]' && \\
-curl -sS -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search earliest=-60m \`tx\` index=${ci} | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=${ci} NOT sourcetype=hec_token_check earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml NOT sourcetype=hec_token_check earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=${ci} OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, "measured", "no figure")'`,
-            ],
-            expectOutput: 'measured',
-            timeoutSec: 120,
-          },
+          splunkResultProbe(splunk?.compactIndex),
         );
       }
       return probes;
