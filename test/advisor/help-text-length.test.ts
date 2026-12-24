@@ -124,15 +124,16 @@ test('the limits find a text that is too long', () => {
 
 test('every help text of every Splunk plan is short', async () => {
   const found = new Map<string, string>();
-  const seen = { more: 0, expect: 0 };
+  const seen = { more: 0, expect: 0, page: 0 };
   for (const { name, plan } of await everySplunkPlan()) {
     for (const [path, text] of helpTexts(plan, name)) {
       seen[path.endsWith('.more') ? 'more' : 'expect']++;
+      if (path.endsWith('.webPage.expect')) seen.page++;
       const long = tooLong(text);
       if (long.length > 0) found.set(text, `${path}: ${long.join(', ')}: ${text}`);
     }
   }
-  assert.ok(seen.more > 0 && seen.expect > 0);
+  assert.ok(seen.more > 0 && seen.expect > 0 && seen.page > 0);
   assert.deepEqual([...found.values()], []);
 });
 

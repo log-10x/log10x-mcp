@@ -80,7 +80,7 @@ test('the default is the plan of a standalone instance, and an indexer cluster a
     assert.equal(cluster.notes.length, today.notes.length + 1, forwarder);
     assert.ok(cluster.notes.some((n) => n.includes('repFactor = auto')), forwarder);
     assert.deepEqual({ ...cluster, notes: [] }, { ...today, notes: [] }, forwarder);
-    assert.ok(today.verify.every((v) => v.webSearches === undefined && v.commands.length > 0));
+    assert.ok(today.verify.every((v) => v.webSearches === undefined && (v.webPage ? v.commands.length === 0 : v.commands.length > 0)));
   }
 });
 
@@ -138,26 +138,23 @@ test('Splunk Cloud: the Splunk steps carry their actions as data, and the text s
   }
 });
 
-test('Splunk Cloud: the checks in Splunk are searches with the result to expect', async () => {
+test('the plan ends on the Overview page of the app, with the same text on every deployment', async () => {
   for (const forwarder of HEC_FORWARDERS) {
-    const p = await cloud(forwarder);
-    const web = p.verify.filter((v) => v.webSearches);
-    assert.deepEqual(web.map((v) => v.name), [...(forwarder === 'otel-collector' ? ['splunk-expanded'] : []), 'splunk-result']);
-    assert.equal(p.verify.at(-1)!.name, 'splunk-result');
-    const today = (await plan(forwarder)).verify;
-    for (const v of web) {
-      assert.deepEqual(v.commands, []);
-      assert.equal(v.expectOutput, undefined);
-      const curls = today.find((t) => t.name === v.name)!.commands.join('\n');
-      for (const { search, expect } of v.webSearches!) {
-        assert.ok(curls.includes(`search='search ${oneLine(search)}'`), 'the same search as the other deployments run');
-        assert.ok(search.split('\n').every((line) => line.length <= 160 && line.trimEnd() === line), search);
-        for (const [, read] of oneLine(search).matchAll(/(?:^|\[search )index=(?:app_compact|tenx_dml)( NOT sourcetype=hec_token_check)?/g)) assert.ok(read, search);
-        assert.match(expect, /^One row.*\.$/s);
-        assert.ok(renderPlan(p, 'verify').includes(`\`\`\`spl\n${search}\n\`\`\``));
-      }
+    for (const splunkDeployment of ['standalone', 'indexer-cluster', 'splunk-cloud'] as const) {
+      const p = await plan(forwarder, { splunkDeployment });
+      const at = `${forwarder} ${splunkDeployment}`;
+      const result = p.verify.at(-1)!;
+      assert.deepEqual(result, splunkResultProbe('app_compact'), at);
+      assert.ok(p.verify.slice(0, -1).every((v) => v.webPage === undefined && v.webSearches === undefined), at);
+      assert.deepEqual([result.commands, result.webSearches, result.expectOutput], [[], undefined, undefined]);
+      const { name, path, expect } = result.webPage!;
+      assert.equal(path, '/app/tenx-for-splunk/tenx_overview');
+      const md = renderPlan(p, 'verify');
+      const section = md.slice(md.indexOf('splunk-result'));
+      assert.ok(section.includes(`Open in Splunk Web: ${name} (\`${path}\`)\n\nExpect: ${expect}\n`), section);
+      assert.doesNotMatch(section, /```/);
+      assert.deepEqual(buildPlanSummary(p, 'verify').verify_probes.at(-1)!.webPage, result.webPage);
     }
-    assert.deepEqual(buildPlanSummary(p, 'verify').verify_probes.at(-1)!.webSearches, web.at(-1)!.webSearches);
   }
 });
 
@@ -230,7 +227,7 @@ test('Splunk Cloud: a teardown alone removes what the install created', async ()
   }
 });
 
-test('advise_install: Splunk Cloud asks for the HEC address, then gives the plan with its searches', async () => {
+test('advise_install: Splunk Cloud asks for the HEC address, then gives the plan with its result page', async () => {
   const { putSnapshot } = await import('../../src/lib/discovery/snapshot-store.js');
   const { executeAdviseInstall } = await import('../../src/tools/advise-install.js');
   putSnapshot({ ...snapshot, snapshotId: 'cloud-wizard' });
@@ -244,7 +241,7 @@ test('advise_install: Splunk Cloud asks for the HEC address, then gives the plan
   const { markdown } = await call({ splunk: { hec_url: HEC_URL } });
   assert.match(markdown, /# 1\. Create the indexes zz_idx and tenx_dml\.\n# {4}As a user with the role sc_admin, which the admin account of a trial has, create them in Splunk Web under Settings > Indexes,/);
   assert.match(markdown, /curl https:\/\/acme\.splunkcloud\.com:8088\/services\/collector\/event /);
-  assert.match(markdown, /```spl\nindex=zz_idx NOT sourcetype=hec_token_check earliest=-60m\n\| head 1\n/);
+  assert.match(markdown, /Open in Splunk Web: Log10x App, Overview \(`\/app\/tenx-for-splunk\/tenx_overview`\)\n\nExpect: `Reduction` shows a percentage [\s\S]*names `zz_idx`/);
   assert.doesNotMatch(markdown, /:8089|SPLUNK_HOME/);
   assert.doesNotMatch(markdown, /curl -k /);
   const trial = await call({ splunk: { hec_certificate: 'unverified' } });
@@ -398,7 +395,7 @@ test('Universal Forwarder per host on Splunk Cloud: only the Splunk step and the
     assert.deepEqual([step.files, step.commandGroups, step.handActions!.after], [undefined, undefined, []]);
     assert.match(step.handActions!.actions[0].more, /^In Splunk Web, .* This needs the `sc_admin` role/);
     there.verify.forEach((v, i) => {
-      if (v.name === 'splunk-result') return assert.deepEqual(v, splunkResultProbe({ compactIndex: o.compactIndex, deployment: 'splunk-cloud' }));
+      if (v.name === 'splunk-result') return assert.deepEqual(v, splunkResultProbe(o.compactIndex));
       const inSplunk = today.verify[i].commands.some((c) => c.startsWith('/opt/splunk/bin/splunk search'));
       if (!inSplunk) return assert.deepEqual(v, today.verify[i]);
       assert.deepEqual(v.commands, []);
@@ -612,41 +609,10 @@ test('a search in lines is the same search', () => {
   assert.equal(searchLines('index=a | eval x=1, y="p, q" | append [search b | head 1]'), 'index=a\n| eval x=1,\n    y="p, q"\n| append\n    [search b\n    | head 1]');
 });
 
-test('a search on the search head checks its certificate, and each block says once what to do when curl refuses it', async () => {
-  const line = '# If curl refuses the certificate, run this on the search head itself with `-k` and `localhost` as the host, or run the search in Splunk Web.';
-  for (const forwarder of [...new Set([...HEC_FORWARDERS, 'otel-collector' as const])]) {
-    const p = await plan(forwarder);
-    const blocks = [...p.install, ...p.verify, ...p.teardown].map((s) => s.commands.join('\n')).filter((c) => c.includes('$SPLUNK_SEARCH_HEAD:8089'));
-    assert.ok(blocks.length >= (forwarder === 'otel-collector' ? 2 : 1), forwarder);
-    for (const block of blocks) {
-      assert.equal(block.split(line).length, 2, forwarder);
-      assert.ok(block.indexOf(line) < block.indexOf('curl -sS'), forwarder);
-      for (const [options] of block.matchAll(/^curl [^"]*/gm)) assert.equal(options, 'curl -sS -u ', forwarder);
-      assert.match(block, /# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; .*asks for the password\./, forwarder);
-    }
-  }
-});
-
-test('the result check says what to do while the templates are not loaded, on every deployment', async () => {
+test('no Kubernetes plan searches Splunk over its management port', async () => {
   for (const forwarder of HEC_FORWARDERS) {
-    for (const splunkDeployment of ['standalone', 'indexer-cluster', 'splunk-cloud'] as const) {
-      const result = (await plan(forwarder, { splunkDeployment })).verify.at(-1)!;
-      const text = [...result.commands, ...(result.webSearches ?? []).map((w) => w.expect)].join('\n');
-      assert.equal(text.match(/When `expanded` starts with `~` too, run (both searches|the search) again after five minutes, because the app loads new templates every five minutes/g)?.length, 1, `${forwarder} ${splunkDeployment}`);
+    for (const splunkDeployment of ['standalone', 'indexer-cluster'] as const) {
+      assert.doesNotMatch(JSON.stringify((await plan(forwarder, { splunkDeployment })).verify), /:8089|SPLUNK_SEARCH_HEAD/, forwarder);
     }
-  }
-});
-
-test('the result check leaves the event of the token check out, on every deployment', async () => {
-  const curl = (search: string) =>
-    `curl -sS -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv --data-urlencode search='search ${search}'`;
-  const NOT = ' NOT sourcetype=hec_token_check';
-  const newest = `index=app_compact${NOT} earliest=-60m | head 1 | eval compact=_raw | table _time compact | appendcols [search earliest=-60m \`tx\` index=app_compact | head 1 | eval expanded=_raw | table expanded]`;
-  const measured =
-    `earliest=-60m \`tx\` index=app_compact | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=app_compact${NOT} earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml${NOT} earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=app_compact OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, "measured", "no figure")`;
-  for (const forwarder of HEC_FORWARDERS) {
-    const command = (await plan(forwarder)).verify.at(-1)!.commands.at(-1)!;
-    assert.equal(command, `${curl(newest)} && \\\n${curl(measured)}`, forwarder);
-    assert.equal(spawnSync('bash', ['-n', '-c', command]).status, 0);
   }
 });

@@ -907,26 +907,14 @@
    },
    {
     "name": "splunk-result",
-    "question": "How much smaller is the last hour of events in Splunk? The last row reads `measured`, and `events_smaller_pct` gives the answer in percent. `license_bytes` is what Splunk counted against the license.",
-    "commands": [
-     "# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; each of the two searches asks for the password.",
-     "# The first shows the newest compact event beside the newest event `tx` rebuilds.",
-     "# The second prints one row for the last hour. Lengths are in characters.",
-     "#   events: the compact events in app_compact.",
-     "#   original_chars: their length after `tx` expands them, the length of the original events.",
-     "#   compact_chars: their length as Splunk stores them.",
-     "#   template_chars: the length of the template records in tenx_dml. The Receiver sends one per template (again after it restarts), so their share falls as events arrive.",
-     "#   license_bytes: what Splunk counted against the license for both indexes.",
-     "#   events_smaller_pct, smaller_pct_with_templates: how much smaller the events are, without and with the template records.",
-     "#   verdict: measured once compact events have arrived, no figure before that.",
-     "# Expected: one row whose verdict reads measured, with compact_chars, the size of the events in Splunk, beside original_chars, their original size.",
-     "# When `expanded` starts with `~` too, run both searches again after five minutes, because the app loads new templates every five minutes and `events_smaller_pct` is near 0 until then.",
-     "# A short run counts every template record in full, so smaller_pct_with_templates can be below zero on a first small run.",
-     "# If curl refuses the certificate, run this on the search head itself with `-k` and `localhost` as the host, or run the search in Splunk Web.",
-     "curl -sS -u \"$SPLUNK_USER\" \"https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export\" -d output_mode=csv --data-urlencode search='search index=app_compact NOT sourcetype=hec_token_check earliest=-60m | head 1 | eval compact=_raw | table _time compact | appendcols [search earliest=-60m `tx` index=app_compact | head 1 | eval expanded=_raw | table expanded]' && \\\ncurl -sS -u \"$SPLUNK_USER\" \"https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export\" -d output_mode=csv --data-urlencode search='search earliest=-60m `tx` index=app_compact | stats count as events sum(eval(len(_raw))) as original_chars | appendcols [search index=app_compact NOT sourcetype=hec_token_check earliest=-60m | stats sum(eval(len(_raw))) as compact_chars] | appendcols [search index=tenx_dml NOT sourcetype=hec_token_check earliest=-60m | stats sum(eval(len(_raw))) as template_chars] | appendcols [search index=_internal source=*license_usage.log type=Usage (idx=app_compact OR idx=tenx_dml) earliest=-60m | stats sum(b) as license_bytes] | fillnull value=0 | eval events_smaller_pct=if(original_chars>0, round(100*(1-compact_chars/original_chars), 1), null()), smaller_pct_with_templates=if(original_chars>0, round(100*(1-(compact_chars+template_chars)/original_chars), 1), null()), verdict=if(events>0 AND compact_chars>0, \"measured\", \"no figure\")'"
-    ],
-    "expectOutput": "(^|,|\\n)\"?measured\"?(,|\\r?\\n|$)",
-    "timeoutSec": 120
+    "question": "How much smaller are the events in Splunk? In Splunk Web, open the Log10x App: `Reduction` on its Overview page gives the answer in percent.",
+    "commands": [],
+    "webPage": {
+     "name": "Log10x App, Overview",
+     "path": "/app/tenx-for-splunk/tenx_overview",
+     "expect": "`Reduction` shows a percentage and `Events that did not expand` reads 0. Reduction counts the template records as well as the events, so it can be below zero on a first small run.\n\n- When `Events that did not expand` is above 0, reload the page after five minutes, because the app loads new templates every five minutes.\n- When the number stays above 0, the app's Health page gives the reason.\n- When `Compact events` shows 0 or no number, check that the `tenx-events` macro names `app_compact`, send some events and reload the page."
+    },
+    "timeoutSec": 600
    }
   ],
   "teardown": [

@@ -271,14 +271,12 @@ test('file relay: the forwarder owns the app before its restart, and the templat
   }
 });
 
-test('per host: a plan for a log of the host ends its checks with the measured hour of the Kubernetes plans', () => {
+test('per host: a plan for a log of the host ends its checks with the Overview page, as the Kubernetes plans do', () => {
   for (const route of splunkUf.SPLUNK_UF_ROUTES) {
     for (const splunkDeployment of ['standalone', 'indexer-cluster', 'splunk-cloud'] as const) {
       const at = `${route} ${splunkDeployment}`;
       const result = plan({ ...OWN, route, splunkDeployment }).verify.at(-1)!;
-      assert.deepEqual(result, splunkResultProbe({ compactIndex: OWN.compactIndex, deployment: splunkDeployment }), at);
-      const text = [...result.commands, ...(result.webSearches ?? []).map((w) => w.search)].join('\n');
-      assert.ok(text.includes(`index=${OWN.compactIndex}`) && text.includes('events_smaller_pct'), at);
+      assert.deepEqual(result, splunkResultProbe(OWN.compactIndex), at);
       // Most lines of the sample carry dates outside the last hour.
       assert.ok(plan({ ...SAMPLE, route, splunkDeployment }).verify.every((v) => v.name !== 'splunk-result'), at);
     }

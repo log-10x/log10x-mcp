@@ -24,12 +24,12 @@
       ]
     }
   ],
-  "version": "1.30.141",
+  "version": "1.30.142",
   "packages": [
     {
       "registryType": "npm",
       "identifier": "log10x-mcp",
-      "version": "1.30.141",
+      "version": "1.30.142",
       "transport": {
         "type": "stdio"
       },

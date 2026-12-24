@@ -20,6 +20,7 @@ import {
   createHostTokenAction,
   handActionData,
   hecUnverified,
+  isSplunkCloud,
   setMacroAction,
   tenxEventsMacro,
 } from './splunk-deployment.js';
@@ -148,7 +149,7 @@ export function splunkResultProbe(compactIndex: string | undefined): VerifyProbe
       name: 'Log10x App, Overview',
       path: '/app/tenx-for-splunk/tenx_overview',
       expect:
-        '`Reduction` shows a percentage and `Events that did not expand` reads 0. Reduction counts the template records as well as the events.\n\n' +
+        '`Reduction` shows a percentage and `Events that did not expand` reads 0. Reduction counts the template records as well as the events, so it can be below zero on a first small run.\n\n' +
         '- When `Events that did not expand` is above 0, reload the page after five minutes, because the app loads new templates every five minutes.\n' +
         "- When the number stays above 0, the app's Health page gives the reason.\n" +
         `- When \`Compact events\` shows 0 or no number, check that the \`tenx-events\` macro names \`${index}\`, send some events and reload the page.`,

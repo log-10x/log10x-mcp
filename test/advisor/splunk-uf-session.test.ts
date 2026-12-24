@@ -307,8 +307,8 @@ async function perHostPlan(): Promise<Record<string, any>> {
 
 test('per-host plan: every verify probe states its pass, and one checks the raw monitor is off', async () => {
   const plan = await perHostPlan();
-  const probes = plan.verify_probes as Array<{ name: string; commands: string[]; expectOutput?: string }>;
-  for (const p of probes) assert.ok(p.expectOutput, p.name);
+  const probes = plan.verify_probes as Array<{ name: string; commands: string[]; expectOutput?: string; webPage?: { expect: string } }>;
+  for (const p of probes) assert.ok(p.expectOutput ?? p.webPage?.expect, p.name);
   const containers = probes.find((p) => p.name === 'containers')!;
   assert.match(containers.commands.join('\n'), /grep -cx/);
   assert.match('3', new RegExp(containers.expectOutput!));

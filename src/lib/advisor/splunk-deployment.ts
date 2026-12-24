@@ -25,7 +25,7 @@ export const SPLUNK_DEPLOYMENTS: ReadonlyArray<{ value: SplunkDeployment; label:
   {
     value: 'splunk-cloud',
     label: 'Splunk Cloud',
-    does: 'The indexes, the HEC token and the Log10x App are set up in Splunk Web and the checks in Splunk are searches and a page of the app there; that Splunk side has been run on a Splunk Cloud trial stack (one node, HEC on port 8088).',
+    does: 'The indexes, the HEC token and the Log10x App are set up in Splunk Web and the checks in Splunk are read there; that Splunk side has been run on a Splunk Cloud trial stack (one node, HEC on port 8088).',
   },
 ];
 
