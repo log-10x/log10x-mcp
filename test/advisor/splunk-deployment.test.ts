@@ -80,7 +80,7 @@ test('the default is the plan of a standalone instance, and an indexer cluster a
     assert.equal(cluster.notes.length, today.notes.length + 1, forwarder);
     assert.ok(cluster.notes.some((n) => n.includes('repFactor = auto')), forwarder);
     assert.deepEqual({ ...cluster, notes: [] }, { ...today, notes: [] }, forwarder);
-    assert.ok(today.verify.every((v) => v.webSearches === undefined && (v.webPage ? v.commands.length === 0 : v.commands.length > 0)));
+    assert.ok(today.verify.every((v) => v.webSearches === undefined && v.commands.length > 0));
   }
 });
 
@@ -138,21 +138,27 @@ test('Splunk Cloud: the Splunk steps carry their actions as data, and the text s
   }
 });
 
-test('the plan ends on the Overview page of the app, with the same text on every deployment', async () => {
+test('the plan ends on the Overview page of the app, with the same text on every deployment, and a command on self-managed Splunk', async () => {
   for (const forwarder of HEC_FORWARDERS) {
     for (const splunkDeployment of ['standalone', 'indexer-cluster', 'splunk-cloud'] as const) {
       const p = await plan(forwarder, { splunkDeployment });
       const at = `${forwarder} ${splunkDeployment}`;
       const result = p.verify.at(-1)!;
-      assert.deepEqual(result, splunkResultProbe('app_compact'), at);
+      assert.deepEqual(result, splunkResultProbe({ compactIndex: 'app_compact', deployment: splunkDeployment }), at);
       assert.ok(p.verify.slice(0, -1).every((v) => v.webPage === undefined && v.webSearches === undefined), at);
-      assert.deepEqual([result.commands, result.webSearches, result.expectOutput], [[], undefined, undefined]);
+      assert.deepEqual(result.webPage, splunkResultProbe({ compactIndex: 'app_compact' }).webPage, at);
+      assert.equal(result.webSearches, undefined, at);
       const { name, path, expect } = result.webPage!;
       assert.equal(path, '/app/tenx-for-splunk/tenx_overview');
       const md = renderPlan(p, 'verify');
       const section = md.slice(md.indexOf('splunk-result'));
       assert.ok(section.includes(`Open in Splunk Web: ${name} (\`${path}\`)\n\nExpect: ${expect}\n`), section);
-      assert.doesNotMatch(section, /```/);
+      if (splunkDeployment === 'splunk-cloud') {
+        assert.deepEqual([result.commands, result.expectOutput], [[], undefined]);
+        assert.doesNotMatch(section, /```|cannot open the page/);
+      } else {
+        assert.ok(section.includes(`\n\nFor a client that cannot open the page:\n\n\`\`\`bash\n${result.commands.join('\n')}\n\`\`\`\n`), section);
+      }
       assert.deepEqual(buildPlanSummary(p, 'verify').verify_probes.at(-1)!.webPage, result.webPage);
     }
   }
@@ -395,7 +401,7 @@ test('Universal Forwarder per host on Splunk Cloud: only the Splunk step and the
     assert.deepEqual([step.files, step.commandGroups, step.handActions!.after], [undefined, undefined, []]);
     assert.match(step.handActions!.actions[0].more, /^In Splunk Web, .* This needs the `sc_admin` role/);
     there.verify.forEach((v, i) => {
-      if (v.name === 'splunk-result') return assert.deepEqual(v, splunkResultProbe(o.compactIndex));
+      if (v.name === 'splunk-result') return assert.deepEqual(v, splunkResultProbe({ compactIndex: o.compactIndex, deployment: 'splunk-cloud' }));
       const inSplunk = today.verify[i].commands.some((c) => c.startsWith('/opt/splunk/bin/splunk search'));
       if (!inSplunk) return assert.deepEqual(v, today.verify[i]);
       assert.deepEqual(v.commands, []);
@@ -609,10 +615,17 @@ test('a search in lines is the same search', () => {
   assert.equal(searchLines('index=a | eval x=1, y="p, q" | append [search b | head 1]'), 'index=a\n| eval x=1,\n    y="p, q"\n| append\n    [search b\n    | head 1]');
 });
 
-test('no Kubernetes plan searches Splunk over its management port', async () => {
-  for (const forwarder of HEC_FORWARDERS) {
-    for (const splunkDeployment of ['standalone', 'indexer-cluster'] as const) {
-      assert.doesNotMatch(JSON.stringify((await plan(forwarder, { splunkDeployment })).verify), /:8089|SPLUNK_SEARCH_HEAD/, forwarder);
-    }
-  }
+test('self-managed Splunk: the result check has one command, which runs the macro of the app over the range of the page', () => {
+  const { commands, expectOutput } = splunkResultProbe({ compactIndex: 'app_compact' });
+  assert.deepEqual(commands.filter((c) => !c.startsWith('# ')), [
+    'curl -sS -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv -d preview=false -d earliest_time=-7d@h --data-urlencode search=\'search `tenx-result`\'',
+  ]);
+  const printed = spawnSync('bash', ['-c', `curl() { printf '%s\\n' "$@"; }\n${commands.join('\n')}`], { encoding: 'utf8', env: { ...process.env, SPLUNK_USER: 'ann', SPLUNK_SEARCH_HEAD: 'sh1' } });
+  assert.equal(printed.stderr, '');
+  assert.deepEqual(printed.stdout.trim().split('\n').slice(-2), ['--data-urlencode', 'search=search `tenx-result`']);
+  const measured = new RegExp(expectOutput!);
+  const header = 'events,original_chars,compact_chars,template_chars,text_saved_pct,reduction_pct,not_expanded,license_bytes,verdict\n';
+  assert.ok(measured.test(`${header}2100,2274254,960504,4107,"57.8",58,0,964611,measured\n`));
+  assert.ok(!measured.test(`${header}2100,2274254,960504,4107,"1.2",1,1728,964611,"templates not loaded yet"\n`));
+  assert.ok(!measured.test(`${header}0,0,0,0,,,0,0,"no compact event in range"\n`));
 });

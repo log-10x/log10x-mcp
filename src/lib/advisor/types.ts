@@ -119,11 +119,11 @@ export interface VerifyProbe {
   name: string;
   /** One-line question being answered ("Are Reporter pods ready?"). */
   question: string;
-  /** Commands that, collectively, answer the question. Empty when `webSearches` or `webPage` does. */
+  /** Commands that, collectively, answer the question. Empty when `webSearches` does, or `webPage` alone. */
   commands: string[];
   /** Searches to run in Splunk Web, in order, for a check that has no command to run. */
   webSearches?: WebSearch[];
-  /** The page of Splunk Web to open, for a check that is read there. */
+  /** The page of Splunk Web to open, for a check that is read there. `commands` then give the same answer to a client that cannot open the page. */
   webPage?: WebPage;
   /**
    * Regex (as a string) the command output should match for success.

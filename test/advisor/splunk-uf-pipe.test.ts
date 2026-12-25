@@ -55,7 +55,7 @@ test('route: a value outside the list is refused with a sentence and gets no pla
 
 // The first half of the SHA-256 of each part, with the Receiver image left out.
 const FILE_RELAY = [
-  [OWN, { hosts: '2b8c5fe53cb25648', notes: '3b5fb1a350600f25', install: '47732bd9b8e13fe1', verify: '640fe9925e8776c0', teardown: '72c34b5ee746b82f' }],
+  [OWN, { hosts: '2b8c5fe53cb25648', notes: '3b5fb1a350600f25', install: '47732bd9b8e13fe1', verify: 'a8a666815eb61bfe', teardown: '72c34b5ee746b82f' }],
   [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '2116a388ec75ed2c', install: 'd816d7153e07aaae', verify: '85013b192449ee45', teardown: '56b17c41a6aa5936' }],
 ] as const;
 
@@ -276,7 +276,7 @@ test('per host: a plan for a log of the host ends its checks with the Overview p
     for (const splunkDeployment of ['standalone', 'indexer-cluster', 'splunk-cloud'] as const) {
       const at = `${route} ${splunkDeployment}`;
       const result = plan({ ...OWN, route, splunkDeployment }).verify.at(-1)!;
-      assert.deepEqual(result, splunkResultProbe(OWN.compactIndex), at);
+      assert.deepEqual(result, splunkResultProbe({ compactIndex: OWN.compactIndex, deployment: splunkDeployment }), at);
       // Most lines of the sample carry dates older than the seven days the page opens on.
       assert.ok(plan({ ...SAMPLE, route, splunkDeployment }).verify.every((v) => v.name !== 'splunk-result'), at);
     }

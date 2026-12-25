@@ -138,13 +138,28 @@ export function splunkHecPrepareStep(forwarderLabel: string, splunk: SplunkHecOp
   };
 }
 
-/** The result of the test, read on the Overview page of the Log10x App. Always the last probe of a Splunk plan. */
-export function splunkResultProbe(compactIndex: string | undefined): VerifyProbe {
-  const index = compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
+/** The result as one row, over the time range the Overview page opens on. */
+const RESULT_COMMANDS = [
+  '# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; curl asks for the password.',
+  '# The search needs version 1.4.9 or later of the Log10x App.',
+  '# `verdict` reads `measured` once the app has loaded the templates, so run the search again after six minutes when it reads `templates not loaded yet`.',
+  '# `text_saved_pct` is the `Text saved %` of the page over all its rows.',
+  '# If curl refuses the certificate, run this on the search head itself with `-k` and `localhost` as the host, or run the search in Splunk Web.',
+  'curl -sS -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv -d preview=false -d earliest_time=-7d@h --data-urlencode search=\'search `tenx-result`\'',
+];
+
+/**
+ * The result of the test, read on the Overview page of the Log10x App, with a
+ * command for the same figures on self-managed Splunk. Always the last probe of
+ * a Splunk plan.
+ */
+export function splunkResultProbe(splunk: SplunkHecOptions | undefined): VerifyProbe {
+  const index = splunk?.compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
+  const cloud = isSplunkCloud(splunk);
   return {
     name: 'splunk-result',
     question: 'How much smaller are the events in Splunk? In Splunk Web, open the Log10x App, where the table `By source` of the Overview page gives the answer in its column `Text saved %`.',
-    commands: [],
+    commands: cloud ? [] : [...RESULT_COMMANDS],
     webPage: {
       name: 'Log10x App, Overview',
       path: '/app/tenx-for-splunk/tenx_overview',
@@ -155,6 +170,7 @@ export function splunkResultProbe(compactIndex: string | undefined): VerifyProbe
         '- When events still do not expand, the Health page gives the reason.\n' +
         '- The panel `Reduction` also counts template records, so a small test reads lower, even below zero.',
     },
+    ...(cloud ? {} : { expectOutput: '(^|,|\\n)"?measured"?(,|\\r?\\n|$)' }),
     timeoutSec: 600,
   };
 }
