@@ -80,7 +80,7 @@ test('the default is the plan of a standalone instance, and an indexer cluster a
     assert.equal(cluster.notes.length, today.notes.length + 1, forwarder);
     assert.ok(cluster.notes.some((n) => n.includes('repFactor = auto')), forwarder);
     assert.deepEqual({ ...cluster, notes: [] }, { ...today, notes: [] }, forwarder);
-    assert.ok(today.verify.every((v) => v.webSearches === undefined && (v.webPage ? v.commands.length === 0 : v.commands.length > 0)));
+    assert.ok(today.verify.every((v) => v.webSearches === undefined && v.commands.length > 0));
   }
 });
 
@@ -395,7 +395,7 @@ test('Universal Forwarder per host on Splunk Cloud: only the Splunk step and the
     assert.deepEqual([step.files, step.commandGroups, step.handActions!.after], [undefined, undefined, []]);
     assert.match(step.handActions!.actions[0].more, /^In Splunk Web, .* This needs the `sc_admin` role/);
     there.verify.forEach((v, i) => {
-      if (v.name === 'splunk-result') return assert.deepEqual(v, splunkResultProbe(o.compactIndex));
+      if (v.name === 'splunk-result') return assert.deepEqual(v, splunkResultProbe({ compactIndex: o.compactIndex, deployment: 'splunk-cloud' }));
       const inSplunk = today.verify[i].commands.some((c) => c.startsWith('/opt/splunk/bin/splunk search'));
       if (!inSplunk) return assert.deepEqual(v, today.verify[i]);
       assert.deepEqual(v.commands, []);

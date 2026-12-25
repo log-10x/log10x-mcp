@@ -276,7 +276,7 @@ test('per host: a plan for a log of the host ends its checks with the Overview p
     for (const splunkDeployment of ['standalone', 'indexer-cluster', 'splunk-cloud'] as const) {
       const at = `${route} ${splunkDeployment}`;
       const result = plan({ ...OWN, route, splunkDeployment }).verify.at(-1)!;
-      assert.deepEqual(result, splunkResultProbe(OWN.compactIndex), at);
+      assert.deepEqual(result, splunkResultProbe({ compactIndex: OWN.compactIndex, deployment: splunkDeployment }), at);
       // Most lines of the sample carry dates older than the seven days the page opens on.
       assert.ok(plan({ ...SAMPLE, route, splunkDeployment }).verify.every((v) => v.name !== 'splunk-result'), at);
     }

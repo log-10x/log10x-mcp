@@ -486,7 +486,7 @@ test('otel-collector, new release to any destination: the values set the chart m
 test('otel-collector to Splunk: the last check is the result on the Overview page', async () => {
   const { verify } = await collectorPlan();
   assert.equal(verify.filter((p) => p.name === 'splunk-result').length, 1);
-  assert.deepEqual(verify.at(-1), splunkResultProbe('k8s_compact'));
+  assert.deepEqual(verify.at(-1), splunkResultProbe({ compactIndex: 'k8s_compact' }));
 });
 
 test('otel-collector to Splunk: reader-facing text glosses its terms and names each thing one way', async () => {

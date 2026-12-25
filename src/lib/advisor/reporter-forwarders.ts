@@ -1383,7 +1383,7 @@ ${destOutput}
         });
       }
       // Splunk outputs print no event to the Fluent Bit log, so Splunk shows the result.
-      if (optimize && destination === 'splunk') probes.push(splunkResultProbe(splunk?.compactIndex));
+      if (optimize && destination === 'splunk') probes.push(splunkResultProbe(splunk));
       return probes;
     },
   },
@@ -1812,7 +1812,7 @@ bash "%~dp0post-render.sh"
         });
       }
       // Splunk outputs print no event to the Fluentd log, so Splunk shows the result.
-      if (optimize && destination === 'splunk') probes.push(splunkResultProbe(splunk?.compactIndex));
+      if (optimize && destination === 'splunk') probes.push(splunkResultProbe(splunk));
       return probes;
     },
   },
@@ -2781,7 +2781,7 @@ ${fromTenx}
             timeoutSec: 120,
           },
           // Last, so the plan ends on the result of the test.
-          splunkResultProbe(splunk?.compactIndex),
+          splunkResultProbe(splunk),
         );
       }
       return probes;
