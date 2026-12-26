@@ -11,7 +11,7 @@
 
 import type { PlanStep, VerifyProbe } from './types.js';
 import { SPLUNK_APP_SETUP_URL, fieldProfileModule, type SplunkFieldProfile } from './cribl.js';
-import { HEC_ACK_COMMENT, type CollectorSplunkOptions } from './collector-splunk.js';
+import { HEC_ACK_COMMENT, RESULT_APP_VERSION, type CollectorSplunkOptions } from './collector-splunk.js';
 import {
   HOST_TOKEN_CHECK_LABEL,
   cloudHec,
@@ -117,7 +117,7 @@ export function splunkHecPrepareStep(forwarderLabel: string, splunk: SplunkHecOp
     commands: [
       "# The Receiver sends each event as a compact event: the id of its template, the text that every event of one kind shares, and the event's own values.",
       '# It sends each template once, as a template record, to the index tenx_dml.',
-      `# 1. Install the Log10x App: download its package, ${APP_PACKAGE}, from Splunkbase, then unpack it and restart Splunk.`,
+      `# 1. Install the Log10x App: download its package, ${APP_PACKAGE}, version ${RESULT_APP_VERSION} or later, from Splunkbase, then unpack it and restart Splunk.`,
       ...SPLUNK_OWNER_COMMENTS.map((c) => c.replace('# ', '#    ')),
       `tar -xzf ${APP_PACKAGE}-<version>.tar.gz -C "\${SPLUNK_HOME:?}/etc/apps" && "$SPLUNK_HOME/bin/splunk" restart`,
       '# 2. In Splunk Web, Settings > Indexes > New Index, create the index for compact events and the index for template records:',
@@ -138,13 +138,29 @@ export function splunkHecPrepareStep(forwarderLabel: string, splunk: SplunkHecOp
   };
 }
 
-/** The result of the test, read on the Overview page of the Log10x App. Always the last probe of a Splunk plan. */
-export function splunkResultProbe(compactIndex: string | undefined): VerifyProbe {
-  const index = compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
+/** The result as one row, over the time range the Overview page opens on. */
+const RESULT_COMMANDS = [
+  '# Set SPLUNK_USER and SPLUNK_SEARCH_HEAD first; curl asks for the password.',
+  `# The search needs version ${RESULT_APP_VERSION} or later of the Log10x App.`,
+  '# `verdict` reads `measured` once the app has loaded the templates, so run the search again after six minutes when it reads `templates not loaded yet`.',
+  '# When `verdict` reads `no compact event in range`, no compact event arrived in the last seven days.',
+  '# `text_saved_pct` is the `Text saved %` of the page over all its rows.',
+  '# If curl refuses the certificate, run this on the search head itself with `-k` and `localhost` as the host, or run the search in Splunk Web.',
+  'curl -sS -u "$SPLUNK_USER" "https://$SPLUNK_SEARCH_HEAD:8089/services/search/jobs/export" -d output_mode=csv -d preview=false -d earliest_time=-7d@h --data-urlencode search=\'search `tenx-result`\'',
+];
+
+/**
+ * The result of the test, read on the Overview page of the Log10x App, with a
+ * command for the same figures on self-managed Splunk. Always the last probe of
+ * a Splunk plan.
+ */
+export function splunkResultProbe(splunk: SplunkHecOptions | undefined): VerifyProbe {
+  const index = splunk?.compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
+  const cloud = isSplunkCloud(splunk);
   return {
     name: 'splunk-result',
     question: 'How much smaller are the events in Splunk? In Splunk Web, open the Log10x App, where the table `By source` of the Overview page gives the answer in its column `Text saved %`.',
-    commands: [],
+    commands: cloud ? [] : [...RESULT_COMMANDS],
     webPage: {
       name: 'Log10x App, Overview',
       path: '/app/tenx-for-splunk/tenx_overview',
@@ -155,6 +171,7 @@ export function splunkResultProbe(compactIndex: string | undefined): VerifyProbe
         '- When events still do not expand, the Health page gives the reason.\n' +
         '- The panel `Reduction` also counts template records, so a small test reads lower, even below zero.',
     },
+    ...(cloud ? {} : { expectOutput: '(^|,|\\n)"?measured"?(,|\\r?\\n|$)' }),
     timeoutSec: 600,
   };
 }

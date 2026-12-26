@@ -54,8 +54,8 @@ test('route: a value outside the list is refused with a sentence and gets no pla
 
 // The first half of the SHA-256 of each part, with the Receiver image left out.
 const FILE_RELAY = [
-  [OWN, { hosts: '2b8c5fe53cb25648', notes: '8a62946bcc756d2d', install: '47732bd9b8e13fe1', verify: '640fe9925e8776c0', teardown: '72c34b5ee746b82f' }],
-  [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: 'a31e3147450b6fc2', install: 'd816d7153e07aaae', verify: '85013b192449ee45', teardown: '56b17c41a6aa5936' }],
+  [OWN, { hosts: '2b8c5fe53cb25648', notes: '8a62946bcc756d2d', install: 'c5f80fb54ef9b0b0', verify: 'f17e3e2aa31fb6f7', teardown: '72c34b5ee746b82f' }],
+  [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: 'a31e3147450b6fc2', install: 'e66b76cf15db7a11', verify: '85013b192449ee45', teardown: '56b17c41a6aa5936' }],
 ] as const;
 
 test('file relay: every field but `handEdit` keeps its exact text', () => {
@@ -289,7 +289,7 @@ test('per host: a plan for a log of the host ends its checks with the Overview p
     for (const splunkDeployment of ['standalone', 'indexer-cluster', 'splunk-cloud'] as const) {
       const at = `${route} ${splunkDeployment}`;
       const result = plan({ ...OWN, route, splunkDeployment }).verify.at(-1)!;
-      assert.deepEqual(result, splunkResultProbe(OWN.compactIndex), at);
+      assert.deepEqual(result, splunkResultProbe({ compactIndex: OWN.compactIndex, deployment: splunkDeployment }), at);
       // Most lines of the sample carry dates older than the seven days the page opens on.
       assert.ok(plan({ ...SAMPLE, route, splunkDeployment }).verify.every((v) => v.name !== 'splunk-result'), at);
     }

@@ -25,6 +25,7 @@ import {
   webProbe,
   type SplunkDeployment,
 } from './splunk-deployment.js';
+import { RESULT_APP_VERSION } from './collector-splunk.js';
 import { splunkResultProbe } from './splunk-hec-plan.js';
 import { fieldProfileModule, type SplunkFieldProfile } from './cribl.js';
 import { EDGE_MANIFEST_IMAGE } from '../runtime-image.js';
@@ -179,13 +180,13 @@ function receiverIntro(where: string): string[] {
 
 const SEARCH_HEAD = 'Search head, or the standalone instance';
 
-/** The Log10x App and its `tenx-events` macro on the search head. */
-function searchHeadGroup(index: string, before: string[], after: string[]): { label: string; commands: string[] } {
+/** The Log10x App and its `tenx-events` macro on the search head. `minimum` is the app version the checks of the plan need. */
+function searchHeadGroup(index: string, before: string[], after: string[], minimum?: string): { label: string; commands: string[] } {
   return {
     label: SEARCH_HEAD,
     commands: [
       ...before,
-      '# Download the Log10x App package from Splunkbase and save it as /tmp/tenx-for-splunk.tgz, then run the command below, which asks for the Splunk admin login.',
+      `# Download the Log10x App package${minimum ? `, version ${minimum} or later,` : ''} from Splunkbase and save it as /tmp/tenx-for-splunk.tgz, then run the command below, which asks for the Splunk admin login.`,
       "# After the restart, in Splunk Web, Settings > Advanced search > Search macros, set the Log10x App's tenx-events macro to:",
       `#    index=${index} (sourcetype::tenx_encoded OR tenx_sourcetype::*)`,
       "#    The app's tx macro, dashboards and Field Replay read only the compact events this macro selects. Where it already names another index, keep that one and add this one with OR.",
@@ -536,7 +537,7 @@ function prepareStep(opts: SplunkUfPlanOptions, index: string, intro: string[]):
       ...ofDeployment(INDEX_FILES_COMMANDS, opts.splunkDeployment),
       searchHeadGroup(index, [], [
         '# Install the app also where the events are parsed: on the indexers, or on the heavy forwarder the Universal Forwarder sends to.',
-      ]),
+      ], RESULT_APP_VERSION),
     ],
   };
 }
@@ -712,7 +713,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     },
     ...(sample
       ? []
-      : [rawMonitorOff(opts, log), splunkResultProbe(index)]),
+      : [rawMonitorOff(opts, log), splunkResultProbe({ compactIndex: index, deployment: opts.splunkDeployment })]),
   ];
   const removeRelay = [
     'rm -rf /opt/splunkforwarder/etc/apps/tenx_relay',
@@ -910,7 +911,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     sharedProbe('expansion'),
     ...(sample
       ? []
-      : [rawMonitorOff(opts, log), splunkResultProbe(index)]),
+      : [rawMonitorOff(opts, log), splunkResultProbe({ compactIndex: index, deployment: opts.splunkDeployment })]),
   ];
   // The restart comes before the checkpoint folder is removed: a forwarder that has the add-on creates that folder again.
   const stopAddOn = [`rm -rf ${PIPE_APP}`, restart];

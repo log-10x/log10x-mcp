@@ -170,7 +170,7 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
     const cmds = plan.install[prep].commands;
     const text = cmds.join('\n');
     assert.ok(text.indexOf('template') < text.indexOf('tenx_sourcetype::*'), 'template is explained before the macro names tenx_sourcetype');
-    assert.match(text, /download its package, tenx-for-splunk, from Splunkbase/);
+    assert.match(text, /download its package, tenx-for-splunk, version 1\.4\.9 or later, from Splunkbase/);
     assert.ok(cmds.includes('tar -xzf tenx-for-splunk-<version>.tar.gz -C "${SPLUNK_HOME:?}/etc/apps" && "$SPLUNK_HOME/bin/splunk" restart'));
     assert.match(text, /Settings > Indexes > New Index, create .+:\n#    app_compact and tenx_dml\./);
     assert.match(text, /Settings > Data inputs > HTTP Event Collector/);

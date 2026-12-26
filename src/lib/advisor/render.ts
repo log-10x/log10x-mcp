@@ -109,6 +109,16 @@ export function renderPlan(plan: AdvisePlan, action: 'install' | 'verify' | 'tea
       lines.push(`### ${i + 1}. ${v.name}: ${v.question}`);
       if (v.timeoutSec) lines.push(`_Expect to pass within ${v.timeoutSec}s._`);
       lines.push('');
+      if (v.webPage) {
+        lines.push(`Open in Splunk Web: ${v.webPage.name} (\`${v.webPage.path}\`)`);
+        lines.push('');
+        lines.push(`Expect: ${v.webPage.expect}`);
+        lines.push('');
+        if (v.commands.length > 0) {
+          lines.push('For a client that cannot open the page:');
+          lines.push('');
+        }
+      }
       if (v.commands.length > 0 || !(v.webSearches || v.webPage)) {
         lines.push('```bash');
         for (const c of v.commands) lines.push(c);
@@ -122,12 +132,6 @@ export function renderPlan(plan: AdvisePlan, action: 'install' | 'verify' | 'tea
         lines.push('```');
         lines.push('');
         lines.push(`Expect: ${w.expect}`);
-        lines.push('');
-      }
-      if (v.webPage) {
-        lines.push(`Open in Splunk Web: ${v.webPage.name} (\`${v.webPage.path}\`)`);
-        lines.push('');
-        lines.push(`Expect: ${v.webPage.expect}`);
         lines.push('');
       }
       if (v.expectOutput) {
