@@ -106,7 +106,7 @@ The table drops the `log10x_` prefix from each tool name. A pattern in a tool na
 | Cribl Stream, Cribl Edge | The engine as a sidecar on Worker Group pods or the Edge DaemonSet, with the Cribl Source, Destination, Pipelines and Routes that pass events through it to an existing Splunk HEC Destination. |
 | AWS Lambda | The engine as a Lambda extension beside the function's OpenTelemetry collector, with a CDK construct. |
 | Azure Functions | Event Hub streaming to a central engine. |
-| Hosts with the Splunk Universal Forwarder | Two placements in the [forwarder guide](https://doc.log10x.com/run/input/forwarder/splunkUF/): the engine on each host, where the Log10x add-on on Linux passes the compact events to the Universal Forwarder or a second folder relays them, or the engine beside a heavy forwarder. |
+| Hosts with the Splunk Universal Forwarder | Two placements in the [forwarder guide](https://doc.log10x.com/run/input/forwarder/splunkUF/): on each host, where the Log10x add-on on Linux x86_64 gives compact events to the Universal Forwarder and a second folder relays them on other Linux hosts, or beside a heavy forwarder. |
 
 </details>
 

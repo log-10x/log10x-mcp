@@ -410,7 +410,7 @@ test('Universal Forwarder per host on Splunk Cloud: only the Splunk step and the
     assert.doesNotMatch(text, /\/opt\/splunk\/|:8089|:8088|services\/collector|Admin Config Service|beside the heavy forwarder|HEC on port/);
     const scope = there.notes.filter((n) => n.includes('trial stack'));
     assert.deepEqual(scope, [
-      !o.sampleLog
+      !o.sampleLog && o.route === 'file-relay'
         ? 'The install and the removal of this plan have been run on a Linux host against a Splunk Cloud trial stack of one node.'
         : 'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the forwarder side against a standalone Splunk Enterprise instance.',
     ]);
@@ -489,12 +489,6 @@ test('each placement has a plan for each place Splunk runs', async () => {
   assert.equal(heavy.mode, 'splunk_uf_plan');
   assert.match(heavy.markdown, /# 1\. Create the index tenx_dml, and wineventlog where the stack does not have it\./);
   assert.match(heavy.markdown, /```spl\nindex=wineventlog \(sourcetype=tenx_encoded OR tenx_sourcetype::\*\) _index_earliest=-24h earliest=0\n\| stats count\n```/);
-});
-
-test('the Fluent Bit removal is one command whose branches stand on their own lines', () => {
-  const removal = splunkUfPlanParts(UF)!.teardown.find((s) => s.title === 'Remove Fluent Bit')!.commands[1];
-  assert.match(removal, /^if .*; then\n {2}apt-get .*\nelif .*; then\n {2}dnf .*\nelif .*; then\n {2}yum .*\nelse\n {2}echo .*\nfi$/);
-  assert.equal(spawnSync('bash', ['-n', '-c', removal]).status, 0);
 });
 
 /** The token check as the homepage lifts it out of the entries of a step. */
