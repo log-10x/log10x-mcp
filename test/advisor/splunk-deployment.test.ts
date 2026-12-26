@@ -609,6 +609,18 @@ test('a search in lines is the same search', () => {
   assert.equal(searchLines('index=a | eval x=1, y="p, q" | append [search b | head 1]'), 'index=a\n| eval x=1,\n    y="p, q"\n| append\n    [search b\n    | head 1]');
 });
 
+test('a plan with the result command asks for an app version that has its search', async () => {
+  const kubernetes = await Promise.all(HEC_FORWARDERS.flatMap((f) => [undefined, 'standalone', 'indexer-cluster'].map((splunkDeployment) => plan(f, { splunkDeployment } as never))));
+  const hosts = PER_HOST.flatMap((o) => ([undefined, 'standalone', 'indexer-cluster'] as const).map((splunkDeployment) => splunkUfPlanParts({ ...o, splunkDeployment })!));
+  let seen = 0;
+  for (const { install, verify } of [...kubernetes, ...hosts]) {
+    if (!verify.some((v) => v.commands.some((c) => c.includes('`tenx-result`')))) continue;
+    seen++;
+    assert.match(JSON.stringify(install), /Log10x App package, version 1\.4\.9 or later, from Splunkbase|tenx-for-splunk, version 1\.4\.9 or later, from Splunkbase/);
+  }
+  assert.ok(seen > kubernetes.length, String(seen));
+});
+
 test('self-managed Splunk: the result check has one command, which runs the macro of the app over the range of the page', () => {
   const { commands, expectOutput } = splunkResultProbe({ compactIndex: 'app_compact' });
   assert.deepEqual(commands.filter((c) => !c.startsWith('# ')), [

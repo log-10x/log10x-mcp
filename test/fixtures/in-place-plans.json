@@ -799,7 +799,7 @@
     "commands": [
      "# The Receiver sends each event as a compact event: the id of its template, the text that every event of one kind shares, and the event's own values.",
      "# It sends each template once, as a template record, to the index tenx_dml.",
-     "# 1. Install the Log10x App: download its package, tenx-for-splunk, from Splunkbase, then unpack it and restart Splunk.",
+     "# 1. Install the Log10x App: download its package, tenx-for-splunk, version 1.4.9 or later, from Splunkbase, then unpack it and restart Splunk.",
      "#    Run this as the user that owns Splunk's var folder: Splunk 10 refuses a restart as root.",
      "#    Where systemd runs Splunk, restart its unit in place of the splunk command.",
      "#    Set SPLUNK_HOME first; the command stops when it is not set.",

@@ -71,6 +71,9 @@ export const HEC_ACK_COMMENT = `#    ${HEC_ACK_OFF}`;
 /** The Log10x App's package name on Splunkbase and its folder in Splunk's `etc/apps`. */
 const SPLUNK_APP_PACKAGE = 'tenx-for-splunk';
 
+/** The first version of the Log10x App with the search of the result check. */
+export const RESULT_APP_VERSION = '1.4.9';
+
 /** The exporter's name: a name of its own shares no settings with a `splunk_hec` the release already has. */
 export const COLLECTOR_SPLUNK_EXPORTER = 'splunk_hec/tenx';
 
@@ -238,7 +241,7 @@ function collectorSplunkSide(compactIndex: string): PlanStep[] {
         'since `tx` reads only the indexes that macro names. ' +
         `The app's page shows the rest of its setup: ${SPLUNK_APP_SETUP_URL}`,
       commands: [
-        `# On the Splunk instance. Download the app's package, ${SPLUNK_APP_PACKAGE}, from Splunkbase, then unpack it and restart Splunk.`,
+        `# On the Splunk instance. Download the app's package, ${SPLUNK_APP_PACKAGE}, version ${RESULT_APP_VERSION} or later, from Splunkbase, then unpack it and restart Splunk.`,
         ...SPLUNK_OWNER_COMMENTS,
         `tar -xzf ${SPLUNK_APP_PACKAGE}-<version>.tar.gz -C "\${SPLUNK_HOME:?}/etc/apps" && "$SPLUNK_HOME/bin/splunk" restart`,
         "# In Splunk Web, Settings > Advanced search > Search macros, set the Log10x App's tenx-events macro to:",
