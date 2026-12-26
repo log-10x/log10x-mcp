@@ -169,7 +169,7 @@ test('pipe: the add-on starts with its own restart, before the restart that turn
   assert.match(edit.commands[1], /btool inputs list --debug/);
   assert.match(edit.commands.at(-1)!, /splunk restart$/);
   assert.equal(install.at(-1), edit);
-  assert.match(edit.rationale, /^Lists the forwarder's monitor stanzas and checks that the add-on runs, before you turn off the monitor/);
+  assert.match(edit.rationale, /^Lists the forwarder's monitor stanzas and checks that the add-on runs, before the monitor is turned off/);
   assert.match(edit.commands[3], /echo "The add-on runs\."/);
   assert.equal(edit.commands[4], '# Go on only after the check prints "The add-on runs."');
   const undo = teardown[0].commands[0];

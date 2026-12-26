@@ -12,7 +12,7 @@ import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { splunkUfRecipe } from '../../src/lib/advisor/splunk-uf.js';
+import { heavyForwarderFiles, splunkUfRecipe } from '../../src/lib/advisor/splunk-uf.js';
 import { getWizardSession } from '../../src/lib/discovery/snapshot-store.js';
 import type { PlanStep, VerifyProbe } from '../../src/lib/advisor/types.js';
 
@@ -203,6 +203,10 @@ interface WaitState {
   read: Record<string, string>;
   sent: string;
   spool: Record<string, number>;
+  /** False when the add-on has saved no positions. */
+  positions?: boolean;
+  /** Run the clean-up job in place of the wait, and list the files it leaves. */
+  clean?: boolean;
 }
 
 /** Runs the wait of the removal on such a state, with stand-ins for GNU find and stat. */
@@ -211,16 +215,19 @@ function runWait(o: WaitState) {
   const [rfs, state, bin] = ['rfs', 'state/files', 'bin'].map((d) => join(root, d));
   for (const d of [rfs, join(state, 'spool'), bin]) mkdirSync(d, { recursive: true });
   const script = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
-  script('find', `[[ "$*" == *-mmin* ]] && exit 0\nfor f in ${rfs}/*.ndjson; do s=$(wc -c < "$f"); [ $s -gt 0 ] && echo $s "$f"; done`);
+  script('find', `[[ "$*" == *'-mmin -'* ]] && exit 0\nfor f in ${rfs}/*.ndjson; do echo $(wc -c < "$f") "$f"; done`);
   script('stat', '[ -e "$3" ] && echo $(wc -c < "$3")');
   script('sleep', '[ "$1" = 30 ]');
   for (const [name, size] of Object.entries(o.files)) writeFileSync(join(rfs, name), 'x'.repeat(size));
   for (const [name, size] of Object.entries(o.spool)) writeFileSync(join(state, 'spool', name), 'x'.repeat(size));
   writeFileSync(join(state, 'spool/sent'), `0 1 0 .\n${o.sent}\n`);
   writeFileSync(join(state, 'positions'), ['tenx-positions 1', ...Object.entries(o.read).map(([name, n]) => `69:1 ${n} aa bb ${rfs}/${name}`), ''].join('\n'));
-  const wait = splunkUfRecipe(HF).teardown[1].commands.at(-1)!
+  const here = (text: string) => text
     .replaceAll('/opt/splunk/var/lib/splunk/modinputs/tenx_pipe/files', state)
     .replaceAll('/opt/tenx/rfs', rfs);
+  writeFileSync(`${rfs}.sh`, here(heavyForwarderFiles(HF).script.contents));
+  if (o.positions === false) rmSync(join(state, 'positions'));
+  const wait = o.clean ? `sh ${rfs}.sh clean 60; ls ${rfs}` : here(splunkUfRecipe(HF).teardown[1].commands.at(-1)!);
   const r = spawnSync('bash', ['-c', wait], { encoding: 'utf8', timeout: 60000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
   rmSync(root, { recursive: true, force: true });
   return r;
@@ -249,6 +256,45 @@ test('heavy forwarder: the wait of the removal ends when every file is read and 
     assert.equal(r.status, 1, r.stdout + r.stderr);
     assert.match(r.stdout, /Still waiting after 30 minutes/);
     assert.match(r.stdout, left);
+  }
+});
+
+test('heavy forwarder: the clean-up deletes only the files the add-on has read to the end', () => {
+  const state: WaitState = {
+    files: { 'read.ndjson': 30, 'b c.ndjson': 40, 'part.ndjson': 50, 'new.ndjson': 60, 'empty.ndjson': 0 },
+    read: { 'read.ndjson': '30!', 'b c.ndjson': '40', 'part.ndjson': '20' },
+    sent: '9 1 50 .', spool: { events: 50 }, clean: true,
+  };
+  assert.equal(runWait(state).stdout, 'new.ndjson\npart.ndjson\n');
+  const none = runWait({ ...state, positions: false }).stdout;
+  assert.match(none, /^Cannot read .*positions, so no file counts as read\.\n/);
+  assert.equal(none.match(/\.ndjson/g)!.length, 5);
+  const wait = runWait({ ...state, clean: false, positions: false });
+  assert.equal(wait.status, 1);
+});
+
+test('heavy forwarder: the route names the index the events have, and main covers events sent with no index', () => {
+  const route = (compactIndex: string) => heavyForwarderFiles({ ...HF, compactIndex }).transforms.contents;
+  assert.match(route('main'), /=if\(\(index=="main" OR index=="default"\) AND isnull\(tenx_sourcetype\)/);
+  assert.match(route('wineventlog'), /=if\(index=="wineventlog" AND isnull\(tenx_sourcetype\)/);
+});
+
+test('heavy forwarder: the shown commands carry the index check, the offline download, the pause and the end of the wait', () => {
+  const parts = splunkUfRecipe(HF);
+  const shown = commands(parts.install).join('\n');
+  assert.match(shown, /tstats count where index=\* sourcetype="XmlWinEventLog" by index/);
+  assert.match(shown, /no outbound route, download the archive on another machine[^\n]*\ncurl /);
+  assert.match(shown, /The macro tells the Log10x App where the compact events are/);
+  for (const cmds of [commands(parts.install.slice(2)), commands(parts.teardown)]) {
+    cmds.forEach((c, i) => { if (c.endsWith('splunk restart')) assert.match(cmds[i - 1], /Every source that passes .* pauses/); });
+  }
+  assert.match(parts.teardown[1].commands.slice(0, 2).join('\n'), /only after it prints:\n#    The add-on has read every file and sent every event\.$/);
+});
+
+test('both plans: no text addresses the reader', () => {
+  for (const o of [HF, { ...HF, splunkDeployment: 'splunk-cloud' }, { placement: 'per-host' }, { placement: 'per-host', sampleLog: true }] as const) {
+    const text = JSON.stringify(splunkUfRecipe(o)).replaceAll('your:original:sourcetype', '').replaceAll('your_logs_index', '');
+    assert.equal(text.match(/.{0,40}\byour?s?\b.{0,40}/i)?.[0], undefined);
   }
 });
 

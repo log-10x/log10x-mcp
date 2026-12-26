@@ -128,10 +128,12 @@ export const NATIVE_RUNTIME_IMAGE = 'log10x/edge-10x:latest';
  * archive entry or a Go module path that points outside its target is
  * refused. 1.1.188: the release carries the Splunk add-on TA-tenx-pipe with the
  * engine inside, which the Universal Forwarder plan installs at the version
- * pinned here. Pinned by index digest.
+ * pinned here. 1.1.189: the add-on starts with no ownership warning from the
+ * splunk command, and skips a file destination record whose event is empty.
+ * Pinned by index digest.
  */
 export const EDGE_MANIFEST_IMAGE =
-  'log10x/edge-10x:1.1.188@sha256:2417145fe6f71906ad012a8823959fb28de5672c6cbca5913d81d2d7cb083449';
+  'log10x/edge-10x:1.1.189@sha256:a3bfdeaed369e61a810c56e45e7f7fb386affb47f44bfa5831c3b35b1e64b36c';
 
 /**
  * The Filebeat image written into manifests: the newest version tag published
@@ -139,7 +141,7 @@ export const EDGE_MANIFEST_IMAGE =
  */
 export const FILEBEAT_MANIFEST_IMAGE = {
   repository: 'log10x/filebeat-10x',
-  tag: '1.1.188-native@sha256:2115c5737ea35dabdd7a0648c936155744a1688bc32ac972eee15c9932a61172',
+  tag: '1.1.189-native@sha256:bdc17c2cb39a6542140db744887f5b30e71cde30fd514aecdba2377c204dd8fd',
 } as const;
 
 /** Aliases accepted by LOG10X_RUNTIME_IMAGE in place of a full image ref. */
