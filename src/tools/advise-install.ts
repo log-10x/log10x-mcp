@@ -90,6 +90,7 @@ import { COLLECTOR_SPLUNK_REFUSED_PROFILES, type CollectorSplunkOptions } from '
 import { splunkHecProfileProblem, type SplunkHecOptions } from '../lib/advisor/splunk-hec-plan.js';
 import { SPLUNK_DEPLOYMENTS, SPLUNK_HEC_CERTIFICATES, type SplunkDeployment, type SplunkHecCertificate } from '../lib/advisor/splunk-deployment.js';
 import {
+  HF_DISK_WARNING,
   SPLUNK_UF_HOST_OS,
   SPLUNK_UF_PLACEMENTS,
   SPLUNK_UF_ROUTES,
@@ -378,20 +379,20 @@ export const adviseInstallSchema = {
         .enum(SPLUNK_UF_PLACEMENTS)
         .optional()
         .describe(
-          'Where Fluent Bit and the Receiver run. **per-host**: on each host, beside the Universal Forwarder, reading the application\'s log file and passing the compact events to the forwarder. ' +
+          'Where events are made compact. **per-host**: on each host, by the Log10x add-on in the Universal Forwarder, which reads the application\'s log file. ' +
             '**heavy-forwarder**: on the host of the heavy forwarder the Universal Forwarders send to, which writes the chosen sourcetype to files and reads the compact events back, so its index-time rules apply first.'
         ),
       route: z
         .enum(SPLUNK_UF_ROUTES)
         .optional()
         .describe(
-          'per-host: how the compact events reach the Universal Forwarder. **pipe** (default): the Log10x add-on on a Linux host gives them to the forwarder directly, with indexer acknowledgement on. ' +
-            '**file-relay**: Fluent Bit writes them to a second folder the forwarder monitors; a Windows host takes this route.'
+          'per-host: how the compact events reach the Universal Forwarder. **pipe** (default): the Log10x add-on on a Linux x86_64 host gives them to the forwarder directly, with no Docker. ' +
+            '**file-relay**: on another Linux host with Docker, Fluent Bit writes them to a second folder the forwarder monitors.'
         ),
       host_os: z
         .enum(SPLUNK_UF_HOST_OS)
         .optional()
-        .describe('The OS of the hosts that run Fluent Bit and the Receiver: the application hosts for per-host, the heavy forwarder\'s host for heavy-forwarder. The wizard writes plans for Linux.'),
+        .describe('The OS of the hosts where events are made compact: the application hosts for per-host, the heavy forwarder\'s host for heavy-forwarder. The wizard writes plans for Linux.'),
       compact_index: z
         .string()
         .regex(/^[a-z0-9_][a-z0-9_-]*$/, 'a Splunk index name')
@@ -565,11 +566,11 @@ const QUESTION_META: Record<QuestionId, { headline: string; answer_field: string
     answer_field: 'logs_namespace',
   },
   'splunk-uf-placement': {
-    headline: 'Splunk Universal Forwarder, Q1: run the Receiver on each host (`per-host`) or beside the heavy forwarder (`heavy-forwarder`)?',
+    headline: 'Splunk Universal Forwarder, Q1: make events compact on each host (`per-host`) or beside the heavy forwarder (`heavy-forwarder`)?',
     answer_field: 'splunk_uf.placement',
   },
   'splunk-uf-host-os': {
-    headline: 'Splunk Universal Forwarder, Q2: do the hosts that run Fluent Bit and the Receiver run Linux or Windows?',
+    headline: 'Splunk Universal Forwarder, Q2: do the hosts where events are made compact run Linux or Windows?',
     answer_field: 'splunk_uf.host_os',
   },
   'splunk-uf-log-path': {
@@ -1077,13 +1078,14 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
       markdown: [
         '# Install wizard: Splunk Universal Forwarder hosts',
         '',
-        'Fluent Bit and the Receiver run in one of two places:',
+        'Events are made compact in one of two places:',
         '',
-        '- **per-host**: on each host, beside its Universal Forwarder. Fluent Bit reads the application\'s log file, ' +
-          'the Receiver compacts each event, and the forwarder sends the compact events. On Linux the Log10x add-on passes them to the forwarder; ' +
-          'with `route: "file-relay"` the forwarder monitors a second folder instead.',
+        '- **per-host**: on each host, in its Universal Forwarder. On Linux x86_64 the Log10x add-on reads the application\'s log file ' +
+          'and gives compact events to the forwarder, which sends them. ' +
+          'Another Linux host takes `route: "file-relay"`, where containers write the compact events to a second folder the forwarder monitors.',
         '- **heavy-forwarder**: on the host of the heavy forwarder the Universal Forwarders send to. ' +
-          'The heavy forwarder writes the chosen sourcetype to files and reads the compact events back, so its masks, filters and index routes apply first.',
+          'The heavy forwarder writes the chosen sourcetype to files and reads the compact events back, so its masks, filters and index routes apply first. ' +
+          HF_DISK_WARNING,
         '',
         `Docs: ${SPLUNK_UF_DOC_URL}`,
         '',
@@ -1095,8 +1097,8 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
         choices: [
           {
             value: 'per-host',
-            label: 'On each host, beside the Universal Forwarder',
-            details: 'Each host runs Docker with Fluent Bit and the Receiver. The heavy forwarder\'s index-time rules do not apply to compact events.',
+            label: 'On each host, in the Universal Forwarder',
+            details: 'Each Linux x86_64 host takes the Log10x add-on, which needs no Docker. The heavy forwarder\'s index-time rules do not apply to compact events.',
           },
           {
             value: 'heavy-forwarder',
@@ -1118,7 +1120,7 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
       markdown: [
         '# Install wizard: the host OS',
         '',
-        `Fluent Bit and the Receiver run on ${where}. Which OS do they run?`,
+        `Events are made compact on ${where}. Which OS do they run?`,
         '',
         `Re-invoke \`log10x_advise_install\` with \`snapshot_id: "${snapshotId}"\` and \`splunk_uf: { host_os: "linux" }\` or \`splunk_uf: { host_os: "windows" }\`.`,
       ].join('\n'),
@@ -1126,7 +1128,7 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
         type: 'single-choice',
         answer_field: 'splunk_uf.host_os',
         choices: [
-          { value: 'linux', label: 'Linux', recommended: true, details: 'The wizard writes the files and commands for Linux hosts with Docker.' },
+          { value: 'linux', label: 'Linux', recommended: true, details: uf.placement === 'per-host' ? 'The wizard writes the files and commands for the Log10x add-on on Linux x86_64.' : 'The wizard writes the files and commands for a Linux host with Docker.' },
           { value: 'windows', label: 'Windows', details: 'The wizard links the docs page for Windows hosts and writes no files.' },
         ],
       },
@@ -1158,7 +1160,7 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
   else if (!parts) {
     blockers.push(
       placement === 'per-host'
-        ? `A Windows host takes the file relay, because the Log10x add-on runs on Linux hosts only: the wizard writes no files for Windows, so follow the docs page: ${SPLUNK_UF_FILE_RELAY_DOC_URL}`
+        ? `The Log10x add-on runs on Linux only, so events of Windows hosts are made compact on a Linux heavy forwarder that receives them. The wizard writes no files for Windows hosts; follow the docs page: ${SPLUNK_UF_FILE_RELAY_DOC_URL} ${HF_DISK_WARNING}`
         : `The wizard writes the plan for Linux hosts. For Windows hosts, follow the docs page: ${url}`
     );
   }
@@ -1178,7 +1180,7 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
     blockers,
   };
   const action: AdviseAction = args.action ?? 'all';
-  const title = `# Install plan: ${placement === 'per-host' ? 'Receiver on each Universal Forwarder host' : 'Receiver beside a heavy forwarder'}`;
+  const title = `# Install plan: ${placement === 'per-host' ? 'Compact events on each Universal Forwarder host' : 'Receiver beside a heavy forwarder'}`;
   const markdown = parts ? renderPlan(plan, action, title) : [title, '', blockers.join('\n')].join('\n');
   return wizardReturn({
     ...buildPlanSummary(plan, action),
@@ -1204,7 +1206,7 @@ const PER_HOST_VALUES: SplunkUfValue[] = [
     id: 'splunk-uf-log-path',
     field: 'log_path',
     heading: 'the log file',
-    text: 'Which log file does Fluent Bit read on each host? Give its absolute path. The forwarder stops sending it raw and sends its compact events instead.',
+    text: 'Which log file do the hosts write? Give its absolute path. The forwarder stops sending it raw and sends its compact events instead.',
     example: '/var/log/shop/shop.log',
   },
   {
