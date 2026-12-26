@@ -270,8 +270,8 @@ test('advise_install: Windows hosts get the docs link and no files', async () =>
     assert.equal(plan.install_step_count, 0);
     assert.equal(plan.install_file_count, 0);
     assert.equal(plan.blockers.length, 1);
-    assert.match(plan.blockers[0], /Linux hosts/);
-    if (placement === 'per-host') assert.match(plan.blockers[0], /^A Windows host takes the file relay, because the Log10x add-on runs on Linux hosts only/);
+    if (placement === 'heavy-forwarder') assert.match(plan.blockers[0], /Linux hosts/);
+    else assert.match(plan.blockers[0], /^The Log10x add-on runs on Linux only, .* does not write the events and does not report it\.$/);
     assert.ok(plan.blockers[0].includes(placement === 'per-host' ? SPLUNK_UF_DOC_URL : SPLUNK_UF_HF_DOC_URL));
     assert.doesNotMatch(String(plan.markdown), /```/);
   }

@@ -126,10 +126,12 @@ export const NATIVE_RUNTIME_IMAGE = 'log10x/edge-10x:latest';
  * the fields listed in compactFieldsNamed as `Name=value`, eight Windows
  * fields by default, which the Log10x App reads from version 1.4.8, and an
  * archive entry or a Go module path that points outside its target is
- * refused. Pinned by index digest.
+ * refused. 1.1.188: the release carries the Splunk add-on TA-tenx-pipe with the
+ * engine inside, which the Universal Forwarder plan installs at the version
+ * pinned here. Pinned by index digest.
  */
 export const EDGE_MANIFEST_IMAGE =
-  'log10x/edge-10x:1.1.187@sha256:97e68644ab3e2d24e9643951d130fd5bde537b65b1011ccd4a4d307c38038130';
+  'log10x/edge-10x:1.1.188@sha256:2417145fe6f71906ad012a8823959fb28de5672c6cbca5913d81d2d7cb083449';
 
 /**
  * The Filebeat image written into manifests: the newest version tag published
@@ -137,7 +139,7 @@ export const EDGE_MANIFEST_IMAGE =
  */
 export const FILEBEAT_MANIFEST_IMAGE = {
   repository: 'log10x/filebeat-10x',
-  tag: '1.1.187-native@sha256:c14e4bbee93c09cd8f075792ade94f096ecd318c3e34a01a8c668826d5735feb',
+  tag: '1.1.188-native@sha256:2115c5737ea35dabdd7a0648c936155744a1688bc32ac972eee15c9932a61172',
 } as const;
 
 /** Aliases accepted by LOG10X_RUNTIME_IMAGE in place of a full image ref. */

@@ -343,7 +343,10 @@ test('both plans: host restarts run as the owner of the Splunk files, and a logi
     const parts = splunkUfRecipe(o);
     const steps = [...parts.install, ...parts.teardown];
     for (const c of steps.flatMap((s) => s.commands)) {
-      if (/bin\/splunk restart/.test(c) && !c.startsWith('#')) assert.match(c, /^sudo -H -u "\$\(stat -c %U \/opt\/splunk(forwarder)?\/var\)" /);
+      if (!/bin\/splunk restart/.test(c) || c.startsWith('#')) continue;
+      // The commands of the add-on's plan all run as that user.
+      if ('route' in o && o.route === 'pipe') assert.equal(c, '/opt/splunkforwarder/bin/splunk restart');
+      else assert.match(c, /^sudo -H -u "\$\(stat -c %U \/opt\/splunk(forwarder)?\/var\)" /);
     }
     for (const b of steps.flatMap((s) => [s.commands, ...(s.commandGroups ?? []).map((g) => g.commands)])) {
       const asks = b.findIndex((c) => /splunk ((install|remove) app|search|login) |curl .*-u |\bread -r/.test(c) && !c.startsWith('#'));
@@ -352,11 +355,12 @@ test('both plans: host restarts run as the owner of the Splunk files, and a logi
   }
 });
 
-test('both plans: the commands introduce the Receiver, set the macro and explain tx without the rationale', () => {
+test('both plans: the commands introduce what makes events compact, set the macro and explain tx without the rationale', () => {
   for (const placement of ['per-host', 'heavy-forwarder'] as const) {
     const parts = splunkUfRecipe({ placement, logPath: '/srv/shop/logs/shop.log', compactIndex: 'shop_compact', sourcetype: 'shop:app' });
     const shown = parts.install.flatMap((s) => [...s.commands, ...(s.commandGroups ?? []).flatMap((g) => g.commands)]).join('\n');
-    assert.equal(shown.indexOf('Receiver'), shown.indexOf('The Log10x Receiver, a container') + 'The Log10x '.length, placement);
+    const [name, intro] = placement === 'per-host' ? ['add-on', 'The Log10x add-on in the Universal Forwarder'] : ['Receiver', 'The Log10x Receiver, a container'];
+    assert.equal(shown.indexOf(name), shown.indexOf(intro) + 'The Log10x '.length, placement);
     const head = parts.install[0].commandGroups!.at(-1)!;
     assert.equal(head.label, 'Search head, or the standalone instance');
     const text = head.commands.join('\n');
