@@ -26,14 +26,8 @@ const PH_INPUTS = "[monitor:///var/log/tenx/app.log]\nsource = /var/log/app/app.
 const HF_OUTPUTS = "[rfs:tenx]\npath = file:///opt/tenx/rfs\nformat = ndjson\ncompression = none\npartitionBy = day, sourcetype\nbatchTimeout = 5\nfs.timeBeforeClosingFileSecs = 30\n";
 const HF_PROPS = "[XmlWinEventLog]\nTRANSFORMS-zzz_tenx = tenx_route_file\n";
 const HF_TRANSFORMS = "[tenx_route_file]\nINGEST_EVAL = $pd:_destinationKey$=if(index==\"<index>\" AND isnull(tenx_sourcetype), \"rfs:tenx\", null())\n";
-const HF_FLUENT_BIT = "[SERVICE]\n    Flush                      1\n    Parsers_File               /fluent-bit/etc/parsers.conf\n    HTTP_Server                On\n    HTTP_Port                  2020\n    storage.path               /opt/tenx/fluent-bit-state/storage\n    storage.sync               normal\n    storage.backlog.mem_limit  16M\n\n[INPUT]\n    Name               tail\n    Path               /opt/tenx/rfs/*/*/*/sourcetype=XmlWinEventLog/*.ndjson\n    Tag                rfs.win.*\n    Parser             json\n    Read_from_Head     true\n    Refresh_Interval   1\n    Buffer_Chunk_Size  64k\n    Buffer_Max_Size    4M\n    DB                 /opt/tenx/fluent-bit-state/tail_win.db\n    Mem_Buf_Limit      16MB\n    storage.type       filesystem\n\n[OUTPUT]\n    Name         forward\n    Match        rfs.win.*\n    Host         127.0.0.1\n    Port         24224\n    Retry_Limit  False\n";
-const HF_PARSERS = "[PARSER]\n    Name    json\n    Format  json\n";
-const HF_FLUENT_BIT_BACK = "[SERVICE]\n    Flush                      1\n    HTTP_Server                On\n    HTTP_Port                  2021\n    storage.path               /opt/tenx/fluent-bit-state/storage-back\n    storage.sync               normal\n    storage.backlog.mem_limit  16M\n\n[INPUT]\n    Name          forward\n    Listen        0.0.0.0\n    Port          24225\n    Tag_Prefix    tenx.\n    storage.type  filesystem\n\n[OUTPUT]\n    Name         file\n    Match        tenx.rfs.win.*\n    Path         /opt/tenx/compact/events/win\n    Format       plain\n    Mkdir        On\n    Retry_Limit  False\n\n[OUTPUT]\n    Name         file\n    Match        tenx.tenx-template\n    Path         /opt/tenx/compact/templates\n    File         templates.ndjson\n    Format       plain\n    Mkdir        On\n    Retry_Limit  False\n";
-const HF_MKDIR = "mkdir -p /opt/tenx/fluent-bit-state /opt/tenx/compact/events/win /opt/tenx/compact/templates\n";
-const HF_DOCKER_RUN = "docker run -d --name tenx-fluentbit-back \\\n  -v /opt/tenx/fluent-bit-back:/fluent-bit/etc:ro -v /opt/tenx/fluent-bit-state:/opt/tenx/fluent-bit-state \\\n  -v /opt/tenx/compact:/opt/tenx/compact fluent/fluent-bit:5.1.5\ndocker run -d --name tenx-receiver-win --network container:tenx-fluentbit-back log10x/edge-10x:1.1.183 \\\n  @run/input/forwarder/fluentbit @apps/receiver receiverOptimize true varMaxRecurIndexes 0 timestampZone UTC \\\n  timestampMaxPerObject 1 groupJoinLines false fluentbitInputPort 24224 fluentbitOutputHost 127.0.0.1 \\\n  fluentbitOutputPort 24225 fluentbitInputMessageField event @run/fields/windows-security-xml.yaml\ndocker run -d --name tenx-fluentbit --network container:tenx-fluentbit-back \\\n  -v /opt/tenx/fluent-bit:/fluent-bit/etc:ro -v /opt/tenx/fluent-bit-state:/opt/tenx/fluent-bit-state \\\n  -v /opt/tenx/rfs:/opt/tenx/rfs:ro fluent/fluent-bit:5.1.5\n";
-const HF_INPUTS = "[monitor:///opt/tenx/compact/events/win]\nsourcetype = tenx_encoded\nindex = <index>\ncrcSalt = <SOURCE>\n\n[monitor:///opt/tenx/compact/templates]\nsourcetype = tenx_dml_raw_json\nindex = tenx_dml\ncrcSalt = <SOURCE>\n";
-// The clean-up script, which stops with a message when Splunk refuses the login.
-const HF_COMPACT_CLEAN = "status=$(curl -skf -K /opt/tenx/splunk-auth \"https://localhost:8089/services/admin/inputstatus/TailingProcessor:FileStatus?output_mode=json\") || {\n  m=\"The clean-up deleted nothing: Splunk refused the login in /opt/tenx/splunk-auth or did not answer on port 8089.\"\n  echo \"$m\" >&2\n  logger -t tenx-compact-clean \"$m\" 2>/dev/null\n  exit 1\n}\nprintf '%s' \"$status\" | python3 -c 'import json, os, sys\nfor path, status in json.load(sys.stdin)[\"entry\"][0][\"content\"][\"inputs\"].items():\n    if (status.get(\"type\") in (\"open file\", \"finished reading\", \"done reading (batch)\") and os.path.isfile(path)\n            and status.get(\"file position\") == os.path.getsize(path)):\n        print(path)' > /opt/tenx/compact-finished.txt\nfind /opt/tenx/compact -type f -mmin +\"$MINUTES\" | grep -Fx -f /opt/tenx/compact-finished.txt |\n  while read -r f; do rm -f \"$f\"; done\n";
+const HF_INPUTS = "[tenx_pipe://templates]\ndisabled = 0\n\n[tenx_pipe://files]\nformat = rfs\nindex = <index>\n";
+const HF_CRON = "*/10 * * * * root find /opt/tenx/rfs -name '*.ndjson' -mmin +<minutes> -delete\n";
 
 
 const DOCS_IMAGE = 'log10x/edge-10x:1.1.183';
@@ -109,39 +103,17 @@ test('heavy forwarder files: with the recipe values they equal the recipe blocks
   assert.equal(f.outputs.contents, HF_OUTPUTS);
   assert.equal(f.transforms.contents, HF_TRANSFORMS);
   assert.equal(f.inputs.contents, HF_INPUTS);
-  assert.equal(f.fluentBit.contents, HF_FLUENT_BIT);
-  assert.equal(f.parsers.contents, HF_PARSERS);
-  assert.equal(f.fluentBitBack.contents, HF_FLUENT_BIT_BACK);
-  assert.equal(f.cleanScript.contents, HF_COMPACT_CLEAN);
-  // The recipe's step 6: a Windows forwarder's sourcetype takes the same line.
+  // A Windows forwarder's sourcetype takes the same line.
   assert.equal(f.props.contents, HF_PROPS + '\n[XmlWinEventLog:Security]\nTRANSFORMS-zzz_tenx = tenx_route_file\n');
-  assert.equal(f.cron.contents, "*/10 * * * * root find /opt/tenx/rfs -name '*.ndjson' -mmin +1440 -delete\n*/10 * * * * root MINUTES=1440 sh /opt/tenx/compact-clean.sh\n");
+  assert.equal(f.cron.contents, HF_CRON.replace('<minutes>', '1440'));
 });
 
-test('heavy forwarder plan: the mkdir and the three containers are the recipe commands on the pinned image', () => {
-  const parts = splunkUfRecipe({ placement: 'heavy-forwarder', fieldProfile: 'windows-security-xml' });
-  const cmds = commands(parts.install);
-  const mkdir = words(cmds.find((c) => c.startsWith('mkdir -p /opt/tenx/'))!);
-  for (const d of words(HF_MKDIR).slice(2)) assert.ok(mkdir.includes(d), d);
-  const runs = cmds.filter((c) => c.startsWith('docker run'));
-  const docs = HF_DOCKER_RUN.split(/\n(?=docker run)/);
-  assert.equal(runs.length, docs.length);
-  for (let i = 0; i < runs.length; i++) {
-    assert.deepEqual(words(runs[i]), words(docs[i].replace(DOCS_IMAGE, EDGE_MANIFEST_IMAGE)));
-  }
-});
-
-test('heavy forwarder files: a sourcetype and index fill the route, the tail, the tag and the folder', () => {
-  const f = heavyForwarderFiles({ sourcetype: 'aws:cloudtrail', compactIndex: 'cloudtrail', cleanupMinutes: 90 });
+test('heavy forwarder files: the values fill the route, the stanza and the clean-up job', () => {
+  const f = heavyForwarderFiles({ sourcetype: 'aws:cloudtrail', compactIndex: 'cloudtrail', cleanupMinutes: 90, fieldProfile: 'windows-security-xml' });
   assert.equal(f.props.contents, '[aws:cloudtrail]\nTRANSFORMS-zzz_tenx = tenx_route_file\n');
   assert.equal(f.transforms.contents, HF_TRANSFORMS.replace('<index>', 'cloudtrail'));
-  assert.equal(f.inputs.contents, HF_INPUTS.replace('events/win', 'events/aws-cloudtrail').replace('<index>', 'cloudtrail'));
-  assert.equal(
-    f.fluentBit.contents,
-    HF_FLUENT_BIT.replace('sourcetype=XmlWinEventLog', 'sourcetype=aws*cloudtrail').replaceAll('rfs.win.*', 'rfs.aws-cloudtrail.*').replace('tail_win.db', 'tail_aws-cloudtrail.db'),
-  );
-  assert.equal(f.fluentBitBack.contents, HF_FLUENT_BIT_BACK.replace('tenx.rfs.win.*', 'tenx.rfs.aws-cloudtrail.*').replace('events/win', 'events/aws-cloudtrail'));
-  assert.match(f.cron.contents, /-mmin \+90 -delete\n.*MINUTES=90 /);
+  assert.equal(f.inputs.contents, `${HF_INPUTS.replace('<index>', 'cloudtrail')}fields = windows-security-xml\n`);
+  assert.equal(f.cron.contents, HF_CRON.replace('<minutes>', '90'));
 });
 
 // The Log10x App's [tenx-relay-line] rewrites a line Fluent Bit wrote with `Format out_file`
@@ -149,17 +121,12 @@ test('heavy forwarder files: a sourcetype and index fill the route, the tail, th
 // splunk-app tenx-for-splunk/default/transforms.conf:
 const RELAY_LINE = /^[^{\s]\S*?: \[(\d+)\.(\d{6})\d{3}, \{([\s\S]+)\}\]$/;
 
-test('relay lines: neither placement writes the out_file form, so the app reads each line as written', () => {
+test('relay lines: the file relay does not write the out_file form, so the app reads each line as written', () => {
   const ph = perHostFiles();
   // Per host: the compact text alone, one event per line, outside the folder the app's unwrap rules read.
   assert.match(ph.back.contents, /Format\s+template\n\s+Template\s+\{log\}\n/);
   assert.doesNotMatch(ph.back.contents, /out_file/);
   assert.doesNotMatch(ph.inputs.contents, /\/opt\/tenx\/compact\/events\//);
-  // Beside a heavy forwarder: one JSON object per line under /opt/tenx/compact/events/, which
-  // [tenx-record-unwrap] reads; a line that starts with "{" is never taken by the relay rule.
-  const hf = heavyForwarderFiles();
-  assert.match(hf.fluentBitBack.contents, /Path\s+\/opt\/tenx\/compact\/events\/win\n\s+Format\s+plain\n/);
-  assert.doesNotMatch(hf.fluentBitBack.contents, /out_file/);
   for (const line of [
     '~(Ab3dE5fG7h 1797825032123 shop cart',
     '{"time":1797825032.123456,"event":"~(Ab3dE5fG7h 1797825032123","host":"dc1","source":"XmlWinEventLog:Security","sourcetype":"XmlWinEventLog","index":"win"}',
@@ -175,15 +142,13 @@ test('placements: every placement returns its plan parts, and its recipe links i
   assert.ok(splunkUfRecipe({ placement: 'heavy-forwarder' }).notes[0].includes(SPLUNK_UF_HF_DOC_URL));
 });
 
-test('plans: verify and teardown name the same containers the install starts', () => {
-  for (const placement of SPLUNK_UF_PLACEMENTS) {
-    const parts = splunkUfRecipe({ placement, route: 'file-relay' });
-    const started = commands(parts.install)
-      .filter((c) => c.startsWith('docker run'))
-      .map((c) => /--name (\S+)/.exec(c)![1]);
-    const removed = commands(parts.teardown).find((c) => c.startsWith('docker rm -f'))!.split(/\s+/).slice(3);
-    assert.deepEqual([...removed].sort(), [...started].sort(), placement);
-  }
+test('file relay: verify and teardown name the same containers the install starts', () => {
+  const parts = splunkUfRecipe({ placement: 'per-host', route: 'file-relay' });
+  const started = commands(parts.install)
+    .filter((c) => c.startsWith('docker run'))
+    .map((c) => /--name (\S+)/.exec(c)![1]);
+  const removed = commands(parts.teardown).find((c) => c.startsWith('docker rm -f'))!.split(/\s+/).slice(3);
+  assert.deepEqual([...removed].sort(), [...started].sort());
 });
 
 // ── The wizard path ──
@@ -224,7 +189,7 @@ function linuxPlan(plan: Record<string, any>, placement: string): string {
   return md;
 }
 
-test('advise_install: the heavy-forwarder plan fills the route, the Receiver and the clean-up minutes', async () => {
+test('advise_install: the heavy-forwarder plan fills the route, the add-on and the clean-up minutes', async () => {
   const q1 = await advise({ forwarder: 'splunk-uf', splunk_uf: { placement: 'heavy-forwarder' } });
   assertHostOsQuestion(q1);
   const plan = await advise({
@@ -239,14 +204,12 @@ test('advise_install: the heavy-forwarder plan fills the route, the Receiver and
   });
   const md = linuxPlan(plan, 'heavy-forwarder');
   assert.match(md, /INGEST_EVAL = \$pd:_destinationKey\$=if\(index=="wineventlog" AND isnull\(tenx_sourcetype\), "rfs:tenx", null\(\)\)/);
-  assert.match(md, /\[monitor:\/\/\/opt\/tenx\/compact\/events\/win\]\nsourcetype = tenx_encoded\nindex = wineventlog\n/);
-  assert.match(md, /groupJoinLines false fluentbitInputPort 24224 fluentbitOutputHost 127\.0\.0\.1 fluentbitOutputPort 24225 fluentbitInputMessageField event @run\/fields\/windows-security-xml\.yaml/);
-  assert.match(md, /-mmin \+120 -delete\n\*\/10 \* \* \* \* root MINUTES=120 sh \/opt\/tenx\/compact-clean\.sh\n/);
-  assert.ok(md.includes(EDGE_MANIFEST_IMAGE));
+  assert.match(md, /\[tenx_pipe:\/\/files\]\nformat = rfs\nindex = wineventlog\nfields = windows-security-xml\n/);
+  assert.match(md, /-mmin \+120 -delete\n/);
   assert.ok(md.includes(SPLUNK_UF_HF_DOC_URL));
   assert.match(md, /Log10x App package, version 1\.4\.8 or later, from Splunkbase/);
-  assert.equal(plan.install_step_count, 6);
-  assert.equal(plan.install_file_count, 11);
+  assert.equal(plan.install_step_count, 5);
+  assert.equal(plan.install_file_count, 7);
 });
 
 test('advise_install: the plan keeps answers across calls and fills the per-host values', async () => {
@@ -270,7 +233,7 @@ test('advise_install: Windows hosts get the docs link and no files', async () =>
     assert.equal(plan.install_step_count, 0);
     assert.equal(plan.install_file_count, 0);
     assert.equal(plan.blockers.length, 1);
-    if (placement === 'heavy-forwarder') assert.match(plan.blockers[0], /Linux hosts/);
+    if (placement === 'heavy-forwarder') assert.match(plan.blockers[0], /^The Log10x add-on runs on Linux x86_64 only, so there is no plan for a heavy forwarder on Windows or on another processor\./);
     else assert.match(plan.blockers[0], /^The Log10x add-on runs on Linux only, .* does not write the events and does not report it\.$/);
     assert.ok(plan.blockers[0].includes(placement === 'per-host' ? SPLUNK_UF_DOC_URL : SPLUNK_UF_HF_DOC_URL));
     assert.doesNotMatch(String(plan.markdown), /```/);
