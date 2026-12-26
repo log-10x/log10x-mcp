@@ -453,11 +453,11 @@ test('heavy forwarder on Splunk Cloud: only the Splunk step and the checks in Sp
       assert.deepEqual(v.commands, []);
       const search = oneLine(v.webSearches![0].search);
       const [, spl] = /^\S+ search '(.*)' -earliest_time 0$/.exec(today.verify[i].commands[0])!;
-      assert.ok(search.includes(' earliest=0 '));
+      assert.match(search, / earliest=0( |$)/);
       assert.equal(search.replace(' earliest=0', ''), spl);
       return true;
     });
-    assert.deepEqual(inWeb.map((v) => v.name), ['compact events', 'expansion']);
+    assert.deepEqual(inWeb.map((v) => v.name), ['template records', 'compact events', 'expansion']);
   }
 });
 
@@ -469,8 +469,8 @@ test('heavy forwarder on Splunk Cloud: every management port is that of its own 
   const outputs = plan.install.flatMap((s) => s.files ?? []).filter((f) => f.path.endsWith('outputs.conf'));
   assert.equal(outputs.length, 1);
   assert.doesNotMatch(outputs[0].contents, /tcpout/);
-  assert.ok(plan.notes.includes('This plan has been run with one heavy forwarder against a Splunk Cloud trial stack of one node.'));
-  assert.match(plan.notes.join('\n'), /is the heavy forwarder's own, for its management port on localhost\. The plan never asks for a login of the stack\./);
+  assert.ok(plan.notes.includes('The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the heavy forwarder side against a standalone Splunk Enterprise instance.'));
+  assert.match(plan.notes.join('\n'), /is the heavy forwarder's own\. The plan never asks for a login of the stack\./);
 });
 
 test('each placement has a plan for each place Splunk runs', async () => {

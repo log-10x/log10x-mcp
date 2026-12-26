@@ -91,10 +91,11 @@ import { splunkHecProfileProblem, type SplunkHecOptions } from '../lib/advisor/s
 import { SPLUNK_DEPLOYMENTS, SPLUNK_HEC_CERTIFICATES, type SplunkDeployment, type SplunkHecCertificate } from '../lib/advisor/splunk-deployment.js';
 import {
   HF_DISK_WARNING,
+  HF_OTHER_HOSTS,
   SPLUNK_UF_HOST_OS,
   SPLUNK_UF_PLACEMENTS,
   SPLUNK_UF_ROUTES,
-  SPLUNK_UF_FILE_RELAY_DOC_URL,
+  SPLUNK_UF_HF_DOC_URL,
   SPLUNK_UF_DOC_URL,
   perHostLogPathProblem,
   splunkIndexProblem,
@@ -380,7 +381,7 @@ export const adviseInstallSchema = {
         .optional()
         .describe(
           'Where events are made compact. **per-host**: on each host, by the Log10x add-on in the Universal Forwarder, which reads the application\'s log file. ' +
-            '**heavy-forwarder**: on the host of the heavy forwarder the Universal Forwarders send to, which writes the chosen sourcetype to files and reads the compact events back, so its index-time rules apply first.'
+            '**heavy-forwarder**: on the Linux x86_64 heavy forwarder the Universal Forwarders send to, which writes the chosen sourcetype to files for the Log10x add-on; masks, `nullQueue` filters and index routing set for the sourcetype apply first.'
         ),
       route: z
         .enum(SPLUNK_UF_ROUTES)
@@ -402,7 +403,7 @@ export const adviseInstallSchema = {
         .string()
         .regex(/^[A-Za-z0-9_][A-Za-z0-9_:.-]*$/, 'a Splunk sourcetype')
         .optional()
-        .describe('per-host: the sourcetype the events have when sent raw, such as `aws:cloudtrail`. heavy-forwarder: the sourcetype routed to the Receiver, such as `XmlWinEventLog`.'),
+        .describe('per-host: the sourcetype the events have when sent raw, such as `aws:cloudtrail`. heavy-forwarder: the sourcetype routed to the Log10x add-on, such as `XmlWinEventLog`.'),
       log_path: z
         .string()
         .regex(/^\/[A-Za-z0-9_.\/-]*[A-Za-z0-9_.-]$/, 'an absolute file path')
@@ -417,7 +418,7 @@ export const adviseInstallSchema = {
         .int()
         .min(10)
         .optional()
-        .describe('heavy-forwarder: minutes a read file stays before the clean-up jobs delete it. Default 1440.'),
+        .describe('heavy-forwarder: minutes an event file stays before the clean-up job deletes it. Default 1440.'),
     })
     .optional()
     .describe('With `forwarder: "splunk-uf"`: the placement, the host OS and the Splunk values the plan fills in. On Linux the wizard asks for the values the placement still needs: the log path, the index and the sourcetype for per-host; the sourcetype and its index for heavy-forwarder. Refused with another forwarder.'),
@@ -566,7 +567,7 @@ const QUESTION_META: Record<QuestionId, { headline: string; answer_field: string
     answer_field: 'logs_namespace',
   },
   'splunk-uf-placement': {
-    headline: 'Splunk Universal Forwarder, Q1: make events compact on each host (`per-host`) or beside the heavy forwarder (`heavy-forwarder`)?',
+    headline: 'Splunk Universal Forwarder, Q1: make events compact on each host (`per-host`) or on the heavy forwarder (`heavy-forwarder`)?',
     answer_field: 'splunk_uf.placement',
   },
   'splunk-uf-host-os': {
@@ -586,7 +587,7 @@ const QUESTION_META: Record<QuestionId, { headline: string; answer_field: string
     answer_field: 'splunk_uf.sourcetype',
   },
   'splunk-uf-hf-sourcetype': {
-    headline: 'Splunk Universal Forwarder, Q3: the sourcetype the heavy forwarder routes to the Receiver.',
+    headline: 'Splunk Universal Forwarder, Q3: the sourcetype the heavy forwarder routes to the Log10x add-on.',
     answer_field: 'splunk_uf.sourcetype',
   },
   'splunk-uf-hf-index': {
@@ -1083,8 +1084,9 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
         '- **per-host**: on each host, in its Universal Forwarder. On Linux x86_64 the Log10x add-on reads the application\'s log file ' +
           'and gives compact events to the forwarder, which sends them. ' +
           'Another Linux host takes `route: "file-relay"`, where containers write the compact events to a second folder the forwarder monitors.',
-        '- **heavy-forwarder**: on the host of the heavy forwarder the Universal Forwarders send to. ' +
-          'The heavy forwarder writes the chosen sourcetype to files and reads the compact events back, so its masks, filters and index routes apply first. ' +
+        '- **heavy-forwarder**: on the Linux x86_64 heavy forwarder the Universal Forwarders send to. ' +
+          'It writes the chosen sourcetype to files, and the Log10x add-on reads them and gives compact events back. ' +
+          'Masks, `nullQueue` filters and index routing set for the sourcetype apply first. ' +
           HF_DISK_WARNING,
         '',
         `Docs: ${SPLUNK_UF_DOC_URL}`,
@@ -1102,8 +1104,8 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
           },
           {
             value: 'heavy-forwarder',
-            label: 'Beside the heavy forwarder',
-            details: 'The heavy forwarder\'s host runs Docker with Fluent Bit and the Receiver. The Universal Forwarders stay as they are.',
+            label: 'On the heavy forwarder',
+            details: 'A heavy forwarder on Linux x86_64 takes the Log10x add-on, which needs no Docker. The Universal Forwarders stay as they are.',
           },
         ],
       },
@@ -1128,8 +1130,8 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
         type: 'single-choice',
         answer_field: 'splunk_uf.host_os',
         choices: [
-          { value: 'linux', label: 'Linux', recommended: true, details: uf.placement === 'per-host' ? 'The wizard writes the files and commands for the Log10x add-on on Linux x86_64.' : 'The wizard writes the files and commands for a Linux host with Docker.' },
-          { value: 'windows', label: 'Windows', details: 'The wizard links the docs page for Windows hosts and writes no files.' },
+          { value: 'linux', label: 'Linux', recommended: true, details: 'The wizard writes the files and commands for the Log10x add-on on Linux x86_64.' },
+          { value: 'windows', label: 'Windows', details: uf.placement === 'per-host' ? 'The wizard links the docs page for Windows hosts and writes no files.' : 'The Log10x add-on does not run on Windows, so the wizard writes no files.' },
         ],
       },
     });
@@ -1160,8 +1162,8 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
   else if (!parts) {
     blockers.push(
       placement === 'per-host'
-        ? `The Log10x add-on runs on Linux only, so events of Windows hosts are made compact on a Linux heavy forwarder that receives them. The wizard writes no files for Windows hosts; follow the docs page: ${SPLUNK_UF_FILE_RELAY_DOC_URL} ${HF_DISK_WARNING}`
-        : `The wizard writes the plan for Linux hosts. For Windows hosts, follow the docs page: ${url}`
+        ? `The Log10x add-on runs on Linux only, so events of Windows hosts are made compact on a Linux x86_64 heavy forwarder that receives them: use the placement \`heavy-forwarder\`. The docs page has the same route: ${SPLUNK_UF_HF_DOC_URL} ${HF_DISK_WARNING}`
+        : `${HF_OTHER_HOSTS} Docs: ${url}`
     );
   }
   const plan: AdvisePlan = {
@@ -1180,7 +1182,7 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
     blockers,
   };
   const action: AdviseAction = args.action ?? 'all';
-  const title = `# Install plan: ${placement === 'per-host' ? 'Compact events on each Universal Forwarder host' : 'Receiver beside a heavy forwarder'}`;
+  const title = `# Install plan: ${placement === 'per-host' ? 'Compact events on each Universal Forwarder host' : 'Compact events on a heavy forwarder'}`;
   const markdown = parts ? renderPlan(plan, action, title) : [title, '', blockers.join('\n')].join('\n');
   return wizardReturn({
     ...buildPlanSummary(plan, action),
@@ -1233,7 +1235,7 @@ const HEAVY_FORWARDER_VALUES: SplunkUfValue[] = [
     id: 'splunk-uf-hf-sourcetype',
     field: 'sourcetype',
     heading: 'the sourcetype to route',
-    text: 'Which sourcetype does the heavy forwarder route to the Receiver?',
+    text: 'Which sourcetype does the heavy forwarder route to the Log10x add-on? Where an add-on on the heavy forwarder renames it, give the name from before the change.',
     example: 'XmlWinEventLog',
   },
   {
