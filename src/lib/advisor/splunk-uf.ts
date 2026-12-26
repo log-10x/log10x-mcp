@@ -161,7 +161,7 @@ export const HF_DISK_WARNING =
 const ADD_ON_INTRO = [
   "# The Log10x add-on in the Universal Forwarder turns each event into a compact event: a short template id and the event's own values.",
   '# A template is the text that all events of one kind share. The add-on sends it as a template record, which goes to the index tenx_dml.',
-  '# Run the Splunk commands below as the user Splunk runs as, and the commands on the host of the Universal Forwarder as the user the forwarder runs as.',
+  '# Run the Splunk commands below as the user Splunk runs as.',
   '# Where systemd runs Splunk, restart its unit, Splunkd or SplunkForwarder, in place of each splunk restart of the plan.',
 ];
 
