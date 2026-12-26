@@ -137,8 +137,10 @@ test('pipe: the sample log adds the download, drops the monitor switch and its c
 test('pipe: the stanzas are those of the docs, and a field profile adds its line', () => {
   const values = { logPath: '/var/log/app/app.log', compactIndex: 'app_compact', sourcetype: 'app:log' };
   const want = DOC_INPUTS.replace('*.log', 'app.log').replace('<original sourcetype>', 'app:log');
-  assert.equal(splunkUf.pipeFiles(values).inputs.contents, want);
-  assert.equal(splunkUf.pipeFiles({ ...values, fieldProfile: 'sysmon' }).inputs.contents, `${want}fields = sysmon\n`);
+  const contents = (o: object) => splunkUf.pipeFiles({ ...values, ...o }).inputs.contents;
+  const note = '# For another log, add a stanza to this file. Writing the file again removes the stanzas it has.\n';
+  assert.equal(contents({}), note + want);
+  assert.equal(contents({ fieldProfile: 'sysmon' }), `${note}${want}fields = sysmon\n`);
 });
 
 test("pipe: a log's stanza is a name the add-on takes, and never that of the template stanza", () => {
@@ -167,6 +169,9 @@ test('pipe: the add-on starts with its own restart, before the restart that turn
   assert.match(edit.commands[1], /btool inputs list --debug/);
   assert.match(edit.commands.at(-1)!, /splunk restart$/);
   assert.equal(install.at(-1), edit);
+  assert.match(edit.rationale, /^Lists the forwarder's monitor stanzas and checks that the add-on runs, before you turn off the monitor/);
+  assert.match(edit.commands[3], /echo "The add-on runs\."/);
+  assert.equal(edit.commands[4], '# Go on only after the check prints "The add-on runs."');
   const undo = teardown[0].commands[0];
   assert.match(undo, /^# In the forwarder's own monitor of .* undo the change/);
   assert.ok(!undo.includes('\n'));
@@ -178,6 +183,11 @@ test('pipe: the blacklist takes the log and its rotated copies alone', () => {
   const re = new RegExp(pattern);
   for (const f of [LOG, `${LOG}.1`, `${LOG}-20261221.gz`, '/var/log/shop/shop.1.log']) assert.match(f, re);
   for (const f of ['/var/log/shop/other.log', `${LOG}.db`, '/var/log/tenx/shop.log']) assert.doesNotMatch(f, re);
+});
+
+test('pipe: the engine check names the stanza it counts', () => {
+  const check = plan(OWN).verify.find((v) => v.name === 'add-on')!;
+  assert.ok(check.question.includes('The count is 1, for the stanza `[tenx_pipe://shop]`. Each further log stanza adds 1, and `[tenx_pipe://templates]` is not counted.'));
 });
 
 test('pipe: the raw count leaves out the compact events, which carry the same source', () => {
@@ -213,13 +223,16 @@ test('hand edit: before and after are the commands around the comments that desc
     }
     assert.match(stop.handEdit!.before[1], /btool inputs list/);
     assert.deepEqual(stop.handEdit!.after, [stop.commands.at(-1)]);
-    assert.match(stop.handEdit!.instruction, /^Set `disabled = 1` in the forwarder's own monitor stanza for `\/var\/log\/shop\/shop\.log`\.$/);
+    const edit = "`disabled = 1` in the forwarder's own monitor stanza for `/var/log/shop/shop.log`.";
+    assert.equal(stop.handEdit!.instruction, route === 'pipe' ? `After the check prints \`The add-on runs.\`, set ${edit}` : `Set ${edit}`);
+    for (const e of [stop, back]) assert.match(e.handEdit!.more, /Where a deployment server manages the monitor, .* `etc\/deployment-apps`/);
+    assert.match(stop.handEdit!.more, /to its `blacklist` instead, after a `\|` when it has one:/);
     assert.equal(back.commands[0], `# ${back.handEdit!.instruction.replace(/`/g, '')}`);
     const changeLine = 'Where the stanza already has a `disabled` line, change that line,';
     assert.ok(stop.handEdit!.more.includes(changeLine) && stop.rationale.includes(changeLine));
     assert.ok(stop.commands.some((c) => c.startsWith(`# In the monitor of ${LOG} itself, set disabled = 1. ${changeLine.replace(/`/g, '')}`)));
     for (const marked of [LOG, 'disabled = 1']) assert.ok(back.handEdit!.instruction.includes(`\`${marked}\``), marked);
-    assert.match(back.handEdit!.more, /the lines written since then are sent again as original events\.$/);
+    assert.match(back.handEdit!.more, /the lines written since then are sent again as original events\.$/m);
     const sample = plan({ ...SAMPLE, route });
     assert.ok([...sample.install, ...sample.teardown].every((s) => s.handEdit === undefined));
   }

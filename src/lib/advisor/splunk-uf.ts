@@ -397,14 +397,19 @@ function rotatedNames(file: string): string {
 /** `splunk add monitor` writes `disabled = false` into the stanza, and of two such lines Splunk applies the later one. */
 const DISABLED_LINE = 'Where the stanza already has a `disabled` line, change that line, because Splunk applies the later of two.';
 
-/** The edit that turns off the forwarder's own monitor of the log, as data beside the commands of its step. */
-function stopMonitorEdit(log: string, pattern: string, around: Pick<HandEdit, 'before' | 'beforeLabel' | 'after'>, more: string[] = []): HandEdit {
+/** Where the monitor is changed when a deployment server manages it: a push replaces the forwarder's copy. */
+const DEPLOYMENT_SERVER_COPY = "Where a deployment server manages the monitor, change the app's copy under `etc/deployment-apps` on that server.";
+const BLACKLIST_EXISTS = 'Where the stanza already has a `blacklist`, put `|` and the pattern at the end of its value, because a monitor stanza takes one.';
+
+/** The edit that turns off the forwarder's own monitor of the log, as data beside the commands of its step. `once` is the condition it waits for. */
+function stopMonitorEdit(log: string, pattern: string, around: Pick<HandEdit, 'before' | 'beforeLabel' | 'after'>, more: string[] = [], once = ''): HandEdit {
   return {
     ...around,
-    instruction: `Set \`disabled = 1\` in the forwarder's own monitor stanza for \`${log}\`.`,
+    instruction: `${once ? `${once}, set` : 'Set'} \`disabled = 1\` in the forwarder's own monitor stanza for \`${log}\`.`,
     more: [
-      `The list shows each stanza beside the file that sets it. ${DISABLED_LINE}`,
-      'Where a stanza for a folder above the log, or one with a wildcard, takes the log together with other files, add this to its `blacklist` instead:',
+      `The list shows the file that sets each stanza. ${DISABLED_LINE}`,
+      DEPLOYMENT_SERVER_COPY,
+      'Where a stanza takes the log together with other files, add this to its `blacklist` instead, after a `|` when it has one:',
       `\`${pattern}\``,
       ...more,
     ].join('\n\n'),
@@ -422,7 +427,7 @@ function returnMonitorEdit(log: string, after: string[], afterLabel: string): Ha
     before: [],
     beforeLabel: '',
     instruction: `In the forwarder's own monitor of \`${log}\`, undo the change that stopped it: remove \`disabled = 1\`, or the pattern added to \`blacklist\`.`,
-    more: 'The stanza is the one the install changed. After its restart, the forwarder reads on from where the monitor stopped, so the lines written since then are sent again as original events.',
+    more: 'The stanza is the one the install changed. After its restart, the forwarder reads on from where the monitor stopped, so the lines written since then are sent again as original events.\n\n' + DEPLOYMENT_SERVER_COPY,
     after,
     afterLabel,
   };
@@ -798,10 +803,12 @@ function pipeStanza(log: string): string {
   return name === 'templates' ? file : name;
 }
 
+const PIPE_SECOND_LOG = '# For another log, add a stanza to this file. Writing the file again removes the stanzas it has.\n';
+
 /** The add-on's local settings: the template stanza and the stanza of the log. */
 export function pipeFiles(opts: Omit<SplunkUfPlanOptions, 'placement'> = {}): { inputs: PlanFile } {
   const { sample, log, index, sourcetype, fieldProfile } = pipeValues(opts);
-  const inputs = `[tenx_pipe://templates]
+  const inputs = `${sample ? '' : PIPE_SECOND_LOG}[tenx_pipe://templates]
 disabled = 0
 
 [tenx_pipe://${pipeStanza(log)}]
@@ -867,31 +874,33 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           {
             title: 'Switch the log to the Log10x add-on',
             rationale:
-              `Turns off the forwarder's own monitor of \`${log}\`, so that Splunk no longer receives the log raw. ` +
-              'The btool command lists every monitor stanza with the file that sets it. ' +
-              'The next command waits until the add-on runs, because the monitor is what sends the log until then. ' +
+              `Lists the forwarder's monitor stanzas and checks that the add-on runs, before you turn off the monitor of \`${log}\`. ` +
+              'The btool command shows each stanza with the file that sets it. ' +
+              'Leave the monitor on until the check prints `The add-on runs.`, because it sends the log until then. ' +
               `Set \`disabled = 1\` on a stanza for the log file itself. ${DISABLED_LINE} ` +
               `A stanza for a folder above it, or a wildcard that matches it, keeps its other files: add \`${blacklist}\` to its \`blacklist\`. The pattern also takes the log's rotated copies named like ${rotatedNames(file)}, with or without \`.gz\`, \`.bz2\` or \`.xz\`. ` +
               'Then restart the forwarder; the add-on reads on from its saved position.',
             commands: [
               ...listAndWait,
+              '# Go on only after the check prints "The add-on runs."',
               `# In the monitor of ${log} itself, set disabled = 1. ${DISABLED_LINE.replace(/`/g, '')}`,
               '# In a monitor of a folder above it, or with a wildcard that matches it, add this pattern to blacklist:',
               `#    ${blacklist}`,
+              ...[BLACKLIST_EXISTS, DEPLOYMENT_SERVER_COPY].map((line) => `# ${line.replace(/`/g, '')}`),
               restart,
             ],
             handEdit: stopMonitorEdit(log, blacklist, {
               before: listAndWait,
               beforeLabel: "List the forwarder's monitor stanzas and check the add-on",
               after: [restart],
-            }),
+            }, [], 'After the check prints `The add-on runs.`'),
           },
         ]),
   ];
   const verify: VerifyProbe[] = [
     {
       name: 'add-on',
-      question: `Does the add-on run its engine? The count is 1, or the number of source stanzas where the add-on has several. When it is 0, the add-on's errors are in \`${UF_HOME}/var/log/splunk/splunkd.log\`, on lines with \`tenx_pipe\`.`,
+      question: `Does the add-on run its engine? The count is 1, for the stanza \`[tenx_pipe://${pipeStanza(log)}]\`. Each further log stanza adds 1, and \`[tenx_pipe://templates]\` is not counted. When the count is 0, the add-on's errors are in \`${UF_HOME}/var/log/splunk/splunkd.log\`, on lines with \`tenx_pipe\`.`,
       commands: ["pgrep -fc '[T]A-tenx-pipe/engine/tenx '"],
       expectOutput: '^[1-9][0-9]*\\s*$',
       timeoutSec: 60,
@@ -952,7 +961,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       ...(sample
         ? [SAMPLE_DATES]
         : [
-            'The plan reads one log file, and each line is one event. Each further source takes its own stanza; `event_start` in a stanza joins the lines of a multi-line event.',
+            'The plan reads one log file, and each line is one event. Each further log takes its own stanza in the same `inputs.conf`; `event_start` in a stanza joins the lines of a multi-line event.',
             'Where a deployment server manages the forwarders, install the add-on in its `deployment-apps` folder and set `restartSplunkd = true` for it in `serverclass.conf`: a push replaces the whole app on the forwarder, `local` included.',
           ]),
       ...(onCloud(opts) ? [...PIPE_CLOUD_NOTES, CLOUD_SCOPE] : []),
@@ -1210,7 +1219,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   const verify: VerifyProbe[] = [
     {
       name: 'add-on',
-      question: `Does the add-on run its engine? The count is 1. When it is 0, the add-on's errors are in \`${HF_HOME}/var/log/splunk/splunkd.log\`, on lines with \`tenx_pipe\`.`,
+      question: `Does the add-on run its engine? The count is 1, for the stanza \`[tenx_pipe://${HF_STANZA}]\`; \`[tenx_pipe://templates]\` is not counted. When the count is 0, the add-on's errors are in \`${HF_HOME}/var/log/splunk/splunkd.log\`, on lines with \`tenx_pipe\`.`,
       commands: [`pgrep -fc '^${HF_HOME}/etc/apps/[T]A-tenx-pipe/engine/tenx '`],
       expectOutput: '^[1-9][0-9]*\\s*$',
       timeoutSec: 60,
@@ -1299,8 +1308,10 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           commands: [
             `rm -rf ${HF_RFS} ${HF_CHECKPOINT}`,
             'rmdir /opt/tenx',
+            '# The engine makes this folder, which is empty while no engine runs:',
+            'rmdir /tmp/tenx',
             '# This prints "nothing left", or the files that remain:',
-            `find /opt/tenx ${HF_CHECKPOINT} 2>/dev/null | grep . || echo "nothing left"`,
+            `find /opt/tenx /tmp/tenx ${HF_CHECKPOINT} 2>/dev/null | grep . || echo "nothing left"`,
           ],
         },
       ],
@@ -1319,7 +1330,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       '`SEDCMD` masks, `nullQueue` filters and index routing set for the sourcetype take effect before the events are written to the files. Fields a rule writes with `WRITE_META` are not on the compact events.',
       'Name every index the events can be routed to in the route\'s condition. Events in an index it does not name are forwarded uncompacted.',
       'The add-on reads up to 2 MB of the event files a second. For a larger volume, raise `read_limit` in its stanza, such as `read_limit = 20M`.',
-      'The plan routes one sourcetype.',
+      'The plan routes one sourcetype. For another, add its stanza to `props.conf` and its index to the condition in `transforms.conf`; writing the files again removes the first one.',
       `To index each compact event under its original sourcetype for data models, see ${ORIGINAL_SOURCETYPE_URL}`,
     ],
     install,
