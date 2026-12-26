@@ -25,9 +25,9 @@ const PH_FLUENT_BIT_BACK = "[SERVICE]\n    HTTP_Server     On\n    HTTP_Port    
 const PH_INPUTS = "[monitor:///var/log/tenx/app.log]\nsource = /var/log/app/app.log\nindex = your_logs_index\nsourcetype = tenx_encoded\n_meta = tenx_sourcetype::your:original:sourcetype\n\n[monitor:///var/log/tenx/templates.log]\nindex = tenx_dml\nsourcetype = tenx_dml_raw_json\n";
 const HF_OUTPUTS = "[rfs:tenx]\npath = file:///opt/tenx/rfs\nformat = ndjson\ncompression = none\npartitionBy = day, sourcetype\nbatchTimeout = 5\nfs.timeBeforeClosingFileSecs = 30\n";
 const HF_PROPS = "[XmlWinEventLog]\nTRANSFORMS-zzz_tenx = tenx_route_file\n";
-const HF_TRANSFORMS = "[tenx_route_file]\nINGEST_EVAL = $pd:_destinationKey$=if(index==\"<index>\" AND isnull(tenx_sourcetype), \"rfs:tenx\", null())\n";
-const HF_INPUTS = "[tenx_pipe://templates]\ndisabled = 0\n\n[tenx_pipe://files]\nformat = rfs\nindex = <index>\n";
-const HF_CRON = "*/10 * * * * root find /opt/tenx/rfs -name '*.ndjson' -mmin +<minutes> -delete\n";
+const HF_TRANSFORMS = "# The index in the condition is the one the events of <sourcetype> already have. The compact events stay in it.\n[tenx_route_file]\nINGEST_EVAL = $pd:_destinationKey$=if(index==\"<index>\" AND isnull(tenx_sourcetype), \"rfs:tenx\", null())\n";
+const HF_INPUTS = "[tenx_pipe://templates]\ndisabled = 0\n\n# Each compact event keeps the index of its original event. The index below is for a file record that names none.\n[tenx_pipe://files]\nformat = rfs\nindex = <index>\n";
+const HF_CRON = '*/10 * * * * root sudo -u "$(stat -c \\%U /opt/splunk/var)" sh /opt/tenx/rfs.sh clean <minutes>\n';
 
 
 const DOCS_IMAGE = 'log10x/edge-10x:1.1.183';
@@ -101,7 +101,7 @@ test('per-host plan: the teardown removes the tail database with its write-ahead
 test('heavy forwarder files: with the recipe values they equal the recipe blocks', () => {
   const f = heavyForwarderFiles();
   assert.equal(f.outputs.contents, HF_OUTPUTS);
-  assert.equal(f.transforms.contents, HF_TRANSFORMS);
+  assert.equal(f.transforms.contents, HF_TRANSFORMS.replace('<sourcetype>', 'XmlWinEventLog'));
   assert.equal(f.inputs.contents, HF_INPUTS);
   // A Windows forwarder's sourcetype takes the same line.
   assert.equal(f.props.contents, HF_PROPS + '\n[XmlWinEventLog:Security]\nTRANSFORMS-zzz_tenx = tenx_route_file\n');
@@ -111,7 +111,7 @@ test('heavy forwarder files: with the recipe values they equal the recipe blocks
 test('heavy forwarder files: the values fill the route, the stanza and the clean-up job', () => {
   const f = heavyForwarderFiles({ sourcetype: 'aws:cloudtrail', compactIndex: 'cloudtrail', cleanupMinutes: 90, fieldProfile: 'windows-security-xml' });
   assert.equal(f.props.contents, '[aws:cloudtrail]\nTRANSFORMS-zzz_tenx = tenx_route_file\n');
-  assert.equal(f.transforms.contents, HF_TRANSFORMS.replace('<index>', 'cloudtrail'));
+  assert.equal(f.transforms.contents, HF_TRANSFORMS.replace('<sourcetype>', 'aws:cloudtrail').replace('<index>', 'cloudtrail'));
   assert.equal(f.inputs.contents, `${HF_INPUTS.replace('<index>', 'cloudtrail')}fields = windows-security-xml\n`);
   assert.equal(f.cron.contents, HF_CRON.replace('<minutes>', '90'));
 });
@@ -205,11 +205,11 @@ test('advise_install: the heavy-forwarder plan fills the route, the add-on and t
   const md = linuxPlan(plan, 'heavy-forwarder');
   assert.match(md, /INGEST_EVAL = \$pd:_destinationKey\$=if\(index=="wineventlog" AND isnull\(tenx_sourcetype\), "rfs:tenx", null\(\)\)/);
   assert.match(md, /\[tenx_pipe:\/\/files\]\nformat = rfs\nindex = wineventlog\nfields = windows-security-xml\n/);
-  assert.match(md, /-mmin \+120 -delete\n/);
+  assert.match(md, /rfs\.sh clean 120\n/);
   assert.ok(md.includes(SPLUNK_UF_HF_DOC_URL));
   assert.match(md, /Log10x App package, version 1\.4\.8 or later, from Splunkbase/);
   assert.equal(plan.install_step_count, 5);
-  assert.equal(plan.install_file_count, 7);
+  assert.equal(plan.install_file_count, 8);
 });
 
 test('advise_install: the plan keeps answers across calls and fills the per-host values', async () => {
