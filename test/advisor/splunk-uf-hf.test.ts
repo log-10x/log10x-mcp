@@ -12,7 +12,7 @@ import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, statSync, uti
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { heavyForwarderFiles, RESTART_HF, splunkUfRecipe } from '../../src/lib/advisor/splunk-uf.js';
+import { heavyForwarderFiles, RESTART_HF, RESTART_UF, splunkUfRecipe } from '../../src/lib/advisor/splunk-uf.js';
 import { getWizardSession } from '../../src/lib/discovery/snapshot-store.js';
 import type { PlanStep, VerifyProbe } from '../../src/lib/advisor/types.js';
 
@@ -54,12 +54,16 @@ function appPackage(root: string, version: string): void {
 test('heavy forwarder: step 2 makes the folder, then stops below version 1.4.8 before slim runs', () => {
   const step = splunkUfRecipe(HF).install[1];
   assert.deepEqual(step.commands, []);
-  const [first, second] = step.commandGroups!;
-  assert.deepEqual(step.commandGroups!.map((g) => g.label), ['Get the package, on the heavy forwarder or another machine with Splunk, as the user Splunk runs as', 'Install the package on the heavy forwarder, as the user Splunk runs as']);
+  const [first, second, third] = step.commandGroups!;
+  assert.deepEqual(step.commandGroups!.map((g) => g.label), [
+    'Download the Log10x App package, on the heavy forwarder or another machine with Splunk, as root',
+    'Get the _indexers package from it, on the same machine, as the user Splunk runs as',
+    'Install the package on the heavy forwarder, as the user Splunk runs as',
+  ]);
   assert.match(first.commands[0], /^# .*this host needs it beside the app on the search head\.$/);
-  const build = { commands: first.commands.filter((c) => !c.startsWith('#') && c !== 'mkdir -p /tmp/tenx-app') };
-  assert.ok(first.commands.indexOf('mkdir -p /tmp/tenx-app') < first.commands.indexOf(build.commands[0]));
-  const install = second;
+  assert.deepEqual(first.commands.filter((c) => !c.startsWith('#')), ['mkdir -p /tmp/tenx-app', 'chown "$(stat -c %U:%G /opt/splunk/var)" /tmp/tenx-app /tmp/tenx-app/tenx-for-splunk.tgz']);
+  const build = { commands: second.commands.filter((c) => !c.startsWith('#')) };
+  const install = third;
   assert.ok(step.rationale.indexOf('mkdir') < step.rationale.indexOf('save it as `/tmp/tenx-app/tenx-for-splunk.tgz`'));
   assert.equal(build.commands.length, 1);
   assert.match(build.commands[0], /slim partition \/tmp\/tenx-app\/tenx-for-splunk\.tgz -o \/tmp\/tenx-app\/out/);
@@ -299,7 +303,7 @@ test('heavy forwarder: the whole Log10x App is neither replaced by the install n
   const group = parts.teardown[2].commandGroups!.at(-1)!;
   assert.match(group.label, /^Optional, only where nobody searches on this instance and no other host sends compact events through it/);
   const remove = group.commands.at(-1)!;
-  const install = parts.install[1].commandGroups![1].commands.at(-1)!;
+  const install = parts.install[1].commandGroups![2].commands.at(-1)!;
   for (const c of commands(parts.teardown)) if (c.includes('tenx-for-splunk')) assert.equal(c, remove);
   for (const whole of [true, false]) {
     const root = mkdtempSync(join(tmpdir(), 'tenx-hf-'));
@@ -406,7 +410,7 @@ test('both plans: no text addresses the reader', () => {
   }
 });
 
-test('both plans: host restarts run as the owner of the Splunk files, and a login prompt ends its block', () => {
+test('both plans: every restart takes the unit or runs as the owner of the Splunk files, and a login prompt ends its block', () => {
   const perHost = (['pipe', 'file-relay'] as const).flatMap((route) => [
     { placement: 'per-host', route } as const,
     { placement: 'per-host', route, sampleLog: true } as const,
@@ -414,11 +418,9 @@ test('both plans: host restarts run as the owner of the Splunk files, and a logi
   for (const o of [HF, ...perHost]) {
     const parts = splunkUfRecipe(o);
     const steps = [...parts.install, ...parts.teardown];
-    for (const c of steps.flatMap((s) => s.commands)) {
-      if (!/bin\/splunk restart/.test(c) || c.startsWith('#') || c === RESTART_HF) continue;
-      // The commands of the add-on's plan all run as that user.
-      if ('route' in o && o.route === 'pipe') assert.equal(c, '/opt/splunkforwarder/bin/splunk restart');
-      else assert.match(c, /^sudo -H -u "\$\(stat -c %U \/opt\/splunk(forwarder)?\/var\)" /);
+    for (const c of steps.flatMap((s) => [...s.commands, ...(s.commandGroups ?? []).flatMap((g) => g.commands)])) {
+      if (!/bin\/splunk restart/.test(c) || c.startsWith('#')) continue;
+      assert.ok(c.includes(RESTART_HF) || c.includes(RESTART_UF), c);
     }
     for (const b of steps.flatMap((s) => [s.commands, ...(s.commandGroups ?? []).map((g) => g.commands)])) {
       const asks = b.findIndex((c) => /splunk ((install|remove) app|search|login) |curl .*-u |\bread -r/.test(c) && !c.startsWith('#'));
@@ -516,35 +518,45 @@ test('heavy forwarder: the user Splunk runs as can read what root writes under u
   rmSync(root, { recursive: true, force: true });
 });
 
-test('heavy forwarder: every file root writes for Splunk is given to its user before Splunk reads it', () => {
+test('both plans: every file root writes for Splunk is given to its user before Splunk reads it', () => {
   for (const splunkDeployment of ['standalone', 'indexer-cluster'] as const) {
-    for (const step of splunkUfRecipe({ ...HF, splunkDeployment }).install) {
+    for (const step of [HF, { placement: 'per-host' } as const].flatMap((o) => splunkUfRecipe({ ...o, splunkDeployment }).install)) {
       for (const f of step.files ?? []) {
-        if (!f.path.startsWith('/opt/splunk/etc/')) continue;
+        if (!/^\/opt\/splunk(forwarder)?\/etc\//.test(f.path)) continue;
         const app = f.path.replace(/\/local\/.*$/, '');
         const cmds = commands([step]);
         const chown = cmds.findIndex((c) => c.includes('chown -R ') && c.includes(app));
-        const use = cmds.findIndex((c, i) => i > chown && (c.includes(RESTART_HF) || c.includes('apply cluster-bundle')));
+        const use = cmds.findIndex((c, i) => i > chown && (c.includes(RESTART_HF) || c.includes(RESTART_UF) || c.includes('apply cluster-bundle')));
         assert.ok(chown >= 0 && use > chown, f.path);
       }
     }
   }
 });
 
-test('heavy forwarder: a restart takes the systemd unit splunk-launch.conf names when systemctl knows it, else splunk restart', () => {
+test('both plans: a restart takes the systemd unit splunk-launch.conf names when systemctl knows it, else splunk restart', () => {
   const root = mkdtempSync(join(tmpdir(), 'tenx-unit-'));
   const conf = join(root, 'splunk-launch.conf');
   const stub = (name: string, body: string) => writeFileSync(join(root, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   stub('sudo', 'echo "sudo restart"');
   stub('stat', 'echo splunk');
-  const run = (launch: string, units: string) => {
+  const run = (launch: string, units: string, restart = RESTART_HF) => {
     writeFileSync(conf, launch);
     stub('systemctl', `case "$1" in cat) [ -n "$2" ] && [ "$2" = "${units}" ] ;; restart) echo "unit $2" ;; esac`);
-    return execFileSync('sh', ['-c', RESTART_HF.replaceAll('/opt/splunk/etc/splunk-launch.conf', conf)], { encoding: 'utf8', env: { ...process.env, PATH: `${root}:${process.env.PATH}` } }).trim();
+    return execFileSync('sh', ['-c', restart.replace(/\/opt\/splunk(forwarder)?\/etc\/splunk-launch\.conf/, conf)], { encoding: 'utf8', env: { ...process.env, PATH: `${root}:${process.env.PATH}` } }).trim();
   };
   assert.equal(run('# SPLUNK_SERVER_NAME=Old\nSPLUNK_SERVER_NAME=Splunkd\n', 'Splunkd'), 'unit Splunkd');
   assert.equal(run('SPLUNK_SERVER_NAME=edge-hf\n', 'edge-hf'), 'unit edge-hf');
   assert.equal(run('SPLUNK_SERVER_NAME=Splunkd\n', ''), 'sudo restart');
   assert.equal(run('SPLUNK_HOME=/opt/splunk\n', 'Splunkd'), 'sudo restart');
+  assert.equal(run('SPLUNK_SERVER_NAME=SplunkForwarder\n', 'SplunkForwarder', RESTART_UF), 'unit SplunkForwarder');
+  assert.equal(run('SPLUNK_SERVER_NAME=SplunkForwarder\n', '', RESTART_UF), 'sudo restart');
   rmSync(root, { recursive: true, force: true });
+});
+
+test('heavy forwarder: the search example for alerts returns the raw and the compact events', () => {
+  const lines = splunkUfRecipe({ ...HF, compactIndex: 'shop', sourcetype: 'shop:app' }).install.at(-1)!.commandGroups!.at(-1)!.commands;
+  assert.ok(lines.includes('#    index=shop `tx` sourcetype=shop:app "connection refused" | stats count by host'));
+  assert.ok(lines.includes('#    (index=shop sourcetype::shop:app)'));
+  // The app refuses a search that names the original sourcetype before `tx`.
+  for (const l of lines) assert.doesNotMatch(l, /[ (]sourcetype=\S+.*`tx`/);
 });

@@ -9,6 +9,7 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { parse } from 'yaml';
 
+import { removeApp, unpackApp } from '../../src/lib/advisor/splunk-restart.js';
 import { adviseInstallSchema } from '../../src/tools/advise-install.js';
 
 import { buildReporterPlan } from '../../src/lib/advisor/reporter.js';
@@ -578,8 +579,8 @@ test('otel-collector to Splunk: every Splunk step carries commands, and the toke
     }
     assert.ok(commands('Install the Log10x App').some((c) => c.includes('index=k8s_compact (sourcetype::tenx_encoded OR tenx_sourcetype::*)')));
     const teardown = plan.teardown.find((s) => s.title === 'Remove the Splunk side')!;
-    assert.equal(teardown.commands.at(-1), `rm -rf "\${SPLUNK_HOME:?}/etc/apps/tenx-for-splunk" && find "$SPLUNK_HOME/etc/users" -type d -name tenx-for-splunk -prune -exec rm -rf {} + && "$SPLUNK_HOME/bin/splunk" restart && find "$SPLUNK_HOME/var/log/splunk" -name 'tenx_*.log*' -delete`);
-    assert.ok(commands('Install the Log10x App').includes('tar -xzf tenx-for-splunk-<version>.tar.gz -C "${SPLUNK_HOME:?}/etc/apps" && "$SPLUNK_HOME/bin/splunk" restart'));
+    assert.equal(teardown.commands.at(-1), removeApp('tenx-for-splunk'));
+    assert.ok(commands('Install the Log10x App').includes(unpackApp('tenx-for-splunk')));
     assert.ok(commands('Install the Log10x App').some((c) => c.includes('(index=<existing index> OR index=k8s_compact) (sourcetype::tenx_encoded OR tenx_sourcetype::*)')));
     for (const { title, commands: block } of [...plan.install, ...plan.teardown]) {
       assert.ok(!block.some((c) => /splunk (install|remove) app|-u admin/.test(c)), title);
