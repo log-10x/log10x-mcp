@@ -55,9 +55,8 @@ test('heavy forwarder: step 2 makes the folder, then stops below version 1.4.8 b
   const step = splunkUfRecipe(HF).install[1];
   assert.deepEqual(step.commands, []);
   const [first, second] = step.commandGroups!;
-  assert.deepEqual(step.commandGroups!.map((g) => g.label), ['Get the package, on the heavy forwarder or another machine with Splunk', 'Install the package on the heavy forwarder']);
+  assert.deepEqual(step.commandGroups!.map((g) => g.label), ['Get the package, on the heavy forwarder or another machine with Splunk, as the user Splunk runs as', 'Install the package on the heavy forwarder, as the user Splunk runs as']);
   assert.match(first.commands[0], /^# .*this host needs it beside the app on the search head\.$/);
-  assert.match(first.commands[1], /as the user Splunk runs as/);
   const build = { commands: first.commands.filter((c) => !c.startsWith('#') && c !== 'mkdir -p /tmp/tenx-app') };
   assert.ok(first.commands.indexOf('mkdir -p /tmp/tenx-app') < first.commands.indexOf(build.commands[0]));
   const install = second;
@@ -153,7 +152,7 @@ test('heavy forwarder: the event folder belongs to the user Splunk runs as, and 
   assert.deepEqual(route.files!.map((f) => f.path.split('/').slice(-3).join('/')), [
     'tenx_route/local/outputs.conf', 'tenx_route/local/props.conf', 'tenx_route/local/transforms.conf', 'tenx_route/local/limits.conf', 'TA-tenx-pipe/local/inputs.conf',
   ]);
-  assert.match(route.commands.at(-1)!, /splunk restart$/);
+  assert.match(route.commandGroups![0].commands.at(-1)!, /splunk restart$/);
 });
 
 test('heavy forwarder: the teardown takes the route off, waits, and removes every path the plan creates', () => {
@@ -177,7 +176,7 @@ test('heavy forwarder: the notes state the index-time rules, the condition, the 
   assert.match(text, /`SEDCMD` masks, `nullQueue` filters and index routing set for the sourcetype take effect before the events are written to the files\./);
   assert.match(text, /WRITE_META/);
   assert.match(text, /Name every index the events can be routed to in the route's condition\. Events in an index it does not name go to the indexers raw\./);
-  assert.match(text, /guard turns the route off when the disk of its file destination .* Where the guard does not run, or .* Splunk loses events and may not report it/);
+  assert.match(text, /file destination .* guard turns the route off when the disk of the event files .* until `rfs\.sh on` is run\. Where the guard does not run, or .* Splunk loses events and may not report it/);
   assert.match(text, /no plan for a heavy forwarder on Windows or on another processor/);
   assert.match(commands(install).join('\n'), /\(index=="wineventlog" OR index=="<other index>"\)/);
   for (const placement of ['per-host', 'heavy-forwarder'] as const) {
@@ -454,8 +453,8 @@ test('both plans: the index step shows the standalone and the cluster commands a
   ]) {
     const out = await executeAdviseInstall({ forwarder: 'splunk-uf', splunk_uf } as never, {} as never);
     const md = String((out.data as Record<string, any>).markdown);
-    assert.match(md, /Standalone instance:\n\n```bash\n\/opt\/splunk\/bin\/splunk restart\n```/, splunk_uf.placement);
-    assert.match(md, /Indexer cluster, on the cluster manager:\n\n```bash\n\/opt\/splunk\/bin\/splunk apply cluster-bundle --answer-yes\n```/, splunk_uf.placement);
+    assert.match(md, /Standalone instance:\n\n```bash\n(?:# .*\n)?\/opt\/splunk\/bin\/splunk restart\n```/, splunk_uf.placement);
+    assert.match(md, /Indexer cluster, on the cluster manager:\n\n```bash\n(?:# .*\n)?\/opt\/splunk\/bin\/splunk apply cluster-bundle --answer-yes\n```/, splunk_uf.placement);
     assert.doesNotMatch(md, /splunk restart\n\/opt\/splunk\/bin\/splunk apply cluster-bundle/, splunk_uf.placement);
   }
 });
@@ -481,4 +480,21 @@ test('both plans: the two indexes.conf files carry the setup they belong to, and
     assert.match(md, /Standalone instance:\n\nWrite `\/opt\/splunk\/etc\/apps\/tenx_indexes\/local\/indexes\.conf`:/, placement);
     assert.match(md, /Indexer cluster, on the cluster manager:\n\nWrite `\/opt\/splunk\/etc\/manager-apps\/tenx_indexes\/local\/indexes\.conf`:/, placement);
   }
+});
+
+test('heavy forwarder: every block names the user that runs it', () => {
+  for (const splunkDeployment of [undefined, 'standalone', 'indexer-cluster', 'splunk-cloud'] as const) {
+    const { install, teardown } = splunkUfRecipe({ ...HF, splunkDeployment });
+    for (const step of [...install, ...teardown]) {
+      if (step.commandGroups === undefined && !step.commands.some((c) => c.includes('/opt/'))) continue;
+      for (const g of step.commandGroups ?? []) assert.match(g.label + g.commands.join('\n'), /as root$|as root\n?|as the user Splunk runs as/m, g.label);
+      if (!step.commandGroups) assert.match(step.commands[0], /^# Run (it|this block) as root\./, step.title);
+    }
+  }
+});
+
+test('heavy forwarder: the alert block follows the restart that starts the route', () => {
+  const route = splunkUfRecipe(HF).install.at(-1)!;
+  assert.match(route.commandGroups!.at(-2)!.commands.at(-1)!, /splunk restart$/);
+  assert.match(route.commandGroups!.at(-1)!.label, /^Alert on the guard and on the add-on/);
 });
