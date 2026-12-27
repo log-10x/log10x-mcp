@@ -1588,7 +1588,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         {
           label: 'Delete the files of the install',
           commands: [
-            `# Where ${HF_RFS} is a disk of its own, the first line empties it, and the mount point stays.`,
+            `# Where ${HF_RFS} is a disk of its own, the first line empties it and says that it is busy. The mount point stays until root unmounts the disk and removes its line from /etc/fstab.`,
             `rm -rf ${HF_RFS} ${HF_CHECKPOINT} ${HF_GUARD_LOG}`,
             ...removeWorkFolder(`${HF_RFS} ${HF_CHECKPOINT} ${HF_GUARD_LOG}`),
           ],
