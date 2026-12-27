@@ -25,7 +25,7 @@ const PH_FLUENT_BIT_BACK = "[SERVICE]\n    HTTP_Server     On\n    HTTP_Port    
 const PH_INPUTS = "[monitor:///var/log/tenx/app.log]\nsource = /var/log/app/app.log\nindex = your_logs_index\nsourcetype = tenx_encoded\n_meta = tenx_sourcetype::your:original:sourcetype\n\n[monitor:///var/log/tenx/templates.log]\nindex = tenx_dml\nsourcetype = tenx_dml_raw_json\n";
 const HF_OUTPUTS = "[rfs:tenx]\npath = file:///opt/tenx/rfs\nformat = ndjson\ncompression = none\npartitionBy = day, sourcetype\nbatchTimeout = 5\nfs.timeBeforeClosingFileSecs = 30\n";
 const HF_PROPS = "[XmlWinEventLog]\nTRANSFORMS-zzz_tenx = tenx_route_file\n";
-const HF_TRANSFORMS = "# The index in the condition is the one the events of <sourcetype> already have. The compact events stay in it.\n# $pd:_destinationKey$ is the key in which Splunk's ingest actions name the destination of an event.\n[tenx_route_file]\nINGEST_EVAL = $pd:_destinationKey$=if(index==\"<index>\" AND isnull(tenx_sourcetype) AND json_extract(lookup(\"tenx_route\", json_object(\"route\", \"tenx\"), json_array(\"state\")), \"state\")==\"on\", \"rfs:tenx\", null())\n\n# The lookup that says whether the route is on. When Splunk cannot read it, the events go to the indexers raw.\n[tenx_route]\nfilename = tenx_route.csv\n";
+const HF_TRANSFORMS = "# The index in the condition is the one the events of <sourcetype> already have. The compact events stay in it.\n# $pd:_destinationKey$ names the destination of an event. Splunk's ingest actions write the same key in the route rules they generate in transforms.conf.\n[tenx_route_file]\nINGEST_EVAL = $pd:_destinationKey$=if(index==\"<index>\" AND isnull(tenx_sourcetype) AND json_extract(lookup(\"tenx_route\", json_object(\"route\", \"tenx\"), json_array(\"state\")), \"state\")==\"on\", \"rfs:tenx\", null())\n\n# The lookup that says whether the route is on. When Splunk cannot read it, the events go to the indexers raw.\n[tenx_route]\nfilename = tenx_route.csv\n";
 const HF_INPUTS = "[tenx_pipe://templates]\ndisabled = 0\n\n# Each compact event keeps the index of its original event. Splunk uses the index below only when a line of the event files names no index.\n[tenx_pipe://files]\nformat = rfs\nindex = <index>\n";
 const HF_CRON = '* * * * * root sudo -u "$(stat -c \\%U /opt/splunk/var)" sh /opt/tenx/rfs.sh guard\n*/10 * * * * root sudo -u "$(stat -c \\%U /opt/splunk/var)" sh /opt/tenx/rfs.sh clean <minutes>\n';
 
@@ -139,7 +139,7 @@ test('relay lines: the file relay does not write the out_file form, so the app r
 test('placements: every placement returns its plan parts, and its recipe links its docs anchor', () => {
   for (const placement of SPLUNK_UF_PLACEMENTS) assert.ok(splunkUfRecipe({ placement }).install.length > 0, placement);
   assert.ok(splunkUfRecipe({ placement: 'per-host', route: 'file-relay' }).notes[0].includes(SPLUNK_UF_DOC_URL));
-  assert.ok(splunkUfRecipe({ placement: 'heavy-forwarder' }).notes[0].includes(SPLUNK_UF_HF_DOC_URL));
+  assert.ok(splunkUfRecipe({ placement: 'heavy-forwarder' }).notes[1].includes(SPLUNK_UF_HF_DOC_URL));
 });
 
 test('file relay: verify and teardown name the same containers the install starts', () => {

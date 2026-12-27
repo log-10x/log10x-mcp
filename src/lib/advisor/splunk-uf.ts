@@ -69,6 +69,7 @@ export const SPLUNK_UF_DOC_URL = 'https://doc.log10x.com/run/input/forwarder/spl
 export const SPLUNK_UF_FILE_RELAY_DOC_URL = `${SPLUNK_UF_DOC_URL}#file-relay`;
 export const SPLUNK_UF_HF_DOC_URL = `${SPLUNK_UF_DOC_URL}#heavy-forwarder`;
 const SPLUNK_APP_SETUP_URL = 'https://doc.log10x.com/apps/receiver/compact/splunk/';
+const OUTBOUND_URL = 'https://doc.log10x.com/security/outbound/';
 const SEARCH_REPORT_URL =
   'https://github.com/log-10x/splunk-app/blob/main/tenx-for-splunk/README.md#which-searches-change-when-a-source-moves';
 const ORIGINAL_SOURCETYPE_URL =
@@ -131,7 +132,12 @@ function indexesConf(indexes: string[], cluster: boolean): string {
 
 /** Restarts Splunk on a host as the user that owns its files, from a root terminal or through sudo. */
 const restartAsOwner = (home: string): string => `sudo -H -u "$(stat -c %U ${home}/var)" ${home}/bin/splunk restart`;
-const RESTART_HF = restartAsOwner('/opt/splunk');
+/** Restarts Splunk in /opt/splunk, from a root terminal: through its systemd unit where it has one, else as the user that owns its files. */
+export const RESTART_HF = [
+  "unit=$(sed -n 's/^SPLUNK_SERVER_NAME *= *//p' /opt/splunk/etc/splunk-launch.conf | tail -n 1)",
+  'if [ -n "$unit" ] && systemctl cat "$unit" > /dev/null 2>&1; then systemctl restart "$unit"',
+  `else ${restartAsOwner('/opt/splunk')}; fi`,
+].join('\n');
 const RESTART_UF = restartAsOwner('/opt/splunkforwarder');
 
 const STANDALONE = 'Standalone instance';
@@ -182,7 +188,7 @@ function receiverIntro(where: string): string[] {
 const SEARCH_HEAD = 'Search head, or the standalone instance';
 
 /** The Log10x App and its `tenx-events` macro on the search head. `minimum` is the app version the checks of the plan need. */
-function searchHeadGroup(index: string, before: string[], after: string[], minimum?: string): { label: string; commands: string[] } {
+function searchHeadGroup(index: string, before: string[], after: string[], minimum?: string, install = '/opt/splunk/bin/splunk install app /tmp/tenx-for-splunk.tgz -update 1 && /opt/splunk/bin/splunk restart'): { label: string; commands: string[] } {
   return {
     label: SEARCH_HEAD,
     commands: [
@@ -193,14 +199,15 @@ function searchHeadGroup(index: string, before: string[], after: string[], minim
       "#    The app's tx macro, dashboards and Field Replay read only the compact events this macro selects. Where it already names another index, keep that one and add this one with OR.",
       ...after,
       `# The rest of the app's setup: ${SPLUNK_APP_SETUP_URL}`,
-      '/opt/splunk/bin/splunk install app /tmp/tenx-for-splunk.tgz -update 1 && /opt/splunk/bin/splunk restart',
+      install,
     ],
   };
 }
 
 const expansionQuestion = (where: string): string =>
   'Does the `tx` search macro return the original events? ' +
-  `Run it on ${where}; the count of expanded events is above 0. The Log10x App's macro rebuilds the original events from the compact ones.`;
+  `Run it on ${where}; the count of expanded events is above 0. The Log10x App's macro rebuilds the original events from the compact ones. ` +
+  'When the count is 0, run it again after six minutes, since the app loads new templates every five minutes.';
 
 const CLOUD_EXPANSION_QUESTION =
   "Does the `tx` search macro return the original events? Run the search in Splunk Web. The Log10x App's macro rebuilds the original events from the compact ones.";
@@ -1076,11 +1083,23 @@ const HF_AS_OWNER = `sudo -u "$(stat -c %U ${HF_HOME}/var)"`;
 /** Finds the lines of the guard. */
 const HF_GUARD_SEARCH = 'index=_internal source=*tenx_route.log route=off';
 
-/** Who runs a block of the first step. A restart through systemd takes root. */
 const HF_AS_SPLUNK = '# Run this block as the user Splunk runs as.';
-const HF_AS_SPLUNK_RESTART = `${HF_AS_SPLUNK} Where systemd runs Splunk, run systemctl restart Splunkd as root in place of splunk restart.`;
-
-const HF_RESTART_PAUSE = '# Every source that passes through this heavy forwarder pauses during the restart. Where systemd runs Splunk, run systemctl restart Splunkd instead, or the unit that SPLUNK_SERVER_NAME in /opt/splunk/etc/splunk-launch.conf names:';
+const HF_AS_ROOT = '# Run this block as root.';
+/** What `RESTART_HF` restarts. */
+const HF_UNIT = 'Where systemd runs Splunk, the lines restart the unit that SPLUNK_SERVER_NAME in /opt/splunk/etc/splunk-launch.conf names, such as Splunkd.';
+const HF_RESTART_PAUSE = `# Every source that passes through this heavy forwarder pauses during the restart. ${HF_UNIT}`;
+/** Gives the index file to the user Splunk runs as, which cannot read it where root's umask is 077. */
+const indexFileOwner = (apps: string): string => `chown -R ${HF_OWNER} ${HF_HOME}/etc/${apps}/tenx_indexes`;
+/** The commands of the first step for each place Splunk runs. */
+const HF_INDEX_COMMANDS = [
+  { label: STANDALONE, commands: [HF_AS_ROOT, indexFileOwner('apps'), `# ${HF_UNIT}`, RESTART_HF] },
+  {
+    label: CLUSTER_MANAGER,
+    commands: [HF_AS_ROOT, indexFileOwner('manager-apps'), `sudo -H -u "$(stat -c %U ${HF_HOME}/var)" ${HF_HOME}/bin/splunk apply cluster-bundle --answer-yes`],
+  },
+];
+const HF_APP_INSTALL =
+  `chmod 644 /tmp/tenx-for-splunk.tgz && sudo -H -u "$(stat -c %U ${HF_HOME}/var)" ${HF_HOME}/bin/splunk install app /tmp/tenx-for-splunk.tgz -update 1 && {\n${RESTART_HF}\n}`;
 
 /**
  * Waits until the add-on has read every event file and given every event to splunkd. It compares the last place in
@@ -1146,7 +1165,7 @@ fs.timeBeforeClosingFileSecs = 30
   const stanzas = [sourcetype, ...(HF_RECEIVED_SOURCETYPES[sourcetype] ? [HF_RECEIVED_SOURCETYPES[sourcetype]] : [])];
   const props = stanzas.map((s) => `[${s}]\nTRANSFORMS-zzz_tenx = tenx_route_file\n`).join('\n');
   const transforms = `# The index in the condition is the one the events of ${sourcetype} already have. The compact events stay in it.
-${index === 'main' ? '# Events a forwarder sends with no index setting have the index name default on this host and go to main.\n' : ''}# $pd:_destinationKey$ is the key in which Splunk's ingest actions name the destination of an event.
+${index === 'main' ? '# Events a forwarder sends with no index setting have the index name default on this host and go to main.\n' : ''}# $pd:_destinationKey$ names the destination of an event. Splunk's ingest actions write the same key in the route rules they generate in transforms.conf.
 [tenx_route_file]
 INGEST_EVAL = $pd:_destinationKey$=if(${hfIndexCondition(index)} AND isnull(tenx_sourcetype) AND json_extract(lookup("tenx_route", json_object("route", "tenx"), json_array("state")), "state")=="on", "rfs:tenx", null())
 
@@ -1214,7 +1233,7 @@ function cloudPrepareForHeavyForwarder(index: string, sourcetype: string): PlanS
 
 const HF_CLOUD_NOTES = [
   'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the heavy forwarder side against a standalone Splunk Enterprise instance.',
-  'Run the commands on the heavy forwarder\'s host as root, except where a block names the user Splunk runs as. Where systemd runs Splunk there, restart its unit, Splunkd, in place of each splunk restart of the plan.',
+  'Run the commands on the heavy forwarder\'s host as root, except where a block names the user Splunk runs as.',
   'The Splunk admin login that `splunk install app` asks for is the heavy forwarder\'s own. The plan never asks for a login of the stack.',
 ];
 
@@ -1225,6 +1244,10 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   const f = heavyForwarderFiles(opts);
   const templateRecords = fileRelayParts(opts).verify.find((p) => p.name === 'template records')!;
   const appWork = '/tmp/tenx-app';
+  /** The minutes an event file can stay on the disk without any stop. */
+  const stay = minutes + 70;
+  /** Twice the raw GB that 10 GB a day bring in 6 hours and `stay` minutes. */
+  const exampleGb = (20 / 24) * (6 + stay / 60);
   const appPackage = `${appWork}/tenx-for-splunk.tgz`;
   const recent = '_index_earliest=-24h';
   const compactFilter = `index=${index} (sourcetype=tenx_encoded OR tenx_sourcetype::*) ${recent}`;
@@ -1257,7 +1280,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         '# Each block of the plan names the user that runs it.',
       ]),
       commandGroups: [
-        ...ofDeployment(INDEX_FILES_COMMANDS, chosen).map((g) => ({ ...g, commands: [g.label === STANDALONE ? HF_AS_SPLUNK_RESTART : HF_AS_SPLUNK, ...g.commands] })),
+        ...ofDeployment(HF_INDEX_COMMANDS, chosen),
         {
           label: 'Find the index of the events, on the search head',
           commands: [
@@ -1266,10 +1289,12 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             `/opt/splunk/bin/splunk search '${indexSearch(sourcetype)}' -earliest_time -24h`,
           ],
         },
-        searchHeadGroup(index, chosen === 'standalone' ? [HF_AS_SPLUNK_RESTART] : [
-          HF_AS_SPLUNK_RESTART,
-          `# On a search head apart from the indexers, write the file labelled "${searchHeadFile}" as well: the app keeps copies of the templates in tenx_dml there.`,
-        ], []),
+        searchHeadGroup(index, chosen === 'standalone' ? [HF_AS_ROOT, `# ${HF_UNIT}`] : [
+          HF_AS_ROOT,
+          `# ${HF_UNIT}`,
+          `# On a search head apart from the indexers, write the file labelled "${searchHeadFile}" as well: the app keeps copies of the templates in tenx_dml there. Then give it to the user Splunk runs as:`,
+          `[ ! -d ${HF_HOME}/etc/apps/tenx_indexes ] || ${indexFileOwner('apps')}`,
+        ], [], undefined, HF_APP_INSTALL),
       ],
     },
     {
@@ -1301,7 +1326,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         {
           label: 'Install the package on the heavy forwarder, as the user Splunk runs as',
           commands: [
-            `# If the package was unpacked on another machine, copy ${appWork}/out to the same path here. The command asks for the Splunk admin login.`,
+            `# If the package was unpacked on another machine, copy ${appWork}/out to the same path here as this user. The command asks for the Splunk admin login.`,
             `${HF_WHOLE_APP} && echo "This instance has the whole Log10x App, which holds the same rules." \\\n  || /opt/splunk/bin/splunk install app ${appWork}/out/tenx-for-splunk-*-_indexers/tenx-for-splunk-*-_indexers.tar.gz -update 1 && rm -rf ${appWork}`,
           ],
         },
@@ -1319,18 +1344,19 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         {
           label: 'Create the folder of the event files, as root',
           commands: [
-            `# Put ${HF_RFS} on a disk of its own where possible: a full disk then touches this sourcetype only.`,
-            `# Size it for twice the raw volume of the sourcetype over the longest stop of the add-on or the indexers plus ${minutes + 70} minutes, and add the guard's ${HF_FLOOR_MB / 1024} GB.`,
-            `# The ${minutes + 70} minutes: a file takes events for up to 60, stays ${minutes} more, and the clean-up runs every 10.`,
-            `# Example: 10 GB raw a day and a stop of 6 hours need about ${Math.ceil((20 / 24) * (6 + (minutes + 70) / 60) + HF_FLOOR_MB / 1024)} GB.`,
+            `# Put ${HF_RFS} on a disk of its own where possible. When the disk of the event files is full, Splunk loses events of this sourcetype, and any other program that writes to the same disk fails too.`,
+            `# Size of that disk: add ${stay} minutes to the longest stop of the add-on or the indexers, take twice the raw volume of the sourcetype in that time, and add the guard's ${HF_FLOOR_MB / 1024} GB.`,
+            `# The ${stay} minutes: a file takes events for up to 60, stays ${minutes} more, and the clean-up runs every 10.`,
+            `# Example with 10 GB raw a day and a stop of 6 hours: 6 hours and ${stay} minutes bring about ${(exampleGb / 2).toFixed(1)} GB raw. Twice that and the guard's ${HF_FLOOR_MB / 1024} GB make about ${Math.ceil(exampleGb + HF_FLOOR_MB / 1024)} GB.`,
             `mkdir -p ${HF_RFS}`,
-            `chown ${HF_OWNER} ${HF_RFS}`,
+            '# The user Splunk runs as must be able to enter both folders, whatever the umask of root:',
+            `chmod 755 ${HF_RFS.replace(/\/[^/]*$/, '')} && chown ${HF_OWNER} ${HF_RFS}`,
           ],
         },
         {
           label: 'Install the add-on, as the user Splunk runs as',
           commands: [
-            '# If the heavy forwarder has no outbound route, download the archive on another machine, copy it to /tmp and skip the first command.',
+            '# If the heavy forwarder has no outbound route, download the archive on another machine, copy it to /tmp as this user and skip the first command.',
             `curl -fL -o /tmp/${PIPE_ARCHIVE} ${PIPE_ARCHIVE_URL}`,
             `${PIPE_CHECKSUM} && tar -xzf /tmp/${PIPE_ARCHIVE} -C ${HF_HOME}/etc/apps && rm /tmp/${PIPE_ARCHIVE}`,
             `mkdir -p ${HF_PIPE_APP}/local ${HF_ROUTE_APP}/local`,
@@ -1349,13 +1375,14 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       commands: [],
       commandGroups: [
         {
-          label: 'Turn the route on, and start the guard and the clean-up, as root',
+          label: 'Write the state that the route of the next step reads, and start the guard and the clean-up, as root',
           commands: [
-            `# The guard acts below ${HF_FLOOR_MB} MB free: twice what arrives in 30 seconds at 34 MB a second of event files. For a faster source, raise floor in ${HF_FILES_SCRIPT}.`,
-            '# The guard reads free space only: a disk out of inodes or over a quota, a failed disk, and the disk Splunk itself is installed on are outside it.',
-            `${HF_AS_OWNER} sh ${HF_FILES_SCRIPT} on`,
-            '# Cron runs the file only when root owns it and no other user can write to it:',
+            '# Cron runs the file only when root owns it and no other user can write to it. The user Splunk runs as must be able to read the script:',
             `chown root: ${HF_FILES_SCRIPT} ${HF_CRON} && chmod 644 ${HF_FILES_SCRIPT} ${HF_CRON}`,
+            `# This line writes the state on to ${HF_SWITCH}, which the route of the next step reads:`,
+            `${HF_AS_OWNER} sh ${HF_FILES_SCRIPT} on`,
+            `# The guard acts below ${HF_FLOOR_MB} MB free: twice what arrives in 30 seconds at 34 MB a second of event files. For a faster source, raise floor in ${HF_FILES_SCRIPT}.`,
+            `# The guard reads the free space of the disk that holds ${HF_RFS}, also where ${HF_HOME} is on the same disk. A separate disk of ${HF_HOME}, a disk out of inodes or over a quota, and a failed disk are outside it.`,
           ],
         },
       ],
@@ -1366,7 +1393,8 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         `The heavy forwarder writes the events of \`${sourcetype}\` to files, and the add-on turns them into compact events. ` +
         `The app \`tenx_route\` adds a file destination beside the existing \`[tcpout]\` groups and sends the events of \`${sourcetype}\` in \`${index}\` to it. ` +
         'Each event keeps its time, host, source and index. ' +
-        `The compact events are indexed under the sourcetype \`tenx_encoded\`, so searches, alerts and dashboards on \`${sourcetype}\` need the \`tx\` macro, as the notes of the plan describe. ` +
+        `The compact events are indexed under the sourcetype \`tenx_encoded\`, so searches, alerts and dashboards on \`${sourcetype}\` need the \`tx\` macro, as the last block shows. ` +
+        `The file \`limits.conf\` applies to the whole forwarder: Splunk reads every lookup file of its index-time rules again every ${HF_SWITCH_SECONDS} seconds. ` +
         'Keep `isnull(tenx_sourcetype)` in the condition: compact events carry that field, and the condition keeps them out of the files.',
       files: [f.outputs, f.props, f.transforms, f.limits, f.inputs],
       commands: [],
@@ -1374,7 +1402,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         {
           label: 'Restart the heavy forwarder with the route, as root',
           commands: [
-            '# The plan has been run on Splunk 10.4.3 and on no other version. The route is for a sourcetype with no ingest actions ruleset or destination of its own.',
+            '# The route is for a sourcetype with no ingest actions ruleset or destination of its own.',
             '# The route goes on the first heavy forwarder the events pass through, which parses them. A later heavy forwarder does not apply it to them.',
             '# Events in an index the condition does not name go to the indexers raw. To name a second index, write the index part as:',
             `#    (${index === 'main' ? 'index=="main" OR index=="default"' : `index=="${index}"`} OR index=="<other index>")`,
@@ -1394,6 +1422,19 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             `# The guard also writes a line to _internal. This search finds it: ${HF_GUARD_SEARCH}`,
             `# Splunk starts the add-on again within seconds when it ends. When it stays down, the lines with tenx_pipe in ${HF_HOME}/var/log/splunk/splunkd.log give the reason.`,
             `# To turn the route on again once the disk has room, or off by hand, run the first line with on or off in place of state.`,
+          ],
+        },
+        {
+          label: `Searches on ${sourcetype}: before and after, in Splunk Web`,
+          commands: [
+            '# Before:',
+            `#    index=${index} sourcetype=${sourcetype} "connection refused" | stats count by host`,
+            '# After, for the compact events:',
+            `#    index=${index} tenx_sourcetype=${sourcetype} \`tx\` "connection refused" | stats count by host`,
+            '# A tstats count, before:',
+            `#    | tstats count where index=${index} sourcetype=${sourcetype} by host`,
+            '# After, for the raw and the compact events:',
+            `#    | tstats count where index=${index} (sourcetype=${sourcetype} OR tenx_sourcetype=${sourcetype}) by host`,
           ],
         },
       ],
@@ -1539,14 +1580,18 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       'the Linux x86_64 host of a heavy forwarder on Splunk 10.4.3 that Universal Forwarders send to and that runs as a user other than root, ' +
       'with the add-ons that parse the sourcetype installed and their inputs disabled',
     notes: [
+      'The plan has been run on Splunk 10.4.3 and on no other version.',
       `The heavy forwarder starts and stops the Log10x add-on, and the Universal Forwarders stay as they are: ${SPLUNK_UF_HF_DOC_URL}`,
       HF_OTHER_HOSTS,
       ...(onCloud(opts) ? HF_CLOUD_NOTES : []),
+      `As shipped, the engine of the add-on has no licence token and no log10x endpoint, and makes no call to log10x: ${OUTBOUND_URL}`,
       HF_DISK_WARNING,
       'The step that sets up the guard names its floor, the free space that sets how fast a filling disk the guard covers.',
       `The compact events are indexed under the sourcetype \`tenx_encoded\`, and their field \`tenx_sourcetype\` holds \`${sourcetype}\`.`,
       `In searches, saved searches, alerts and Dashboard Studio panels, write the \`tx\` macro after the index and time terms and before the search terms: ${SPLUNK_APP_SETUP_URL}`,
-      `A search that names the sourcetype before the \`tx\` macro names it as \`tenx_sourcetype=${sourcetype}\`.`,
+      `A search left with \`sourcetype=${sourcetype}\` does not return the compact events. Write \`tenx_sourcetype=${sourcetype}\` in its place, before the \`tx\` macro.`,
+      `A \`tstats\` search on or by the sourcetype \`${sourcetype}\` counts no compact events until it names \`tenx_sourcetype\` too, as in the last block of the route step.`,
+      'A classic (Simple XML) dashboard of an app other than the Log10x App needs the `tx` macro in the search of each panel.',
       `The \`tx\` macro returns compact events. To include the raw events of \`${sourcetype}\` in the index, name them in the Log10x App\'s \`tenx-raw-events\` macro.`,
       `The search report of the Log10x App lists the saved searches, alerts and dashboard panels that need the \`tx\` macro: ${SEARCH_REPORT_URL}`,
       '`SEDCMD` masks, `nullQueue` filters and index routing set for the sourcetype take effect before the events are written to the files. Fields a rule writes with `WRITE_META` are not on the compact events.',
