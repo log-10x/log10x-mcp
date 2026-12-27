@@ -156,7 +156,7 @@ const INDEX_FILES_COMMANDS = [
 
 /** The risk of the route through a heavy forwarder, for every plan that names it. */
 export const HF_DISK_WARNING =
-  'Keep free space on the disk of its file destination, and set an alert that fires well before that disk is full: Splunk then loses events and may not report it.';
+  'A guard turns the route off when the disk of its file destination runs low, and new events then arrive raw. Where that disk fills faster than the guard works, Splunk loses events and may not report it.';
 
 /** What the add-on does, before any step or check names it. */
 function addOnIntro(where: string, runAs: string[]): string[] {
@@ -999,16 +999,36 @@ const HF_INDEXERS_APP = '/opt/splunk/etc/apps/tenx-for-splunk';
 const HF_WHOLE_APP = `[ -f ${HF_INDEXERS_APP}/default/macros.conf ]`;
 const HF_ROUTE_APP = '/opt/splunk/etc/apps/tenx_route';
 
-/** Lists the event files the add-on has not read to the end, or deletes the old ones it has: it compares each file's size with the bytes read in `positions`. */
+/** The free space, in MB, below which the guard turns the route off. It holds twice what arrives in the half minute of the switch at 34 MB a second. */
+const HF_FLOOR_MB = 2048;
+/** The switch the route's condition reads at index time, and how often Splunk reads it again. */
+const HF_SWITCH = `${HF_ROUTE_APP}/lookups/tenx_route.csv`;
+const HF_SWITCH_SECONDS = 10;
+/** Splunk sends the files of this folder to `_internal`. */
+const HF_GUARD_LOG = `${HF_HOME}/var/log/splunk/tenx_route.log`;
+/** Lists the event files the add-on has not read to the end, deletes the old ones it has, and switches the route: it compares each file's size with the bytes read in `positions`, and the free space with the floor. */
 const HF_FILES_SCRIPT = '/opt/tenx/rfs.sh';
 const HF_FILES_SCRIPT_CONTENTS = `#!/bin/sh
-# Compares the event files with the read positions the Log10x add-on saves. A line a full disk cut at the end of a file does not count.
+# Looks after the event files of the route to the Log10x add-on. Run it as the user Splunk runs as.
+#   guard            for a minute, turns the route off when the disk has less than floor MB free
+#   on, off          turns the route on or off, with no restart
+#   state            prints whether the route is on, and fails when it is off
 #   unread           lists the files the add-on has not read to the end
 #   clean <minutes>  deletes the files the add-on has read that are older than <minutes>
+floor=${HF_FLOOR_MB}
 files=${HF_RFS}
+switch=${HF_SWITCH}
+log=${HF_GUARD_LOG}
 positions=${HF_CHECKPOINT}/${HF_STANZA}/positions
-[ -r "$positions" ] || { echo "Cannot read $positions, so no file counts as read."; exit 1; }
-cd "$files" || exit 1
+cd / || exit 1
+free() { df -Pm "$files" 2>/dev/null | awk 'END { print $4 + 0 }'; }
+low() { [ "$(free)" -lt "$floor" ]; }
+is_on() { grep -qx 'tenx,on' "$switch" 2>/dev/null; }
+turn() {
+  mkdir -p "\${switch%/*}" && printf 'route,state\\ntenx,%s\\n' "$1" > "$switch.new" && mv -f "$switch.new" "$switch" || exit 1
+  echo "$(date '+%Y-%m-%d %H:%M:%S %z') level=$2 route=$1 free_mb=$(free) floor_mb=$floor message=\\"$3\\"" >> "$log"
+}
+# A last line that a full disk cut short counts as read.
 list() {
   want=$1; shift
   find "$files" -name '*.ndjson' "$@" -printf '%s %p\\n' | awk '
@@ -1021,14 +1041,29 @@ list() {
     [ $done -ne "$want" ] || printf '%s\\n' "$f"
   done
 }
+case $1 in unread | clean) [ -r "$positions" ] || { echo "Cannot read $positions, so no file counts as read."; exit 1; } ;; esac
 case $1 in
+  guard) for i in 1 2 3 4 5 6; do
+      if is_on && low; then turn off ERROR "The disk of the event files is low, so new events go to the indexers raw."; fi
+      [ $i = 6 ] || sleep 10
+    done ;;
+  on) if low; then echo "Not turned on: $(free) MB free, and the floor is $floor MB."; exit 1; fi
+    turn on INFO "New events go to the Log10x add-on."; sh "$0" state ;;
+  off) turn off WARN "Turned off by hand, so new events go to the indexers raw."; sh "$0" state || true ;;
+  state) is_on && now=on || now=off
+    echo "The route is $now. $(free) MB free, and the guard turns it off below $floor MB."; [ $now = on ] ;;
   unread) list 0 ;;
   clean) list 1 -mmin "+$2" | while IFS= read -r f; do rm -f -- "$f"; done ;;
-  *) echo "Usage: $0 unread | clean <minutes>"; exit 2 ;;
+  *) echo "Usage: $0 guard | on | off | state | unread | clean <minutes>"; exit 2 ;;
 esac
 `;
 
 /** What a restart of the heavy forwarder does to the other sources. */
+/** Runs a command as the user Splunk runs as. */
+const HF_AS_OWNER = `sudo -u "$(stat -c %U ${HF_HOME}/var)"`;
+/** Finds the lines of the guard. */
+const HF_GUARD_SEARCH = 'index=_internal source=*tenx_route.log route=off';
+
 const HF_RESTART_PAUSE = '# Every source that passes through this heavy forwarder pauses during the restart:';
 
 /**
@@ -1077,6 +1112,7 @@ export function heavyForwarderFiles(opts: Omit<SplunkUfPlanOptions, 'placement'>
   props: PlanFile;
   transforms: PlanFile;
   inputs: PlanFile;
+  limits: PlanFile;
   script: PlanFile;
   cron: PlanFile;
 } {
@@ -1096,7 +1132,15 @@ fs.timeBeforeClosingFileSecs = 30
   const transforms = `# The index in the condition is the one the events of ${sourcetype} already have. The compact events stay in it.
 ${index === 'main' ? '# Events a forwarder sends with no index setting have the index name default on this host and go to main.\n' : ''}# $pd:_destinationKey$ is the key in which Splunk's ingest actions name the destination of an event.
 [tenx_route_file]
-INGEST_EVAL = $pd:_destinationKey$=if(${hfIndexCondition(index)} AND isnull(tenx_sourcetype), "rfs:tenx", null())
+INGEST_EVAL = $pd:_destinationKey$=if(${hfIndexCondition(index)} AND isnull(tenx_sourcetype) AND json_extract(lookup("tenx_route", json_object("route", "tenx"), json_array("state")), "state")=="on", "rfs:tenx", null())
+
+# The switch of the guard. When Splunk cannot read it, the events go to the indexers raw.
+[tenx_route]
+filename = tenx_route.csv
+`;
+  const limits = `# How often, in seconds, Splunk reads the lookups of index-time rules again. The switch of the route is one.
+[lookup]
+ingest_lookup_refresh_period_secs = ${HF_SWITCH_SECONDS}
 `;
   const inputs = `[tenx_pipe://templates]
 disabled = 0
@@ -1107,12 +1151,14 @@ format = rfs
 index = ${index}
 ${opts.fieldProfile ? `fields = ${opts.fieldProfile}\n` : ''}`;
   // Cron reads a bare % as a line end.
-  const cron = `*/10 * * * * root sudo -u "$(stat -c \\%U ${HF_HOME}/var)" sh ${HF_FILES_SCRIPT} clean ${minutes}\n`;
+  const asSplunk = `root sudo -u "$(stat -c \\%U ${HF_HOME}/var)" sh ${HF_FILES_SCRIPT}`;
+  const cron = `* * * * * ${asSplunk} guard\n*/10 * * * * ${asSplunk} clean ${minutes}\n`;
   return {
     outputs: { path: `${HF_ROUTE_APP}/local/outputs.conf`, language: 'ini', contents: outputs },
     props: { path: `${HF_ROUTE_APP}/local/props.conf`, language: 'ini', contents: props },
     transforms: { path: `${HF_ROUTE_APP}/local/transforms.conf`, language: 'ini', contents: transforms },
     inputs: { path: `${HF_PIPE_APP}/local/inputs.conf`, language: 'ini', contents: inputs },
+    limits: { path: `${HF_ROUTE_APP}/local/limits.conf`, language: 'ini', contents: limits },
     script: { path: HF_FILES_SCRIPT, language: 'bash', contents: HF_FILES_SCRIPT_CONTENTS },
     cron: { path: HF_CRON, language: 'conf', contents: cron },
   };
@@ -1254,8 +1300,8 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         {
           label: 'Create the folder of the event files, as root',
           commands: [
-            `# Put ${HF_RFS} on a disk of its own where possible: when that disk is full, Splunk loses events of this sourcetype only.`,
-            `# Size it for twice the raw volume of the sourcetype over the longest stop of the add-on or the indexers plus ${minutes + 70} minutes.`,
+            `# Put ${HF_RFS} on a disk of its own where possible: a full disk then touches this sourcetype only.`,
+            `# Size it for twice the raw volume of the sourcetype over the longest stop of the add-on or the indexers plus ${minutes + 70} minutes, and add the guard's ${HF_FLOOR_MB / 1024} GB.`,
             `mkdir -p ${HF_RFS}`,
             `chown ${HF_OWNER} ${HF_RFS}`,
           ],
@@ -1272,51 +1318,53 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       ],
     },
     {
+      title: 'Set up the guard and the clean-up of the event files',
+      rationale:
+        'The guard turns the route off when the disk of the event files runs low, and the clean-up deletes the files the add-on has read. ' +
+        'With the route off, new events go to the indexers raw. The switch needs no restart. ' +
+        `The clean-up deletes files older than ${minutes} minutes once the add-on has read them.`,
+      files: [f.script, f.cron],
+      commands: [],
+      commandGroups: [
+        {
+          label: 'Turn the switch on and start the two jobs, as root',
+          commands: [
+            `# The guard acts below ${HF_FLOOR_MB} MB free, which covers up to 34 MB a second of event files. For a faster source, raise floor in ${HF_FILES_SCRIPT}.`,
+            `${HF_AS_OWNER} sh ${HF_FILES_SCRIPT} on`,
+            '# Cron runs the file only when root owns it and no other user can write to it:',
+            `chown root: ${HF_FILES_SCRIPT} ${HF_CRON} && chmod 644 ${HF_FILES_SCRIPT} ${HF_CRON}`,
+          ],
+        },
+        {
+          label: "Alert on the guard and on the add-on, from the host's monitoring, once the route is in place",
+          commands: [
+            '# Run both lines every few minutes and alert when one fails.',
+            `${HF_AS_OWNER} sh ${HF_FILES_SCRIPT} state`,
+            `pgrep -f '${HF_ENGINE}' > /dev/null && echo "The add-on runs." || { echo "The add-on does not run."; false; }`,
+            `# The guard also writes a line to _internal. This search finds it: ${HF_GUARD_SEARCH}`,
+            `# When the add-on does not run, read the lines with tenx_pipe in ${HF_HOME}/var/log/splunk/splunkd.log, then restart the heavy forwarder, which starts it.`,
+            `# To turn the route on again once the disk has room, or off by hand, run the first line with on or off in place of state.`,
+          ],
+        },
+      ],
+    },
+    {
       title: 'Route the sourcetype to the Log10x add-on',
       rationale:
         `The heavy forwarder writes the events of \`${sourcetype}\` to files, and the add-on turns them into compact events. ` +
         `The app \`tenx_route\` adds a file destination beside the existing \`[tcpout]\` groups and sends the events of \`${sourcetype}\` in \`${index}\` to it. ` +
         'Each event keeps its time, host, source and index. ' +
         'Keep `isnull(tenx_sourcetype)` in the condition: compact events carry that field, and the condition keeps them out of the files.',
-      files: [f.outputs, f.props, f.transforms, f.inputs],
+      files: [f.outputs, f.props, f.transforms, f.limits, f.inputs],
       commands: [
         '# The route goes on the first heavy forwarder the events pass through, which parses them. A later heavy forwarder does not apply it to them.',
-        '# Events in an index the condition does not name go to the indexers raw. To name a second index, write:',
-        `#    (${index === 'main' ? 'index=="main" OR index=="default"' : `index=="${index}"`} OR index=="<other index>") AND isnull(tenx_sourcetype)`,
+        '# Events in an index the condition does not name go to the indexers raw. To name a second index, write the index part as:',
+        `#    (${index === 'main' ? 'index=="main" OR index=="default"' : `index=="${index}"`} OR index=="<other index>")`,
         '# Add that index to the tenx-events macro on the search head as well. The macro tells the Log10x App where the compact events are.',
         '# Give the files to the user Splunk runs as:',
         `chown -R ${HF_OWNER} ${HF_ROUTE_APP} ${HF_PIPE_APP}`,
         HF_RESTART_PAUSE,
         RESTART_HF,
-      ],
-    },
-    {
-      title: 'Schedule the clean-up of the event files',
-      rationale:
-        'A scheduled job deletes old event files, because neither Splunk nor the add-on deletes them. ' +
-        `Every ten minutes it deletes files older than ${minutes} minutes once the add-on has read them. ` +
-        'Files the add-on has not read stay, so give the disk room for its longest stop.',
-      files: [f.script, f.cron],
-      commands: [],
-      commandGroups: [
-        {
-          label: 'Start the clean-up job, as root',
-          commands: [
-            '# The job keeps every file the add-on has not read. While the add-on is stopped, those files fill the disk.',
-            '# Cron runs the file only when root owns it and no other user can write to it:',
-            `chown root: ${HF_FILES_SCRIPT} ${HF_CRON} && chmod 644 ${HF_FILES_SCRIPT} ${HF_CRON}`,
-          ],
-        },
-        {
-          label: "Alert on the disk and on the add-on, from the host's monitoring",
-          commands: [
-            '# Run both lines every few minutes and alert when one fails. Set 20480, in MB, to twice the raw volume that arrives in the time needed to react.',
-            `df -Pm ${HF_RFS} | awk 'END { print $4 " MB free"; exit $4 < 20480 }'`,
-            `pgrep -f '${HF_ENGINE}' > /dev/null && echo "The add-on runs." || { echo "The add-on does not run."; false; }`,
-            `# When the add-on does not run, read the lines with tenx_pipe in ${HF_HOME}/var/log/splunk/splunkd.log, then restart the heavy forwarder, which starts it.`,
-            '# When the disk fills up, take the route off with the first step of the removal. New events then go to the indexers raw.',
-          ],
-        },
       ],
     },
   ];
@@ -1326,6 +1374,13 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       question: `Is the add-on running? The count is 1, for the stanza \`[tenx_pipe://${HF_STANZA}]\`; \`[tenx_pipe://templates]\` is not counted. When the count is 0, the add-on's errors are in \`${HF_HOME}/var/log/splunk/splunkd.log\`, on lines with \`tenx_pipe\`.`,
       commands: [`pgrep -fc '${HF_ENGINE}'`],
       expectOutput: '^[1-9][0-9]*\\s*$',
+      timeoutSec: 60,
+    },
+    {
+      name: 'guard',
+      question: 'Is the route on? The guard turns it off when the disk of the event files runs low, and `' + HF_AS_OWNER + ' sh ' + HF_FILES_SCRIPT + ' on` turns it on again once the disk has room. The add-on then goes on with the files that are there.',
+      commands: [`${HF_AS_OWNER} sh ${HF_FILES_SCRIPT} state`],
+      expectOutput: '^The route is on\\.',
       timeoutSec: 60,
     },
     {
@@ -1387,7 +1442,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   ];
   const teardown: PlanStep[] = [
     {
-      title: 'Stop routing the sourcetype to the Log10x add-on',
+      title: 'Remove the route to the Log10x add-on',
       rationale:
         `Removes the route from the heavy forwarder, so that the events of \`${sourcetype}\` go to the indexers raw. ` +
         `After the restart no new file reaches \`${HF_RFS}\`, and the add-on reads the files that are there.`,
@@ -1410,20 +1465,13 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       title: 'Remove the Log10x add-on and the files',
       rationale:
         'Removes what the install added to the heavy forwarder, and restarts it. ' +
-        'Remove the clean-up job and the two apps, restart the heavy forwarder, then delete the event files and the checkpoint folder of the add-on. ' +
+        'Remove the guard, the clean-up job and the two apps, restart the heavy forwarder, then delete the event files and the checkpoint folder of the add-on. ' +
         'The `_indexers` package of the Log10x App has a block of its own, because an instance that also searches needs the app. ' +
         'Keep the Log10x App on the search head and the `tenx_dml` index as long as the compact events already indexed are searched.',
       commands: [],
       commandGroups: [
         {
-          label: 'Optional, only where nobody searches on this instance and no other host sends compact events through it: remove the _indexers package',
-          commands: [
-            '# The search head keeps the Log10x App, and the indexers keep tenx_dml, as long as the compact events already indexed are searched.',
-            `${HF_WHOLE_APP} && echo "Kept: this is the whole Log10x App, which searches need." || rm -rf ${HF_INDEXERS_APP}`,
-          ],
-        },
-        {
-          label: 'Remove the clean-up job and the two apps, and restart the heavy forwarder',
+          label: 'Remove the guard, the clean-up job and the two apps, and restart the heavy forwarder',
           commands: [
             `rm -f ${HF_CRON}`,
             `rm -rf ${HF_ROUTE_APP} ${HF_PIPE_APP}`,
@@ -1434,12 +1482,20 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         {
           label: 'Delete the files of the install',
           commands: [
-            `rm -rf ${HF_RFS} ${HF_FILES_SCRIPT} ${HF_CHECKPOINT}`,
+            `rm -rf ${HF_RFS} ${HF_FILES_SCRIPT} ${HF_CHECKPOINT} ${HF_GUARD_LOG}`,
             'rmdir /opt/tenx',
             '# The engine makes this folder, which is empty while no engine runs:',
             'rmdir /tmp/tenx',
             '# This prints "nothing left", or the files that remain:',
             `find /opt/tenx /tmp/tenx ${HF_CHECKPOINT} 2>/dev/null | grep . || echo "nothing left"`,
+          ],
+        },
+        {
+          label: 'Optional, only where nobody searches on this instance and no other host sends compact events through it: remove the _indexers package',
+          commands: [
+            '# Splunk stops using the package at its next restart.',
+            '# The search head keeps the Log10x App, and the indexers keep tenx_dml, as long as the compact events already indexed are searched.',
+            `${HF_WHOLE_APP} && echo "Kept: this is the whole Log10x App, which searches need." || rm -rf ${HF_INDEXERS_APP}`,
           ],
         },
       ],

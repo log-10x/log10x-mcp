@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -151,7 +151,7 @@ test('heavy forwarder: the event folder belongs to the user Splunk runs as, and 
   assert.equal(cmds.filter((c) => c.endsWith('splunk restart')).length, 1);
   const route = install.find((s) => s.title === 'Route the sourcetype to the Log10x add-on')!;
   assert.deepEqual(route.files!.map((f) => f.path.split('/').slice(-3).join('/')), [
-    'tenx_route/local/outputs.conf', 'tenx_route/local/props.conf', 'tenx_route/local/transforms.conf', 'TA-tenx-pipe/local/inputs.conf',
+    'tenx_route/local/outputs.conf', 'tenx_route/local/props.conf', 'tenx_route/local/transforms.conf', 'tenx_route/local/limits.conf', 'TA-tenx-pipe/local/inputs.conf',
   ]);
   assert.match(route.commands.at(-1)!, /splunk restart$/);
 });
@@ -168,7 +168,7 @@ test('heavy forwarder: the teardown takes the route off, waits, and removes ever
   const restart = td.map((c) => c.endsWith('splunk restart')).lastIndexOf(true);
   assert.ok(td.findIndex((c) => c.includes(' /opt/splunk/etc/apps/TA-tenx-pipe')) < restart);
   assert.ok(restart < td.findIndex((c) => c.startsWith('rm ') && c.includes('modinputs/tenx_pipe')), 'the add-on creates its folder again until the restart');
-  assert.match(td.at(-1)!, /echo "nothing left"$/);
+  assert.match(td.at(-2)!, /echo "nothing left"$/);
 });
 
 test('heavy forwarder: the notes state the index-time rules, the condition, the disk and the hosts with no plan', () => {
@@ -177,9 +177,9 @@ test('heavy forwarder: the notes state the index-time rules, the condition, the 
   assert.match(text, /`SEDCMD` masks, `nullQueue` filters and index routing set for the sourcetype take effect before the events are written to the files\./);
   assert.match(text, /WRITE_META/);
   assert.match(text, /Name every index the events can be routed to in the route's condition\. Events in an index it does not name go to the indexers raw\./);
-  assert.match(text, /Splunk then loses events and may not report it/);
+  assert.match(text, /guard turns the route off .* Splunk loses events and may not report it/);
   assert.match(text, /no plan for a heavy forwarder on Windows or on another processor/);
-  assert.match(commands(install).join('\n'), /\(index=="wineventlog" OR index=="<other index>"\) AND isnull\(tenx_sourcetype\)/);
+  assert.match(commands(install).join('\n'), /\(index=="wineventlog" OR index=="<other index>"\)/);
   for (const placement of ['per-host', 'heavy-forwarder'] as const) {
     for (const n of splunkUfRecipe({ placement }).notes) assert.doesNotMatch(n, /index-time fields/, placement);
   }
@@ -297,7 +297,7 @@ test('heavy forwarder: the shown commands carry the index check, the offline dow
 
 test('heavy forwarder: the whole Log10x App is neither replaced by the install nor deleted by the removal', () => {
   const parts = splunkUfRecipe(HF);
-  const group = parts.teardown[2].commandGroups![0];
+  const group = parts.teardown[2].commandGroups!.at(-1)!;
   assert.match(group.label, /^Optional, only where nobody searches on this instance and no other host sends compact events through it/);
   const remove = group.commands.at(-1)!;
   const install = parts.install[1].commandGroups![1].commands.at(-1)!;
@@ -331,6 +331,43 @@ test('both plans: the add-on is unpacked only when its checksum matches the pinn
     const unpack = commands(splunkUfRecipe({ placement }).install).find((c) => c.includes('TA-tenx-pipe') && c.includes('tar -xzf'))!;
     assert.match(unpack, /^echo "[0-9a-f]{64}  \/tmp\/TA-tenx-pipe-\d+\.\d+\.\d+-linux-x86_64\.tar\.gz" \| sha256sum -c && tar /);
   }
+});
+
+test('heavy forwarder: the guard turns the route off below the floor, logs it, and stays off until it is turned on', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tenx-guard-'));
+  const [rfs, bin, script, csv, log] = ['rfs', 'bin', 'rfs.sh', 'app/lookups/tenx_route.csv', 'tenx_route.log'].map((d) => join(root, d));
+  for (const d of [rfs, bin]) mkdirSync(d);
+  writeFileSync(script, heavyForwarderFiles(HF).script.contents
+    .replaceAll('/opt/splunk/etc/apps/tenx_route', join(root, 'app')).replace('/opt/splunk/var/log/splunk/tenx_route.log', log).replace('files=/opt/tenx/rfs', `files=${rfs}`));
+  writeFileSync(join(bin, 'sleep'), '#!/bin/sh\n', { mode: 0o755 });
+  const run = (free: number, ...args: string[]) => {
+    writeFileSync(join(bin, 'df'), `#!/bin/sh\necho Filesystem\necho disk 9999 1 ${free} 1% /x\n`, { mode: 0o755 });
+    return spawnSync('sh', [script, ...args], { encoding: 'utf8', env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+  };
+  const probeOut = new RegExp(probe(splunkUfRecipe(HF).verify, (p) => p.name === 'guard', 'guard').expectOutput!);
+  assert.equal(run(2047, 'on').status, 1);
+  assert.equal(existsSync(csv), false);
+  assert.match(run(2048, 'on').stdout, probeOut);
+  assert.equal(readFileSync(csv, 'utf8'), 'route,state\ntenx,on\n');
+  run(2048, 'guard');
+  assert.equal(run(2048, 'state').status, 0);
+  run(2047, 'guard');
+  assert.equal(readFileSync(csv, 'utf8'), 'route,state\ntenx,off\n');
+  run(9000, 'guard');
+  const off = run(9000, 'state');
+  assert.equal(off.status, 1);
+  assert.doesNotMatch(off.stdout, probeOut);
+  const lines = readFileSync(log, 'utf8').trim().split('\n');
+  assert.equal(lines.length, 2);
+  assert.match(lines[1], / level=ERROR route=off free_mb=2047 floor_mb=2048 message="/);
+  assert.equal(run(9000, 'on').status, 0);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('heavy forwarder: the switch is on and the guard runs before the route is written', () => {
+  const { install } = splunkUfRecipe(HF);
+  const guard = install.findIndex((s) => commands([s]).some((c) => c.endsWith('rfs.sh on')));
+  assert.ok(guard > 0 && guard < install.findIndex((s) => s.files?.some((f) => f.path.endsWith('tenx_route/local/props.conf'))));
 });
 
 test('both plans: no text addresses the reader', () => {
