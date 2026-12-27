@@ -54,8 +54,8 @@ test('route: a value outside the list is refused with a sentence and gets no pla
 
 // The first half of the SHA-256 of each part, with the Receiver image left out.
 const FILE_RELAY = [
-  [OWN, { hosts: '2b8c5fe53cb25648', notes: '8a62946bcc756d2d', install: 'c5f80fb54ef9b0b0', verify: 'f17e3e2aa31fb6f7', teardown: '72c34b5ee746b82f' }],
-  [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: 'a31e3147450b6fc2', install: 'e66b76cf15db7a11', verify: '85013b192449ee45', teardown: '56b17c41a6aa5936' }],
+  [OWN, { hosts: '2b8c5fe53cb25648', notes: '8e06e5c723c4ceef', install: 'c5f80fb54ef9b0b0', verify: '070c3d873802c85f', teardown: '72c34b5ee746b82f' }],
+  [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: 'f66b7f654ed4621a', install: 'e66b76cf15db7a11', verify: '771a165d0d8bfdd0', teardown: '56b17c41a6aa5936' }],
 ] as const;
 
 test('file relay: every field but `handEdit` keeps its exact text', () => {
@@ -112,7 +112,7 @@ test('pipe: the host needs no container, second forwarder, Java or root', () => 
 test('every plan that names the heavy forwarder route carries the warning about a full disk', () => {
   for (const opts of [OWN, SAMPLE, { ...OWN, route: 'file-relay' }, { placement: 'heavy-forwarder' }] as const) {
     const { notes } = plan(opts);
-    assert.ok(notes.some((n) => n.includes('does not write the events and does not report it')), JSON.stringify(opts));
+    assert.ok(notes.some((n) => n.includes('loses events and may not report it')), JSON.stringify(opts));
   }
 });
 
@@ -153,7 +153,7 @@ test('pipe: the add-on is the archive of the engine release the plans pin, and i
   const add = step(install, 'Install the Log10x add-on on the Universal Forwarder').commands;
   const version = manifestEngineVersion()!;
   assert.ok(add.some((c) => c.startsWith('curl ') && c.endsWith(` ${DOC_CURL.replaceAll('<version>', version)}`)), add.join('\n'));
-  assert.ok(add.some((c) => c.startsWith('tar -xzf ') && c.includes(' -C /opt/splunkforwarder/etc/apps')));
+  assert.ok(add.some((c) => /^echo "[0-9a-f]{64}  \/tmp\/TA-tenx-pipe-[^"]+" \| sha256sum -c && tar -xzf /.test(c) && c.includes(' -C /opt/splunkforwarder/etc/apps')));
   assert.equal(add.at(-1), 'mkdir -p /opt/splunkforwarder/etc/apps/TA-tenx-pipe/local');
   assert.equal(install.indexOf(step(install, 'Configure the Log10x add-on')), install.indexOf(step(install, 'Install the Log10x add-on on the Universal Forwarder')) + 1);
 });

@@ -85,7 +85,7 @@ export interface HandEdit {
 }
 
 /** What an action in Splunk Web is about, the same wherever the action appears. */
-export type HandActionId = 'indexes' | 'app' | 'hec-token' | 'macro';
+export type HandActionId = 'indexes' | 'app' | 'hec-token' | 'macro' | 'event-index';
 
 /** One action in Splunk Web, with the two texts of a hand edit. Each id appears once in a step. */
 export type HandAction = { id: HandActionId } & Pick<HandEdit, 'instruction' | 'more'>;

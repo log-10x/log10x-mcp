@@ -353,10 +353,11 @@ test('Universal Forwarder: a named deployment gives its own index file and comma
       return [s.files!.map((f) => f.label), s.commandGroups!.map((g) => g.label)];
     };
     const HEAD = 'Search head, or the standalone instance';
+    const find = o.placement === 'heavy-forwarder' ? ['Find the index of the events, on the search head'] : [];
     const alsoOnHead = o.placement === 'heavy-forwarder' ? ['Search head'] : [];
-    assert.deepEqual(labels(), [[ONE, MANAGER], [ONE, MANAGER, HEAD]]);
-    assert.deepEqual(labels('standalone'), [[ONE], [ONE, HEAD]]);
-    assert.deepEqual(labels('indexer-cluster'), [[MANAGER, ...alsoOnHead], [MANAGER, HEAD]]);
+    assert.deepEqual(labels(), [[ONE, MANAGER], [ONE, MANAGER, ...find, HEAD]]);
+    assert.deepEqual(labels('standalone'), [[ONE], [ONE, ...find, HEAD]]);
+    assert.deepEqual(labels('indexer-cluster'), [[MANAGER, ...alsoOnHead], [MANAGER, ...find, HEAD]]);
     for (const deployment of ['standalone', 'indexer-cluster'] as const) {
       const [today, there] = [splunkUfPlanParts(o)!, splunkUfPlanParts({ ...o, splunkDeployment: deployment })!];
       const rest = (p: typeof today) => ({ ...p, install: p.install.filter((s) => !s.title.startsWith('Prepare')) });
@@ -445,7 +446,7 @@ test('heavy forwarder on Splunk Cloud: only the Splunk step and the checks in Sp
     const [step] = there.install;
     assert.equal(step.title, 'Prepare Splunk');
     assert.deepEqual([step.files, step.commandGroups, step.handActions!.after], [undefined, undefined, []]);
-    assert.deepEqual(step.handActions!.actions.map((a) => a.id), ['indexes', 'app', 'macro']);
+    assert.deepEqual(step.handActions!.actions.map((a) => a.id), ['indexes', 'app', 'macro', 'event-index']);
     assert.equal(step.handActions!.actions[0].instruction, `Create the index \`tenx_dml\`, and \`${index}\` where the stack does not have it.`);
     assert.ok(step.commands.every((c) => c.startsWith('#')));
     assert.ok(step.rationale.endsWith(`They must be able to write to \`${index}\` and to \`tenx_dml\`.`));
@@ -463,7 +464,7 @@ test('heavy forwarder on Splunk Cloud: only the Splunk step and the checks in Sp
       assert.equal(search.replace(' earliest=0', ''), spl);
       return true;
     });
-    assert.deepEqual(inWeb.map((v) => v.name), ['template records', 'compact events', 'expansion']);
+    assert.deepEqual(inWeb.map((v) => v.name), ['template records', 'compact events', 'raw and compact', 'expansion']);
   }
 });
 

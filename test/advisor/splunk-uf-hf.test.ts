@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -85,11 +85,11 @@ test('heavy forwarder: every verify probe states its pass, and the Splunk probes
   for (const p of probes) assert.ok(p.expectOutput, p.name);
   const splunk = probes.filter((p) => p.commands.some((c) => c.includes('/opt/splunk/bin/splunk search')));
   assert.ok(splunk.length >= 2);
-  for (const p of splunk) for (const c of p.commands) assert.match(c, p.name === 'template records' ? /index=tenx_dml/ : /sourcetype=tenx_encoded/, p.name);
+  for (const p of splunk) for (const c of p.commands) assert.match(c, p.name === 'template records' ? /index=tenx_dml/ : p.name === 'raw and compact' ? /count\(tenx_sourcetype\) as compact/ : /sourcetype=tenx_encoded/, p.name);
   const indexed = probe(probes, (p) => p.name === 'compact events', 'indexed count');
   assert.doesNotMatch('count\n-----\n    0\n', new RegExp(indexed.expectOutput!));
   assert.match('count\n-----\n   10\n', new RegExp(indexed.expectOutput!));
-  for (const p of splunk.filter((p) => p.name !== 'template records')) {
+  for (const p of splunk.filter((p) => !['template records', 'raw and compact'].includes(p.name))) {
     const c = p.commands.join(' ');
     assert.ok(c.includes('index=wineventlog (sourcetype=tenx_encoded OR tenx_sourcetype::*) _index_earliest=-24h'), p.name);
   }
@@ -164,7 +164,7 @@ test('heavy forwarder: the teardown takes the route off, waits, and removes ever
   assert.match(td[2], /unread; unsent/);
   const removed = td.slice(3).filter((c) => c.startsWith('rm ')).flatMap((c) => c.split(/\s+/));
   const files = parts.install.slice(2).flatMap((s) => s.files ?? []).map((f) => f.path.replace(/\/local\/.*$/, ''));
-  for (const p of [...files, '/opt/tenx/rfs', '/opt/splunk/etc/apps/tenx-for-splunk', '/opt/splunk/var/lib/splunk/modinputs/tenx_pipe']) assert.ok(removed.includes(p), p);
+  for (const p of [...files, '/opt/tenx/rfs', '/opt/splunk/var/lib/splunk/modinputs/tenx_pipe']) assert.ok(removed.includes(p), p);
   const restart = td.map((c) => c.endsWith('splunk restart')).lastIndexOf(true);
   assert.ok(td.findIndex((c) => c.includes(' /opt/splunk/etc/apps/TA-tenx-pipe')) < restart);
   assert.ok(restart < td.findIndex((c) => c.startsWith('rm ') && c.includes('modinputs/tenx_pipe')), 'the add-on creates its folder again until the restart');
@@ -176,8 +176,8 @@ test('heavy forwarder: the notes state the index-time rules, the condition, the 
   const text = notes.join('\n');
   assert.match(text, /`SEDCMD` masks, `nullQueue` filters and index routing set for the sourcetype take effect before the events are written to the files\./);
   assert.match(text, /WRITE_META/);
-  assert.match(text, /Name every index the events can be routed to in the route's condition\. Events in an index it does not name are forwarded uncompacted\./);
-  assert.match(text, /does not write the events and does not report it/);
+  assert.match(text, /Name every index the events can be routed to in the route's condition\. Events in an index it does not name go to the indexers raw\./);
+  assert.match(text, /Splunk then loses events and may not report it/);
   assert.match(text, /no plan for a heavy forwarder on Windows or on another processor/);
   assert.match(commands(install).join('\n'), /\(index=="wineventlog" OR index=="<other index>"\) AND isnull\(tenx_sourcetype\)/);
   for (const placement of ['per-host', 'heavy-forwarder'] as const) {
@@ -207,6 +207,8 @@ interface WaitState {
   positions?: boolean;
   /** Run the clean-up job in place of the wait, and list the files it leaves. */
   clean?: boolean;
+  /** End each file with a newline. */
+  line?: boolean;
 }
 
 /** Runs the wait of the removal on such a state, with stand-ins for GNU find and stat. */
@@ -218,7 +220,7 @@ function runWait(o: WaitState) {
   script('find', `[[ "$*" == *'-mmin -'* ]] && exit 0\nfor f in ${rfs}/*.ndjson; do echo $(wc -c < "$f") "$f"; done`);
   script('stat', '[ -e "$3" ] && echo $(wc -c < "$3")');
   script('sleep', '[ "$1" = 30 ]');
-  for (const [name, size] of Object.entries(o.files)) writeFileSync(join(rfs, name), 'x'.repeat(size));
+  for (const [name, size] of Object.entries(o.files)) writeFileSync(join(rfs, name), size && (o.line ?? !o.clean) ? 'x'.repeat(size - 1) + '\n' : 'x'.repeat(size));
   for (const [name, size] of Object.entries(o.spool)) writeFileSync(join(state, 'spool', name), 'x'.repeat(size));
   writeFileSync(join(state, 'spool/sent'), `0 1 0 .\n${o.sent}\n`);
   writeFileSync(join(state, 'positions'), ['tenx-positions 1', ...Object.entries(o.read).map(([name, n]) => `69:1 ${n} aa bb ${rfs}/${name}`), ''].join('\n'));
@@ -265,7 +267,9 @@ test('heavy forwarder: the clean-up deletes only the files the add-on has read t
     read: { 'read.ndjson': '30!', 'b c.ndjson': '40', 'part.ndjson': '20' },
     sent: '9 1 50 .', spool: { events: 50 }, clean: true,
   };
-  assert.equal(runWait(state).stdout, 'new.ndjson\npart.ndjson\n');
+  assert.equal(runWait({ ...state, line: true }).stdout, 'new.ndjson\npart.ndjson\n');
+  // With no newline after the read position, the rest is a line a full disk cut.
+  assert.equal(runWait(state).stdout, '');
   const none = runWait({ ...state, positions: false }).stdout;
   assert.match(none, /^Cannot read .*positions, so no file counts as read\.\n/);
   assert.equal(none.match(/\.ndjson/g)!.length, 5);
@@ -289,6 +293,44 @@ test('heavy forwarder: the shown commands carry the index check, the offline dow
     cmds.forEach((c, i) => { if (c.endsWith('splunk restart')) assert.match(cmds[i - 1], /Every source that passes .* pauses/); });
   }
   assert.match(parts.teardown[1].commands.slice(0, 2).join('\n'), /only after it prints:\n#    The add-on has read every file and sent every event\.$/);
+});
+
+test('heavy forwarder: the whole Log10x App is neither replaced by the install nor deleted by the removal', () => {
+  const parts = splunkUfRecipe(HF);
+  const group = parts.teardown[2].commandGroups![0];
+  assert.match(group.label, /^Optional, only where nobody searches on this instance and no other host sends compact events through it/);
+  const remove = group.commands.at(-1)!;
+  const install = parts.install[1].commandGroups![1].commands.at(-1)!;
+  for (const c of commands(parts.teardown)) if (c.includes('tenx-for-splunk')) assert.equal(c, remove);
+  for (const whole of [true, false]) {
+    const root = mkdtempSync(join(tmpdir(), 'tenx-hf-'));
+    const app = join(root, 'tenx-for-splunk');
+    mkdirSync(join(app, 'default'), { recursive: true });
+    writeFileSync(join(app, 'default', whole ? 'macros.conf' : 'props.conf'), '');
+    const run = (c: string) => execFileSync('sh', ['-c', c.replaceAll('/opt/splunk/etc/apps', root).replaceAll('/tmp/tenx-app', join(root, 'work')).replace('/opt/splunk/bin/splunk', 'echo INSTALL')], { encoding: 'utf8' });
+    assert.equal(run(install).includes('INSTALL'), !whole);
+    run(remove);
+    assert.equal(existsSync(app), whole);
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('heavy forwarder: the raw and compact check passes only when no index has raw events', () => {
+  const { expectOutput } = probe(splunkUfRecipe(HF).verify, (p) => p.name === 'raw and compact', 'raw and compact');
+  const table = (...rows: string[]) => ['   index    compact raw', '----------- ------- ---', ...rows, ''].join('\n');
+  const passes = (out: string) => new RegExp(expectOutput!).test(out);
+  assert.ok(passes(table('wineventlog     120   0')));
+  assert.ok(!passes(table('wineventlog     120   3')));
+  assert.ok(!passes(table('wineventlog       0  12')));
+  assert.ok(!passes(table('main              0  12', 'wineventlog     120   0')));
+  assert.ok(!passes(''));
+});
+
+test('both plans: the add-on is unpacked only when its checksum matches the pinned one', () => {
+  for (const placement of ['per-host', 'heavy-forwarder'] as const) {
+    const unpack = commands(splunkUfRecipe({ placement }).install).find((c) => c.includes('TA-tenx-pipe') && c.includes('tar -xzf'))!;
+    assert.match(unpack, /^echo "[0-9a-f]{64}  \/tmp\/TA-tenx-pipe-\d+\.\d+\.\d+-linux-x86_64\.tar\.gz" \| sha256sum -c && tar /);
+  }
 });
 
 test('both plans: no text addresses the reader', () => {

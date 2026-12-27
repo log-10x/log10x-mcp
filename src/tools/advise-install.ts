@@ -418,7 +418,7 @@ export const adviseInstallSchema = {
         .int()
         .min(10)
         .optional()
-        .describe('heavy-forwarder: minutes an event file stays before the clean-up job deletes it. Default 1440.'),
+        .describe('heavy-forwarder: minutes an event file stays before the clean-up job deletes it, once the add-on has read it. Default 60.'),
     })
     .optional()
     .describe('With `forwarder: "splunk-uf"`: the placement, the host OS and the Splunk values the plan fills in. On Linux the wizard asks for the values the placement still needs: the log path, the index and the sourcetype for per-host; the sourcetype and its index for heavy-forwarder. Refused with another forwarder.'),

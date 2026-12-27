@@ -25,7 +25,7 @@ const PH_FLUENT_BIT_BACK = "[SERVICE]\n    HTTP_Server     On\n    HTTP_Port    
 const PH_INPUTS = "[monitor:///var/log/tenx/app.log]\nsource = /var/log/app/app.log\nindex = your_logs_index\nsourcetype = tenx_encoded\n_meta = tenx_sourcetype::your:original:sourcetype\n\n[monitor:///var/log/tenx/templates.log]\nindex = tenx_dml\nsourcetype = tenx_dml_raw_json\n";
 const HF_OUTPUTS = "[rfs:tenx]\npath = file:///opt/tenx/rfs\nformat = ndjson\ncompression = none\npartitionBy = day, sourcetype\nbatchTimeout = 5\nfs.timeBeforeClosingFileSecs = 30\n";
 const HF_PROPS = "[XmlWinEventLog]\nTRANSFORMS-zzz_tenx = tenx_route_file\n";
-const HF_TRANSFORMS = "# The index in the condition is the one the events of <sourcetype> already have. The compact events stay in it.\n[tenx_route_file]\nINGEST_EVAL = $pd:_destinationKey$=if(index==\"<index>\" AND isnull(tenx_sourcetype), \"rfs:tenx\", null())\n";
+const HF_TRANSFORMS = "# The index in the condition is the one the events of <sourcetype> already have. The compact events stay in it.\n# $pd:_destinationKey$ is the key in which Splunk's ingest actions name the destination of an event.\n[tenx_route_file]\nINGEST_EVAL = $pd:_destinationKey$=if(index==\"<index>\" AND isnull(tenx_sourcetype), \"rfs:tenx\", null())\n";
 const HF_INPUTS = "[tenx_pipe://templates]\ndisabled = 0\n\n# Each compact event keeps the index of its original event. The index below is for a file record that names none.\n[tenx_pipe://files]\nformat = rfs\nindex = <index>\n";
 const HF_CRON = '*/10 * * * * root sudo -u "$(stat -c \\%U /opt/splunk/var)" sh /opt/tenx/rfs.sh clean <minutes>\n';
 
@@ -105,7 +105,7 @@ test('heavy forwarder files: with the recipe values they equal the recipe blocks
   assert.equal(f.inputs.contents, HF_INPUTS);
   // A Windows forwarder's sourcetype takes the same line.
   assert.equal(f.props.contents, HF_PROPS + '\n[XmlWinEventLog:Security]\nTRANSFORMS-zzz_tenx = tenx_route_file\n');
-  assert.equal(f.cron.contents, HF_CRON.replace('<minutes>', '1440'));
+  assert.equal(f.cron.contents, HF_CRON.replace('<minutes>', '60'));
 });
 
 test('heavy forwarder files: the values fill the route, the stanza and the clean-up job', () => {
@@ -234,7 +234,7 @@ test('advise_install: Windows hosts get the docs link and no files', async () =>
     assert.equal(plan.install_file_count, 0);
     assert.equal(plan.blockers.length, 1);
     if (placement === 'heavy-forwarder') assert.match(plan.blockers[0], /^The Log10x add-on runs on Linux x86_64 only, so there is no plan for a heavy forwarder on Windows or on another processor\./);
-    else assert.match(plan.blockers[0], /^The Log10x add-on runs on Linux only, .* does not write the events and does not report it\.$/);
+    else assert.match(plan.blockers[0], /^The Log10x add-on runs on Linux only, .* loses events and may not report it\.$/);
     assert.ok(plan.blockers[0].includes(placement === 'per-host' ? SPLUNK_UF_DOC_URL : SPLUNK_UF_HF_DOC_URL));
     assert.doesNotMatch(String(plan.markdown), /```/);
   }

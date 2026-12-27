@@ -135,6 +135,11 @@ export const NATIVE_RUNTIME_IMAGE = 'log10x/edge-10x:latest';
 export const EDGE_MANIFEST_IMAGE =
   'log10x/edge-10x:1.1.189@sha256:a3bfdeaed369e61a810c56e45e7f7fb386affb47f44bfa5831c3b35b1e64b36c';
 
+/** The sha256 of the Splunk add-on's archive in the engine release, by version. It moves with the pin above. */
+export const ADD_ON_ARCHIVE_SHA256: Readonly<Record<string, string>> = {
+  '1.1.189': '128030e2987e16b14bb5ace9f5e156eb7333a1eefbaf9ebad3a06d869d3757ee',
+};
+
 /**
  * The Filebeat image written into manifests: the newest version tag published
  * for log10x/filebeat-10x, by digest. Its version can trail the edge image's.
