@@ -1064,7 +1064,7 @@ const HF_AS_OWNER = `sudo -u "$(stat -c %U ${HF_HOME}/var)"`;
 /** Finds the lines of the guard. */
 const HF_GUARD_SEARCH = 'index=_internal source=*tenx_route.log route=off';
 
-const HF_RESTART_PAUSE = '# Every source that passes through this heavy forwarder pauses during the restart:';
+const HF_RESTART_PAUSE = '# Every source that passes through this heavy forwarder pauses during the restart. Where systemd runs Splunk, run systemctl restart Splunkd instead, or the unit that SPLUNK_SERVER_NAME in /opt/splunk/etc/splunk-launch.conf names:';
 
 /**
  * Waits until the add-on has read every event file and given every event to splunkd. It compares the last place in
@@ -1268,7 +1268,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           label: 'Get the package, on the heavy forwarder or another machine with Splunk',
           commands: [
             ...sendsToStack(opts, 'heavy forwarder'),
-            "# The add-on gives the compact events and template records to this heavy forwarder. The app's _indexers package has the rules that index them, so this host needs it beside the app on the search head.",
+            "# The add-on passes the compact events and template records to this heavy forwarder, which sends them. The app's _indexers package has the rules that index them, so this host needs it beside the app on the search head.",
             '# Run this block and the next as the user Splunk runs as. If the heavy forwarder has no outbound route, run this block on another machine with Splunk.',
             `mkdir -p ${appWork}`,
             `# Download the Log10x App package, version 1.4.8 or later, from Splunkbase and save it as ${appPackage}, then run the next command. slim's warnings about unknown settings can be ignored.`,
@@ -1282,7 +1282,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         {
           label: 'Install the package on the heavy forwarder',
           commands: [
-            `# If the first block ran on another machine, copy ${appWork}/out to the same path here. The command asks for the Splunk admin login.`,
+            `# If the package was unpacked on another machine, copy ${appWork}/out to the same path here. The command asks for the Splunk admin login.`,
             `${HF_WHOLE_APP} && echo "This instance has the whole Log10x App, which holds the same rules." \\\n  || /opt/splunk/bin/splunk install app ${appWork}/out/tenx-for-splunk-*-_indexers/tenx-for-splunk-*-_indexers.tar.gz -update 1 && rm -rf ${appWork}`,
           ],
         },
@@ -1291,7 +1291,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Install the Log10x add-on on the heavy forwarder',
       rationale:
-        'The add-on, `TA-tenx-pipe`, reads the event files the heavy forwarder writes and gives it compact events, which it sends with its own outputs. ' +
+        'The add-on, `TA-tenx-pipe`, reads the event files the heavy forwarder writes and passes it compact events, which the forwarder sends with its own outputs. ' +
         'The add-on holds the engine it runs, so the host needs no other package. ' +
         `The heavy forwarder writes the event files to \`${HF_RFS}\`, which belongs to the user Splunk runs as. ` +
         'For a heavy forwarder with no outbound route, download the archive on another machine and copy it to `/tmp`.',
@@ -1302,6 +1302,8 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           commands: [
             `# Put ${HF_RFS} on a disk of its own where possible: a full disk then touches this sourcetype only.`,
             `# Size it for twice the raw volume of the sourcetype over the longest stop of the add-on or the indexers plus ${minutes + 70} minutes, and add the guard's ${HF_FLOOR_MB / 1024} GB.`,
+            `# The ${minutes + 70} minutes: a file takes events for up to 60, stays ${minutes} more, and the clean-up runs every 10.`,
+            `# Example: 10 GB raw a day and a stop of 6 hours need about ${Math.ceil((20 / 24) * (6 + (minutes + 70) / 60) + HF_FLOOR_MB / 1024)} GB.`,
             `mkdir -p ${HF_RFS}`,
             `chown ${HF_OWNER} ${HF_RFS}`,
           ],
@@ -1342,7 +1344,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             `${HF_AS_OWNER} sh ${HF_FILES_SCRIPT} state`,
             `pgrep -f '${HF_ENGINE}' > /dev/null && echo "The add-on runs." || { echo "The add-on does not run."; false; }`,
             `# The guard also writes a line to _internal. This search finds it: ${HF_GUARD_SEARCH}`,
-            `# When the add-on does not run, read the lines with tenx_pipe in ${HF_HOME}/var/log/splunk/splunkd.log, then restart the heavy forwarder, which starts it.`,
+            `# Splunk starts the add-on again within seconds when it ends. When it stays down, the lines with tenx_pipe in ${HF_HOME}/var/log/splunk/splunkd.log give the reason.`,
             `# To turn the route on again once the disk has room, or off by hand, run the first line with on or off in place of state.`,
           ],
         },
@@ -1357,6 +1359,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         'Keep `isnull(tenx_sourcetype)` in the condition: compact events carry that field, and the condition keeps them out of the files.',
       files: [f.outputs, f.props, f.transforms, f.limits, f.inputs],
       commands: [
+        '# The plan has been run on Splunk 10.4.3. The route is for a sourcetype with no ingest actions ruleset or destination of its own.',
         '# The route goes on the first heavy forwarder the events pass through, which parses them. A later heavy forwarder does not apply it to them.',
         '# Events in an index the condition does not name go to the indexers raw. To name a second index, write the index part as:',
         `#    (${index === 'main' ? 'index=="main" OR index=="default"' : `index=="${index}"`} OR index=="<other index>")`,
@@ -1484,7 +1487,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           commands: [
             `rm -rf ${HF_RFS} ${HF_FILES_SCRIPT} ${HF_CHECKPOINT} ${HF_GUARD_LOG}`,
             'rmdir /opt/tenx',
-            '# The engine makes this folder, which is empty while no engine runs:',
+            '# The add-on makes this folder, which is empty once it has stopped:',
             'rmdir /tmp/tenx',
             '# This prints "nothing left", or the files that remain:',
             `find /opt/tenx /tmp/tenx ${HF_CHECKPOINT} 2>/dev/null | grep . || echo "nothing left"`,
