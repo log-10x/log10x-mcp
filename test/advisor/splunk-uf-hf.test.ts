@@ -8,7 +8,7 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -177,7 +177,7 @@ test('heavy forwarder: the notes state the index-time rules, the condition, the 
   assert.match(text, /`SEDCMD` masks, `nullQueue` filters and index routing set for the sourcetype take effect before the events are written to the files\./);
   assert.match(text, /WRITE_META/);
   assert.match(text, /Name every index the events can be routed to in the route's condition\. Events in an index it does not name go to the indexers raw\./);
-  assert.match(text, /guard turns the route off .* Splunk loses events and may not report it/);
+  assert.match(text, /guard turns the route off when the disk of its file destination .* Where the guard does not run, or .* Splunk loses events and may not report it/);
   assert.match(text, /no plan for a heavy forwarder on Windows or on another processor/);
   assert.match(commands(install).join('\n'), /\(index=="wineventlog" OR index=="<other index>"\)/);
   for (const placement of ['per-host', 'heavy-forwarder'] as const) {
@@ -351,6 +351,20 @@ test('heavy forwarder: the guard turns the route off below the floor, logs it, a
   assert.equal(readFileSync(csv, 'utf8'), 'route,state\ntenx,on\n');
   run(2048, 'guard');
   assert.equal(run(2048, 'state').status, 0);
+  const stamp = join(root, 'app/lookups/tenx_route.stamp');
+  const stopped = () => {
+    const r = run(2048, 'state');
+    assert.equal(r.status, 1);
+    assert.match(r.stdout, /^The guard has not run for 3 minutes\. Check the cron job in \/etc\/cron\.d\/tenx-rfs\./);
+    assert.doesNotMatch(r.stdout, new RegExp(probeOut.source, 'm'));
+  };
+  const old = new Date(Date.now() - 5 * 60_000);
+  utimesSync(stamp, old, old);
+  stopped();
+  run(2048, 'guard');
+  assert.match(run(2048, 'state').stdout, probeOut);
+  rmSync(stamp);
+  stopped();
   run(2047, 'guard');
   assert.equal(readFileSync(csv, 'utf8'), 'route,state\ntenx,off\n');
   run(9000, 'guard');
@@ -361,6 +375,22 @@ test('heavy forwarder: the guard turns the route off below the floor, logs it, a
   assert.equal(lines.length, 2);
   assert.match(lines[1], / level=ERROR route=off free_mb=2047 floor_mb=2048 message="/);
   assert.equal(run(9000, 'on').status, 0);
+  rmSync(root, { recursive: true, force: true });
+});
+
+test('heavy forwarder: the removal deletes the work folder of the engine only when no engine runs', () => {
+  const root = mkdtempSync(join(tmpdir(), 'tenx-work-'));
+  const work = join(root, 'tenx');
+  const line = commands(splunkUfRecipe(HF).teardown).find((c) => c.endsWith('rm -rf /tmp/tenx'))!;
+  const run = (engines: number) => {
+    writeFileSync(join(root, 'pgrep'), `#!/bin/sh\nexit ${engines ? 0 : 1}\n`, { mode: 0o755 });
+    return execFileSync('sh', ['-c', line.replaceAll('/tmp/tenx', work)], { encoding: 'utf8', env: { ...process.env, PATH: `${root}:${process.env.PATH}` } });
+  };
+  mkdirSync(join(work, '1234'), { recursive: true });
+  assert.match(run(1), /^Kept /);
+  assert.equal(existsSync(work), true);
+  run(0);
+  assert.equal(existsSync(work), false);
   rmSync(root, { recursive: true, force: true });
 });
 

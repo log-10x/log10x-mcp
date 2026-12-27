@@ -156,7 +156,7 @@ const INDEX_FILES_COMMANDS = [
 
 /** The risk of the route through a heavy forwarder, for every plan that names it. */
 export const HF_DISK_WARNING =
-  'A guard turns the route off when the disk of its file destination runs low, and new events then arrive raw. Where that disk fills faster than the guard works, Splunk loses events and may not report it.';
+  'A guard turns the route off when the disk of its file destination runs low, and new events then arrive raw. Where the guard does not run, or that disk fills faster than the guard works, Splunk loses events and may not report it.';
 
 /** What the add-on does, before any step or check names it. */
 function addOnIntro(where: string, runAs: string[]): string[] {
@@ -1004,6 +1004,9 @@ const HF_FLOOR_MB = 2048;
 /** The switch the route's condition reads at index time, and how often Splunk reads it again. */
 const HF_SWITCH = `${HF_ROUTE_APP}/lookups/tenx_route.csv`;
 const HF_SWITCH_SECONDS = 10;
+/** The guard touches this file on each pass, so its age shows whether the guard runs. */
+const HF_GUARD_STAMP = `${HF_ROUTE_APP}/lookups/tenx_route.stamp`;
+const HF_GUARD_STALE_MINUTES = 3;
 /** Splunk sends the files of this folder to `_internal`. */
 const HF_GUARD_LOG = `${HF_HOME}/var/log/splunk/tenx_route.log`;
 /** Lists the event files the add-on has not read to the end, deletes the old ones it has, and switches the route: it compares each file's size with the bytes read in `positions`, and the free space with the floor. */
@@ -1012,12 +1015,13 @@ const HF_FILES_SCRIPT_CONTENTS = `#!/bin/sh
 # Looks after the event files of the route to the Log10x add-on. Run it as the user Splunk runs as.
 #   guard            for a minute, turns the route off when the disk has less than floor MB free
 #   on, off          turns the route on or off, with no restart
-#   state            prints whether the route is on, and fails when it is off
+#   state            prints whether the route is on, and fails when it is off or the guard has stopped
 #   unread           lists the files the add-on has not read to the end
 #   clean <minutes>  deletes the files the add-on has read that are older than <minutes>
 floor=${HF_FLOOR_MB}
 files=${HF_RFS}
 switch=${HF_SWITCH}
+stamp=${HF_GUARD_STAMP}
 log=${HF_GUARD_LOG}
 positions=${HF_CHECKPOINT}/${HF_STANZA}/positions
 cd / || exit 1
@@ -1045,12 +1049,16 @@ case $1 in unread | clean) [ -r "$positions" ] || { echo "Cannot read $positions
 case $1 in
   guard) for i in 1 2 3 4 5 6; do
       if is_on && low; then turn off ERROR "The disk of the event files is low, so new events go to the indexers raw."; fi
+      touch "$stamp"
       [ $i = 6 ] || sleep 10
     done ;;
   on) if low; then echo "Not turned on: $(free) MB free, and the floor is $floor MB."; exit 1; fi
-    turn on INFO "New events go to the Log10x add-on."; sh "$0" state ;;
+    turn on INFO "New events go to the Log10x add-on."; touch "$stamp"; sh "$0" state ;;
   off) turn off WARN "Turned off by hand, so new events go to the indexers raw."; sh "$0" state || true ;;
   state) is_on && now=on || now=off
+    if [ -z "$(find "$stamp" -mmin -${HF_GUARD_STALE_MINUTES} 2>/dev/null)" ]; then
+      echo "The guard has not run for ${HF_GUARD_STALE_MINUTES} minutes. Check the cron job in ${HF_CRON}. The route is $now."; exit 1
+    fi
     echo "The route is $now. $(free) MB free, and the guard turns it off below $floor MB."; [ $now = on ] ;;
   unread) list 0 ;;
   clean) list 1 -mmin "+$2" | while IFS= read -r f; do rm -f -- "$f"; done ;;
@@ -1331,7 +1339,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         {
           label: 'Turn the switch on and start the two jobs, as root',
           commands: [
-            `# The guard acts below ${HF_FLOOR_MB} MB free, which covers up to 34 MB a second of event files. For a faster source, raise floor in ${HF_FILES_SCRIPT}.`,
+            `# The guard acts below ${HF_FLOOR_MB} MB free: twice what arrives in 30 seconds at 34 MB a second of event files. For a faster source, raise floor in ${HF_FILES_SCRIPT}.`,
             `${HF_AS_OWNER} sh ${HF_FILES_SCRIPT} on`,
             '# Cron runs the file only when root owns it and no other user can write to it:',
             `chown root: ${HF_FILES_SCRIPT} ${HF_CRON} && chmod 644 ${HF_FILES_SCRIPT} ${HF_CRON}`,
@@ -1340,7 +1348,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         {
           label: "Alert on the guard and on the add-on, from the host's monitoring, once the route is in place",
           commands: [
-            '# Run both lines every few minutes and alert when one fails.',
+            '# Run both lines every few minutes and alert when one fails. The first line also fails when the guard has stopped running.',
             `${HF_AS_OWNER} sh ${HF_FILES_SCRIPT} state`,
             `pgrep -f '${HF_ENGINE}' > /dev/null && echo "The add-on runs." || { echo "The add-on does not run."; false; }`,
             `# The guard also writes a line to _internal. This search finds it: ${HF_GUARD_SEARCH}`,
@@ -1381,7 +1389,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     },
     {
       name: 'guard',
-      question: 'Is the route on? The guard turns it off when the disk of the event files runs low, and `' + HF_AS_OWNER + ' sh ' + HF_FILES_SCRIPT + ' on` turns it on again once the disk has room. The add-on then goes on with the files that are there.',
+      question: 'Is the route on? The guard turns it off when the disk of the event files runs low, and `' + HF_AS_OWNER + ' sh ' + HF_FILES_SCRIPT + ' on` turns it on again once the disk has room. The add-on then goes on with the files that are there. The check also fails when the guard has not run for ' + HF_GUARD_STALE_MINUTES + ' minutes.',
       commands: [`${HF_AS_OWNER} sh ${HF_FILES_SCRIPT} state`],
       expectOutput: '^The route is on\\.',
       timeoutSec: 60,
@@ -1485,10 +1493,11 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         {
           label: 'Delete the files of the install',
           commands: [
+            `# Where ${HF_RFS} is a disk of its own, the first line empties it, and the mount point stays.`,
             `rm -rf ${HF_RFS} ${HF_FILES_SCRIPT} ${HF_CHECKPOINT} ${HF_GUARD_LOG}`,
             'rmdir /opt/tenx',
-            '# The add-on makes this folder, which is empty once it has stopped:',
-            'rmdir /tmp/tenx',
+            '# The engine of the add-on works in this folder. Delete it once no engine runs:',
+            `pgrep -f '[T]A-tenx-pipe/engine/tenx ' > /dev/null && echo "Kept /tmp/tenx: an engine of the add-on still runs." || rm -rf /tmp/tenx`,
             '# This prints "nothing left", or the files that remain:',
             `find /opt/tenx /tmp/tenx ${HF_CHECKPOINT} 2>/dev/null | grep . || echo "nothing left"`,
           ],
