@@ -57,6 +57,7 @@ test('sample log: the whole plan reads the sample with its sourcetype and field 
   assert.equal(splunkUf.perHostLogPathProblem(SAMPLE_LOG), undefined);
   for (const part of ['shop.log', '/var/log/', 'your:original:sourcetype', ' step ']) assert.ok(!text.includes(part), part);
   assert.deepEqual(parts.install[0].commands, [
+    '# Run this block as root.',
     'mkdir -p /opt/tenx-lab',
     `curl -fL -o ${SAMPLE_LOG} https://github.com/log-10x/config/releases/download/otel-sample-v1/otel-sample-200mb.log`,
   ]);
