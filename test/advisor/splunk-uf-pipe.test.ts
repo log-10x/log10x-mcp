@@ -55,8 +55,8 @@ test('route: a value outside the list is refused with a sentence and gets no pla
 
 // The first half of the SHA-256 of each part, with the Receiver image left out.
 const FILE_RELAY = [
-  [OWN, { hosts: '2b8c5fe53cb25648', notes: '3af8e7c3582f65d3', install: 'd2206c72309fcec2', verify: '41e58c73bada5d4a', teardown: '31a4da80765616c5' }],
-  [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '35a3b3eb464f622e', install: 'ac83cf2f5d3bf834', verify: 'b5783579783745e2', teardown: 'a7e8e8d85c616cf6' }],
+  [OWN, { hosts: '2b8c5fe53cb25648', notes: '3af8e7c3582f65d3', install: '25b5eb4ad0cdfc8f', verify: '41e58c73bada5d4a', teardown: '15d5848ee39eb783' }],
+  [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '35a3b3eb464f622e', install: 'b1efbedb574f1837', verify: 'b5783579783745e2', teardown: 'c94fb1c27d51f8c0' }],
 ] as const;
 
 test('file relay: every field but `handEdit` keeps its exact text', () => {
@@ -201,7 +201,9 @@ test('pipe: the teardown removes the add-on, restarts the forwarder, then remove
     const cmds = commands(plan(opts).teardown).filter((c) => !c.startsWith('#'));
     assert.deepEqual(cmds.slice(0, 2), ['rm -rf /opt/splunkforwarder/etc/apps/TA-tenx-pipe', RESTART_UF]);
     assert.ok(cmds[2].startsWith('rm -rf /opt/splunkforwarder/var/lib/splunk/modinputs/tenx_pipe'));
-    assert.equal(cmds.length, 3);
+    assert.match(cmds[3], /rm -rf \/tmp\/tenx$/);
+    assert.match(cmds[4], /\|\| echo "nothing left"$/);
+    assert.equal(cmds.length, 5);
   }
 });
 
@@ -272,11 +274,11 @@ test('imports: what a browser bundle loads reaches no Node module or package', (
   assert.ok(seen.size > 5);
 });
 
-test('file relay: the forwarder owns the app before its restart, and the template records are checked as on the pipe route', () => {
+test('file relay: the user of the forwarder writes the app, and the template records are checked as on the pipe route', () => {
   for (const opts of [OWN, SAMPLE]) {
     const relay = plan({ ...opts, route: 'file-relay' });
     const send = commands([step(relay.install, 'Send the compact events with the Universal Forwarder')]);
-    assert.equal(send.at(-2), 'chown -R "$(stat -c %U:%G /opt/splunkforwarder/var)" /opt/splunkforwarder/etc/apps/tenx_relay');
+    assert.ok(send.includes('# Write the file and run this block as the user the forwarder runs as.'));
     assert.equal(send.at(-1), RESTART_UF);
     const shared = ['template records', 'compact events', 'expansion'];
     const probes = (p: typeof relay) => p.verify.filter((v) => shared.includes(v.name));
@@ -308,14 +310,22 @@ test('pipe: the comments say where the add-on starts to read and what the remova
   assert.match(step(own.teardown, 'Return the log file to the Universal Forwarder').commands[1], /^# .* sent again as original events\.$/);
 });
 
-test('pipe: every block names its user, and the forwarder owns the stanzas root writes before its restart', () => {
+test('file relay: each block on the host of the forwarder names its user, and Docker alone takes root', () => {
   for (const opts of [OWN, SAMPLE]) {
-    const { install, teardown } = plan(opts);
-    for (const s of [...install, ...teardown]) {
-      const blocks = s.commandGroups?.map((g) => g.commands) ?? [s.commands];
-      for (const b of blocks) assert.match(b.join('\n'), /^# Run (this block|these) as (root\.|the user the forwarder runs as)/m, s.title);
+    const { install, teardown } = plan({ ...opts, route: 'file-relay' });
+    for (const s of [...install, ...teardown].filter((s) => !s.commandGroups && !s.handActions)) {
+      const text = s.commands.join('\n');
+      const root = /^# Run this block as root\.$/m.test(text);
+      assert.notEqual(root, /run this block as the user the forwarder runs as\.$/im.test(text), s.title);
+      assert.equal(text.includes(RESTART_UF), !root && s.commands.at(-1) === RESTART_UF, s.title);
     }
-    const run = step(install, 'Configure the Log10x add-on').commands.filter((c) => !c.startsWith('#'));
-    assert.deepEqual(run, ['chown -R "$(stat -c %U:%G /opt/splunkforwarder/var)" /opt/splunkforwarder/etc/apps/TA-tenx-pipe', RESTART_UF]);
+  }
+});
+
+test('file relay: the forwarder owns the folder of the compact events, whatever the umask of root', () => {
+  for (const [opts, folders] of [[OWN, '/var/log/tenx'], [SAMPLE, '/opt/tenx-lab /opt/tenx-lab/compact']] as const) {
+    const cmds = step(plan({ ...opts, route: 'file-relay' }).install, 'Write the Fluent Bit configuration files').commands;
+    assert.equal(cmds.at(-1), `chown "$(stat -c %U:%G /opt/splunkforwarder/var)" ${folders}`);
+    assert.ok(cmds.some((c) => c.startsWith('mkdir -p ') && c.includes(folders.split(' ').at(-1)!)));
   }
 });

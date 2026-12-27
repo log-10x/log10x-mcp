@@ -23,11 +23,10 @@ const PH_TENX_COMMAND = "tenx @run/input/forwarder/fluentbit @apps/receiver rece
 const PH_FLUENT_BIT = "[SERVICE]\n    HTTP_Server     On\n    HTTP_Port       2020\n    storage.path    /var/log/app/flb-storage\n\n[INPUT]\n    Name            tail\n    Path            /var/log/app/app.log\n    DB              /var/log/app/app.log.db\n    Tag             app.logs\n    Read_from_Head  true\n    storage.type    filesystem\n\n[OUTPUT]\n    Name            forward\n    Match           app.*\n    Host            127.0.0.1\n    Port            24224\n    Retry_Limit     False\n";
 const PH_FLUENT_BIT_BACK = "[SERVICE]\n    HTTP_Server     On\n    HTTP_Port       2021\n    storage.path    /var/log/app/flb-storage-back\n\n[INPUT]\n    Name            forward\n    Listen          0.0.0.0\n    Port            24225\n    Tag_Prefix      tenx.\n    storage.type    filesystem\n\n[OUTPUT]\n    Name            file\n    Match           tenx.app.logs\n    Path            /var/log/tenx\n    File            app.log\n    Format          template\n    Template        {log}\n\n[OUTPUT]\n    Name            file\n    Match           tenx.tenx-template\n    Path            /var/log/tenx\n    File            templates.log\n    Format          plain\n";
 const PH_INPUTS = "[monitor:///var/log/tenx/app.log]\nsource = /var/log/app/app.log\nindex = your_logs_index\nsourcetype = tenx_encoded\n_meta = tenx_sourcetype::your:original:sourcetype\n\n[monitor:///var/log/tenx/templates.log]\nindex = tenx_dml\nsourcetype = tenx_dml_raw_json\n";
-const HF_OUTPUTS = "[rfs:tenx]\npath = file:///opt/tenx/rfs\nformat = ndjson\ncompression = none\npartitionBy = day, sourcetype\nbatchTimeout = 5\nfs.timeBeforeClosingFileSecs = 30\n";
+const HF_OUTPUTS = "[rfs:tenx]\npath = file:///opt/splunk/var/tenx_rfs\nformat = ndjson\ncompression = none\npartitionBy = day, sourcetype\nbatchTimeout = 5\nfs.timeBeforeClosingFileSecs = 30\n";
 const HF_PROPS = "[XmlWinEventLog]\nTRANSFORMS-zzz_tenx = tenx_route_file\n";
 const HF_TRANSFORMS = "# The index in the condition is the one the events of <sourcetype> already have. The compact events stay in it.\n# $pd:_destinationKey$ names the destination of an event. Splunk's ingest actions write the same key in the route rules they generate in transforms.conf.\n[tenx_route_file]\nINGEST_EVAL = $pd:_destinationKey$=if(index==\"<index>\" AND isnull(tenx_sourcetype) AND json_extract(lookup(\"tenx_route\", json_object(\"route\", \"tenx\"), json_array(\"state\")), \"state\")==\"on\", \"rfs:tenx\", null())\n\n# The lookup that says whether the route is on. When Splunk cannot read it, the events go to the indexers raw.\n[tenx_route]\nfilename = tenx_route.csv\n";
-const HF_INPUTS = "[tenx_pipe://templates]\ndisabled = 0\n\n# Each compact event keeps the index of its original event. Splunk uses the index below only when a line of the event files names no index.\n[tenx_pipe://files]\nformat = rfs\nindex = <index>\n";
-const HF_CRON = '* * * * * root sudo -u "$(stat -c \\%U /opt/splunk/var)" sh /opt/tenx/rfs.sh guard\n*/10 * * * * root sudo -u "$(stat -c \\%U /opt/splunk/var)" sh /opt/tenx/rfs.sh clean <minutes>\n';
+const HF_INPUTS = "[tenx_pipe://templates]\ndisabled = 0\n\n# Each compact event keeps the index of its original event. Splunk uses the index below only when a line of the event files names no index.\n[tenx_pipe://files]\nformat = rfs\npath = /opt/splunk/var/tenx_rfs/year=*/month=*/day=*/sourcetype=*/*.ndjson\nindex = <index>\n";
 
 
 const DOCS_IMAGE = 'log10x/edge-10x:1.1.183';
@@ -105,7 +104,7 @@ test('heavy forwarder files: with the recipe values they equal the recipe blocks
   assert.equal(f.inputs.contents, HF_INPUTS);
   // A Windows forwarder's sourcetype takes the same line.
   assert.equal(f.props.contents, HF_PROPS + '\n[XmlWinEventLog:Security]\nTRANSFORMS-zzz_tenx = tenx_route_file\n');
-  assert.equal(f.cron.contents, HF_CRON.replace('<minutes>', '60'));
+  assert.match(f.schedule.contents, /rfs\.sh clean 60\]\n/);
 });
 
 test('heavy forwarder files: the values fill the route, the stanza and the clean-up job', () => {
@@ -113,7 +112,7 @@ test('heavy forwarder files: the values fill the route, the stanza and the clean
   assert.equal(f.props.contents, '[aws:cloudtrail]\nTRANSFORMS-zzz_tenx = tenx_route_file\n');
   assert.equal(f.transforms.contents, HF_TRANSFORMS.replace('<sourcetype>', 'aws:cloudtrail').replace('<index>', 'cloudtrail'));
   assert.equal(f.inputs.contents, `${HF_INPUTS.replace('<index>', 'cloudtrail')}fields = windows-security-xml\n`);
-  assert.equal(f.cron.contents, HF_CRON.replace('<minutes>', '90'));
+  assert.match(f.schedule.contents, /rfs\.sh clean 90\]\n/);
 });
 
 // The Log10x App's [tenx-relay-line] rewrites a line Fluent Bit wrote with `Format out_file`
@@ -204,8 +203,8 @@ test('advise_install: the heavy-forwarder plan fills the route, the add-on and t
   });
   const md = linuxPlan(plan, 'heavy-forwarder');
   assert.match(md, /INGEST_EVAL = \$pd:_destinationKey\$=if\(index=="wineventlog" AND isnull\(tenx_sourcetype\) AND json_extract\(lookup\(.*=="on", "rfs:tenx", null\(\)\)/);
-  assert.match(md, /\[tenx_pipe:\/\/files\]\nformat = rfs\nindex = wineventlog\nfields = windows-security-xml\n/);
-  assert.match(md, /rfs\.sh clean 120\n/);
+  assert.ok(md.includes('[tenx_pipe://files]\nformat = rfs\npath = /opt/splunk/var/tenx_rfs/year=*/month=*/day=*/sourcetype=*/*.ndjson\nindex = wineventlog\nfields = windows-security-xml\n'));
+  assert.match(md, /rfs\.sh clean 120\]\n/);
   assert.ok(md.includes(SPLUNK_UF_HF_DOC_URL));
   assert.match(md, /Log10x App package, version 1\.4\.8 or later, from Splunkbase/);
   assert.equal(plan.install_step_count, 5);

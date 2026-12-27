@@ -551,12 +551,12 @@ test('per-host plans: compact events carry the source of the log, so the raw sea
 
 // The first half of the SHA-256 of the Splunk steps, with `handActions` left out.
 const HOST_STEPS: Array<[ForwarderKind, string | undefined, string]> = [
-  ['fluentbit', 'app_compact', 'e58dc6c3055302eb'],
-  ['fluentbit', undefined, '82e83aee83466e11'],
-  ['fluentd', 'app_compact', 'f7587d7a78baf6c8'],
-  ['fluentd', undefined, '698595ca4afff08a'],
-  ['otel-collector', 'app_compact', '568d33c84a63d7e9'],
-  ['otel-collector', undefined, '457c14241ea3f683'],
+  ['fluentbit', 'app_compact', '6da3cafeed077490'],
+  ['fluentbit', undefined, 'b2494bc419dc18e7'],
+  ['fluentd', 'app_compact', '52bd9c63d790a0fe'],
+  ['fluentd', undefined, '561a98794afecb87'],
+  ['otel-collector', 'app_compact', '8b444632b0595ee4'],
+  ['otel-collector', undefined, '9b5ee2abc903d884'],
 ];
 
 test('standalone and indexer cluster: the acts in Splunk Web are data beside the same commands', async () => {
