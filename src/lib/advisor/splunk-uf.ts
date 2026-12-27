@@ -1052,7 +1052,7 @@ const HF_FILES_SCRIPT_CONTENTS = `#!/bin/sh
 #   state            prints whether the route is on, and fails when it is off or the guard has stopped
 #   unread           lists the files the add-on has not read to the end
 #   clean <minutes>  deletes the files the add-on has read that are older than <minutes>
-# The floor in MB. Splunk takes in no events when the disk of its indexes has less free than minFreeSpace, so on that disk the floor is counted from there.
+# The floor in MB. Splunk pauses indexing and starts no search when the disk of its indexes has less free than minFreeSpace, so on that disk the floor is counted from there.
 floor=${HF_FLOOR_MB}
 files=${HF_RFS}
 switch=${HF_SWITCH}
@@ -1373,7 +1373,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             '# Free space the disk needs, the sum of three:',
             '#    1. Twice the raw volume the sourcetype brings during the longest stop of the add-on or the indexers.',
             `#    2. Twice the raw volume the sourcetype brings in ${stay} minutes, the longest a file stays without a stop: it takes events for up to 60, is kept ${minutes} more, and the clean-up runs every 10.`,
-            `#    3. The guard's ${HF_FLOOR_MB / 1024} GB. On the disk of Splunk's indexes add Splunk's minFreeSpace, 5 GB as shipped, because Splunk takes in no events below it.`,
+            `#    3. The guard's ${HF_FLOOR_MB / 1024} GB. On the disk of Splunk's indexes add Splunk's minFreeSpace, 5 GB as shipped, because Splunk pauses indexing and starts no search below it.`,
             `# Example with 10 GB raw a day and a stop of 6 hours: 5 GB, ${((20 / 24) * (stay / 60)).toFixed(1)} GB and ${HF_FLOOR_MB / 1024} GB, so about ${Math.ceil(5 + (20 / 24) * (stay / 60) + HF_FLOOR_MB / 1024)} GB on a disk of its own.`,
             `mkdir -p ${HF_RFS}`,
           ],
@@ -1415,7 +1415,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             `# This line writes the state on to ${HF_SWITCH}, which the route of the next step reads:`,
             `sh ${HF_FILES_SCRIPT} on`,
             `# The guard acts below ${HF_FLOOR_MB} MB free. Turning the route off takes up to 30 seconds, and half of the ${HF_FLOOR_MB} MB over 30 seconds is ${Math.floor(HF_FLOOR_MB / 2 / 30)} MB of event files a second. For a faster source, raise floor in ${HF_FILES_SCRIPT}.`,
-            "# On the disk of Splunk's indexes the guard adds Splunk's minFreeSpace to that, so that it acts before Splunk stops taking in events.",
+            "# On the disk of Splunk's indexes the guard adds Splunk's minFreeSpace to that, so that it acts before Splunk pauses indexing there.",
             `# The guard reads the free space of the disk that holds ${HF_RFS}, also where ${HF_HOME} is on the same disk. The guard does not act when a separate disk of ${HF_HOME} is full, when a disk is out of inodes or over a quota, or when a disk fails.`,
           ],
         },

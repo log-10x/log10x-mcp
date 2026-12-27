@@ -381,7 +381,7 @@ test('heavy forwarder: the guard turns the route off below the floor, logs it, a
   assert.equal(lines.length, 2);
   assert.match(lines[1], / level=ERROR route=off free_mb=2047 floor_mb=2048 message="/);
   assert.equal(run(9000, 'on').status, 0);
-  // On the disk of the indexes, the floor lies above the free space below which Splunk takes in no events.
+  // On the disk of the indexes, the floor lies above the free space below which Splunk pauses indexing.
   splunkDisk = 'disk 9999 1 1 1% /x';
   for (const [min, floor] of [['5000', 7048], ['20%', 4047], ['', 7048]] as const) {
     writeFileSync(join(bin, 'splunk'), `#!/bin/sh\necho "[diskUsage]"\n${min && `echo "minFreeSpace = ${min}"`}\n`, { mode: 0o755 });
