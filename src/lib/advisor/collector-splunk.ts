@@ -11,6 +11,7 @@
  */
 
 import type { PlanStep } from './types.js';
+import { SPLUNK_HOME_COMMENTS, unpackApp } from './splunk-restart.js';
 import { SPLUNK_APP_SETUP_URL, fieldProfileModule, type SplunkFieldProfile } from './cribl.js';
 import {
   CLOUD_TOKEN_CHECK_LABEL,
@@ -54,17 +55,6 @@ export const HEC_TOKEN_SECRET_KEY = 'token';
 
 const PLACEHOLDER_URL = 'https://<splunk host>:8088/services/collector';
 const PLACEHOLDER_INDEX = '<compact index>';
-
-/**
- * Who runs the commands that write in Splunk's folder and restart it. No step
- * uses a Splunk command that asks for a login: in a pasted block it would read
- * the next line as the user name.
- */
-const SPLUNK_OWNER_COMMENTS = [
-  "# Run this as the user that owns Splunk's var folder: Splunk 10 refuses a restart as root.",
-  '# Where systemd runs Splunk, restart its unit in place of the splunk command.',
-  '# Set SPLUNK_HOME first; the command stops when it is not set.',
-];
 
 export const HEC_ACK_COMMENT = `#    ${HEC_ACK_OFF}`;
 
@@ -242,8 +232,8 @@ function collectorSplunkSide(compactIndex: string): PlanStep[] {
         `The app's page shows the rest of its setup: ${SPLUNK_APP_SETUP_URL}`,
       commands: [
         `# On the Splunk instance. Download the app's package, ${SPLUNK_APP_PACKAGE}, version ${RESULT_APP_VERSION} or later, from Splunkbase, then unpack it and restart Splunk.`,
-        ...SPLUNK_OWNER_COMMENTS,
-        `tar -xzf ${SPLUNK_APP_PACKAGE}-<version>.tar.gz -C "\${SPLUNK_HOME:?}/etc/apps" && "$SPLUNK_HOME/bin/splunk" restart`,
+        ...SPLUNK_HOME_COMMENTS,
+        unpackApp(SPLUNK_APP_PACKAGE),
         "# In Splunk Web, Settings > Advanced search > Search macros, set the Log10x App's tenx-events macro to:",
         `#    index=${compactIndex} (sourcetype::tenx_encoded OR tenx_sourcetype::*)`,
         '#    If the macro already names an index, keep that one and add this one with OR:',

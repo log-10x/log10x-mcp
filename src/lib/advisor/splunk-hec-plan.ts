@@ -10,6 +10,7 @@
  */
 
 import type { PlanStep, VerifyProbe } from './types.js';
+import { SPLUNK_HOME_COMMENTS, removeApp, unpackApp } from './splunk-restart.js';
 import { SPLUNK_APP_SETUP_URL, fieldProfileModule, type SplunkFieldProfile } from './cribl.js';
 import { HEC_ACK_COMMENT, RESULT_APP_VERSION, type CollectorSplunkOptions } from './collector-splunk.js';
 import {
@@ -74,17 +75,6 @@ export function hecTokenInValues(token: string | undefined): string {
 }
 
 /**
- * Who runs the commands that write in Splunk's folder and restart it. No step
- * uses a Splunk command that asks for a login: in a pasted block it would read
- * the next line as the user name.
- */
-const SPLUNK_OWNER_COMMENTS = [
-  "# Run this as the user that owns Splunk's var folder: Splunk 10 refuses a restart as root.",
-  '# Where systemd runs Splunk, restart its unit in place of the splunk command.',
-  '# Set SPLUNK_HOME first; the command stops when it is not set.',
-];
-
-/**
  * Prepare Splunk for a forwarder that sends with the HEC token written in its
  * values. Its output for compact events names the compact index when the
  * caller gives one; without one it names no index, and the token's default
@@ -118,8 +108,8 @@ export function splunkHecPrepareStep(forwarderLabel: string, splunk: SplunkHecOp
       "# The Receiver sends each event as a compact event: the id of its template, the text that every event of one kind shares, and the event's own values.",
       '# It sends each template once, as a template record, to the index tenx_dml.',
       `# 1. Install the Log10x App: download its package, ${APP_PACKAGE}, version ${RESULT_APP_VERSION} or later, from Splunkbase, then unpack it and restart Splunk.`,
-      ...SPLUNK_OWNER_COMMENTS.map((c) => c.replace('# ', '#    ')),
-      `tar -xzf ${APP_PACKAGE}-<version>.tar.gz -C "\${SPLUNK_HOME:?}/etc/apps" && "$SPLUNK_HOME/bin/splunk" restart`,
+      ...SPLUNK_HOME_COMMENTS.map((c) => c.replace('# ', '#    ')),
+      unpackApp(APP_PACKAGE),
       '# 2. In Splunk Web, Settings > Indexes > New Index, create the index for compact events and the index for template records:',
       `#    ${index} and tenx_dml.`,
       `# 3. In Splunk Web, Settings > Data inputs > HTTP Event Collector, enable HEC under Global Settings, then New Token:`,
@@ -193,9 +183,9 @@ export function splunkTeardownStep(compactIndex: string | undefined, cloud?: { o
       '# In Splunk Web, delete the token under Settings > Data inputs > HTTP Event Collector,',
       `# and the indexes ${index} and tenx_dml under Settings > Indexes.`,
       '# On the Splunk instance:',
-      ...SPLUNK_OWNER_COMMENTS,
+      ...SPLUNK_HOME_COMMENTS,
       "# It removes the app, its settings in each user's folder and its log files.",
-      `rm -rf "\${SPLUNK_HOME:?}/etc/apps/${APP_PACKAGE}" && find "$SPLUNK_HOME/etc/users" -type d -name ${APP_PACKAGE} -prune -exec rm -rf {} + && "$SPLUNK_HOME/bin/splunk" restart && find "$SPLUNK_HOME/var/log/splunk" -name 'tenx_*.log*' -delete`,
+      removeApp(APP_PACKAGE),
     ],
   };
 }

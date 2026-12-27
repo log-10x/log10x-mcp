@@ -9,6 +9,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parse as parseYaml } from 'yaml';
 
+import { removeApp, unpackApp } from '../../src/lib/advisor/splunk-restart.js';
 import { buildReporterPlan, RECEIVER_POLICY_STEP_TITLE } from '../../src/lib/advisor/reporter.js';
 import type { AdvisePlan } from '../../src/lib/advisor/types.js';
 import type { DiscoverySnapshot, ForwarderKind } from '../../src/lib/discovery/types.js';
@@ -131,7 +132,7 @@ for (const fw of SPLUNK_FORWARDERS) {
     assert.equal(splunkSide.title, 'Remove the Splunk side');
     assert.match(splunkSide.rationale, /`app_compact` and `tenx_dml`, the HEC token and the Log10x App/);
     assert.ok(splunkSide.commands.includes('# On the Splunk instance:'));
-    assert.deepEqual(splunkSide.commands.filter((c) => !c.startsWith('#')), [`rm -rf "\${SPLUNK_HOME:?}/etc/apps/tenx-for-splunk" && find "$SPLUNK_HOME/etc/users" -type d -name tenx-for-splunk -prune -exec rm -rf {} + && "$SPLUNK_HOME/bin/splunk" restart && find "$SPLUNK_HOME/var/log/splunk" -name 'tenx_*.log*' -delete`]);
+    assert.deepEqual(splunkSide.commands.filter((c) => !c.startsWith('#')), [removeApp('tenx-for-splunk')]);
     assert.ok(!splunkSide.commands[splunkSide.commands.length - 1].startsWith('#'), 'the command ends the block');
   });
 }
@@ -171,7 +172,7 @@ for (const fw of ['fluentbit', 'fluentd'] as const) {
     const text = cmds.join('\n');
     assert.ok(text.indexOf('template') < text.indexOf('tenx_sourcetype::*'), 'template is explained before the macro names tenx_sourcetype');
     assert.match(text, /download its package, tenx-for-splunk, version 1\.4\.9 or later, from Splunkbase/);
-    assert.ok(cmds.includes('tar -xzf tenx-for-splunk-<version>.tar.gz -C "${SPLUNK_HOME:?}/etc/apps" && "$SPLUNK_HOME/bin/splunk" restart'));
+    assert.ok(cmds.includes(unpackApp('tenx-for-splunk')));
     assert.match(text, /Settings > Indexes > New Index, create .+:\n#    app_compact and tenx_dml\./);
     assert.match(text, /Settings > Data inputs > HTTP Event Collector/);
     assert.match(text, /allowed indexes app_compact and tenx_dml\.\n#    The .+ outputs name both indexes, so the token must be allowed to write to each\./);
