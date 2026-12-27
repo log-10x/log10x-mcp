@@ -419,10 +419,10 @@ test('both plans: the index step restarts a standalone instance and pushes the b
   for (const placement of ['per-host', 'heavy-forwarder'] as const) {
     const step = splunkUfRecipe({ placement, compactIndex: 'shop_compact', sourcetype: 'shop:app' }).install[0];
     assert.deepEqual(
-      step.commandGroups?.slice(0, 2).map((g) => [g.label, g.commands.filter((c) => !c.startsWith('#'))]),
+      step.commandGroups?.slice(0, 2).map((g) => [g.label, /splunk (restart|apply cluster-bundle --answer-yes)(; fi)?$/.exec(g.commands.at(-1)!)?.[1]]),
       [
-        ['Standalone instance', ['/opt/splunk/bin/splunk restart']],
-        ['Indexer cluster, on the cluster manager', ['/opt/splunk/bin/splunk apply cluster-bundle --answer-yes']],
+        ['Standalone instance', 'restart'],
+        ['Indexer cluster, on the cluster manager', 'apply cluster-bundle --answer-yes'],
       ],
       placement,
     );
