@@ -25,9 +25,9 @@ const PH_FLUENT_BIT_BACK = "[SERVICE]\n    HTTP_Server     On\n    HTTP_Port    
 const PH_INPUTS = "[monitor:///var/log/tenx/app.log]\nsource = /var/log/app/app.log\nindex = your_logs_index\nsourcetype = tenx_encoded\n_meta = tenx_sourcetype::your:original:sourcetype\n\n[monitor:///var/log/tenx/templates.log]\nindex = tenx_dml\nsourcetype = tenx_dml_raw_json\n";
 const HF_OUTPUTS = "[rfs:tenx]\npath = file:///opt/tenx/rfs\nformat = ndjson\ncompression = none\npartitionBy = day, sourcetype\nbatchTimeout = 5\nfs.timeBeforeClosingFileSecs = 30\n";
 const HF_PROPS = "[XmlWinEventLog]\nTRANSFORMS-zzz_tenx = tenx_route_file\n";
-const HF_TRANSFORMS = "# The index in the condition is the one the events of <sourcetype> already have. The compact events stay in it.\n# $pd:_destinationKey$ is the key in which Splunk's ingest actions name the destination of an event.\n[tenx_route_file]\nINGEST_EVAL = $pd:_destinationKey$=if(index==\"<index>\" AND isnull(tenx_sourcetype), \"rfs:tenx\", null())\n";
+const HF_TRANSFORMS = "# The index in the condition is the one the events of <sourcetype> already have. The compact events stay in it.\n# $pd:_destinationKey$ is the key in which Splunk's ingest actions name the destination of an event.\n[tenx_route_file]\nINGEST_EVAL = $pd:_destinationKey$=if(index==\"<index>\" AND isnull(tenx_sourcetype) AND json_extract(lookup(\"tenx_route\", json_object(\"route\", \"tenx\"), json_array(\"state\")), \"state\")==\"on\", \"rfs:tenx\", null())\n\n# The switch of the guard. When Splunk cannot read it, the events go to the indexers raw.\n[tenx_route]\nfilename = tenx_route.csv\n";
 const HF_INPUTS = "[tenx_pipe://templates]\ndisabled = 0\n\n# Each compact event keeps the index of its original event. The index below is for a file record that names none.\n[tenx_pipe://files]\nformat = rfs\nindex = <index>\n";
-const HF_CRON = '*/10 * * * * root sudo -u "$(stat -c \\%U /opt/splunk/var)" sh /opt/tenx/rfs.sh clean <minutes>\n';
+const HF_CRON = '* * * * * root sudo -u "$(stat -c \\%U /opt/splunk/var)" sh /opt/tenx/rfs.sh guard\n*/10 * * * * root sudo -u "$(stat -c \\%U /opt/splunk/var)" sh /opt/tenx/rfs.sh clean <minutes>\n';
 
 
 const DOCS_IMAGE = 'log10x/edge-10x:1.1.183';
@@ -203,13 +203,13 @@ test('advise_install: the heavy-forwarder plan fills the route, the add-on and t
     },
   });
   const md = linuxPlan(plan, 'heavy-forwarder');
-  assert.match(md, /INGEST_EVAL = \$pd:_destinationKey\$=if\(index=="wineventlog" AND isnull\(tenx_sourcetype\), "rfs:tenx", null\(\)\)/);
+  assert.match(md, /INGEST_EVAL = \$pd:_destinationKey\$=if\(index=="wineventlog" AND isnull\(tenx_sourcetype\) AND json_extract\(lookup\(.*=="on", "rfs:tenx", null\(\)\)/);
   assert.match(md, /\[tenx_pipe:\/\/files\]\nformat = rfs\nindex = wineventlog\nfields = windows-security-xml\n/);
   assert.match(md, /rfs\.sh clean 120\n/);
   assert.ok(md.includes(SPLUNK_UF_HF_DOC_URL));
   assert.match(md, /Log10x App package, version 1\.4\.8 or later, from Splunkbase/);
   assert.equal(plan.install_step_count, 5);
-  assert.equal(plan.install_file_count, 8);
+  assert.equal(plan.install_file_count, 9);
 });
 
 test('advise_install: the plan keeps answers across calls and fills the per-host values', async () => {
