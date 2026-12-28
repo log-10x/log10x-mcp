@@ -55,8 +55,8 @@ test('route: a value outside the list is refused with a sentence and gets no pla
 
 // The first half of the SHA-256 of each part, with the Receiver image left out.
 const FILE_RELAY = [
-  [OWN, { hosts: '2b8c5fe53cb25648', notes: '3af8e7c3582f65d3', install: '25b5eb4ad0cdfc8f', verify: '41e58c73bada5d4a', teardown: '15d5848ee39eb783' }],
-  [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '35a3b3eb464f622e', install: 'b1efbedb574f1837', verify: 'b5783579783745e2', teardown: 'c94fb1c27d51f8c0' }],
+  [OWN, { hosts: '2b8c5fe53cb25648', notes: '3af8e7c3582f65d3', install: '0164daffc451672b', verify: '168a17395f052f11', teardown: 'c57e631f49c0b02b' }],
+  [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '35a3b3eb464f622e', install: '452a523bf6b5acc3', verify: 'b7ef3f1b6a2769d5', teardown: '4f7131adbb45b553' }],
 ] as const;
 
 test('file relay: every field but `handEdit` keeps its exact text', () => {
@@ -131,7 +131,7 @@ test('pipe: the sample log adds the download, drops the monitor switch and its c
   const text = JSON.stringify(plan(SAMPLE));
   for (const part of ['path = /opt/splunkforwarder/var/tenx-lab/otel-sample.log', 'start = head', '_meta = tenx_sourcetype::_json', 'fields = kubernetes-json']) assert.ok(text.includes(part), part);
   assert.equal(commands(plan(SAMPLE).install).at(-1), RESTART_UF);
-  assert.ok(commands(plan(SAMPLE).teardown).some((c) => c.startsWith('rm -rf') && c.split(' ').includes('/opt/splunkforwarder/var/tenx-lab')));
+  assert.ok(commands(plan(SAMPLE).teardown).some((c) => c.includes('else rm -rf') && c.split(/[ ;]+/).includes('/opt/splunkforwarder/var/tenx-lab')));
   assert.doesNotMatch(text, / steps? \d/);
 });
 
@@ -153,9 +153,8 @@ test('pipe: the add-on is the archive of the engine release the plans pin, and i
   const { install } = plan(OWN);
   const add = step(install, 'Install the Log10x add-on on the Universal Forwarder').commands;
   const version = manifestEngineVersion()!;
-  assert.ok(add.some((c) => c.startsWith('curl ') && c.endsWith(` ${DOC_CURL.replaceAll('<version>', version)}`)), add.join('\n'));
-  assert.ok(add.some((c) => /^echo "[0-9a-f]{64}  \/tmp\/TA-tenx-pipe-[^"]+" \| sha256sum -c && tar -xzf /.test(c) && c.includes(' -C /opt/splunkforwarder/etc/apps')));
-  assert.equal(add.at(-1), 'mkdir -p /opt/splunkforwarder/etc/apps/TA-tenx-pipe/local');
+  assert.ok(add.at(-1)!.includes(`curl -fL -o /tmp/TA-tenx-pipe-${version}-linux-x86_64.tar.gz ${DOC_CURL.replaceAll('<version>', version)}; }`), add.join('\n'));
+  assert.match(add.at(-1)!, /\n  && echo "\$sum" \| sha256sum -c \\\n  && tar -xzf \S+ -C \/opt\/splunkforwarder\/etc\/apps \\\n  && mkdir -p \/opt\/splunkforwarder\/etc\/apps\/TA-tenx-pipe\/local \\\n/);
   assert.equal(install.indexOf(step(install, 'Configure the Log10x add-on')), install.indexOf(step(install, 'Install the Log10x add-on on the Universal Forwarder')) + 1);
 });
 
@@ -196,11 +195,11 @@ test('pipe: the raw count leaves out the compact events, which carry the same so
   assert.match(raw.commands[0], /index=\* NOT tenx_sourcetype=\* source="\/var\/log\/shop\/shop\.log"/);
 });
 
-test('pipe: the teardown removes the add-on, restarts the forwarder, then removes the checkpoint folder', () => {
+test('pipe: the teardown turns the add-on off, restarts the forwarder, then deletes the add-on and its files', () => {
   for (const opts of [OWN, SAMPLE]) {
     const cmds = commands(plan(opts).teardown).filter((c) => !c.startsWith('#'));
-    assert.deepEqual(cmds.slice(0, 2), ['rm -rf /opt/splunkforwarder/etc/apps/TA-tenx-pipe', RESTART_UF]);
-    assert.ok(cmds[2].startsWith('rm -rf /opt/splunkforwarder/var/lib/splunk/modinputs/tenx_pipe'));
+    assert.deepEqual(cmds.slice(0, 2), ["printf '[install]\\nstate = disabled\\n' > /opt/splunkforwarder/etc/apps/TA-tenx-pipe/local/app.conf", RESTART_UF]);
+    assert.ok(/^if pgrep -f '\^\/opt\/splunkforwarder\/etc\/apps\/\[T\]A-tenx-pipe\/engine\/tenx ' .*; else rm -rf \/opt\/splunkforwarder\/etc\/apps\/TA-tenx-pipe \/opt\/splunkforwarder\/var\/lib\/splunk\/modinputs\/tenx_pipe/.test(cmds[2]));
     assert.match(cmds[3], /rm -rf \/tmp\/tenx$/);
     assert.match(cmds[4], /\|\| echo "nothing left"$/);
     assert.equal(cmds.length, 5);

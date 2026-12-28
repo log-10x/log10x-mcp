@@ -3,21 +3,22 @@ export const splunkOwner = (home: string): string => `"$(stat -c %U:%G ${home}/v
 
 /**
  * Restarts Splunk in `home` as the user it runs as: through its systemd unit where it has one, else with
- * `splunk restart`, which waits without end under systemd. systemctl never asks for a password here, so a host that keeps the
+ * `splunk restart`, which waits without end under systemd. It asks systemd whether the unit is loaded, because the unit's file
+ * may be closed to this user. systemctl never asks for a password here, so a host that keeps the
  * restart of the unit to root gets the line for root at once. `home` is a path, or a quoted shell variable.
  */
 export const restartLines = (home: string): string =>
   [
     `unit=$(sed -n 's/^SPLUNK_SERVER_NAME *= *//p' ${home}/etc/splunk-launch.conf | tail -n 1)`,
-    `if [ -z "$unit" ] || ! systemctl cat "$unit" > /dev/null 2>&1; then ${home}/bin/splunk restart`,
+    `if [ -z "$unit" ] || ! systemctl show -p LoadState "$unit" 2> /dev/null | grep -qx LoadState=loaded; then ${home}/bin/splunk restart`,
     'elif ! systemctl --no-ask-password restart "$unit"; then',
     '  echo "This host did not let $(id -un) restart the systemd unit $unit. Run this line as root, then go on: systemctl restart $unit"; false',
     'fi',
   ].join('\n');
 
-/** What the restart lines restart. */
-export const unitNote = (home: string, example: string): string =>
-  `Where systemd runs Splunk, the lines restart the unit that SPLUNK_SERVER_NAME in ${home}/etc/splunk-launch.conf names, such as ${example}. On a host that keeps that restart to root, they print the one line to run as root.`;
+/** What the restart lines do, said once in a plan. */
+export const RESTART_NOTE =
+  'The lines that restart Splunk use systemd where a systemd unit runs it. On a host where only root may do that, they print the one line for root to run.';
 
 const HOME_VAR = '"$SPLUNK_HOME"';
 
@@ -28,7 +29,7 @@ const HOME_VAR = '"$SPLUNK_HOME"';
  */
 export const SPLUNK_HOME_COMMENTS = [
   '# Run this as the user Splunk runs as.',
-  `# ${unitNote('$SPLUNK_HOME', 'Splunkd')}`,
+  `# ${RESTART_NOTE}`,
   '# Set SPLUNK_HOME first; the command stops when it is not set.',
 ];
 
