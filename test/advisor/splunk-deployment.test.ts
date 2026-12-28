@@ -440,7 +440,7 @@ test('heavy forwarder on Splunk Cloud: only the Splunk step and the checks in Sp
     assert.equal(app.instruction, 'Uninstall the Log10x App once `tenx_dml` is deleted.');
     assert.match(there.install[0].handActions!.actions[0].more, /^In Splunk Web, .* This needs the `sc_admin` role/);
     assert.equal(there.hosts, today.hosts);
-    assert.deepEqual(there.notes.filter((n) => !today.notes.includes(n)).length, 4);
+    assert.deepEqual(there.notes.filter((n) => !today.notes.includes(n)).length, 5);
     assert.deepEqual(today.notes.filter((n) => !there.notes.includes(n)), []);
 
     const [step] = there.install;

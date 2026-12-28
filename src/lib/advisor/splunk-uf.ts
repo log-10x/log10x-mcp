@@ -836,8 +836,6 @@ const installAddOn = (apps: string, folders: string): string =>
     `  && mkdir -p ${folders} \\`,
     `  && { rm -f /tmp/${PIPE_ARCHIVE} 2> /dev/null || echo "The add-on is installed. The login that saved /tmp/${PIPE_ARCHIVE} can delete it."; }`,
   ].join('\n');
-/** Matches the command line of the add-on's engine. */
-const PIPE_ENGINE = `^${PIPE_APP}/engine/tenx `.replace('/TA-', '/[T]A-');
 const PIPE_HOSTS = 'Linux hosts on x86_64 that run the Splunk Universal Forwarder 10.4.3 as a user other than root';
 
 /** The values of the add-on's plan. The sample log has a folder the user of the forwarder can create. */
@@ -874,15 +872,16 @@ ${sample ? 'start = head\n' : ''}${fieldProfile ? `fields = ${fieldProfile}\n` :
 const turnOffApp = (app: string): string => `printf '[install]\\nstate = disabled\\n' > ${app}/local/app.conf`;
 
 /**
- * Deletes `paths` once Splunk in `home` has restarted without the add-on `app`. The engine can be away for a moment while Splunk
- * starts it again, so the start of splunkd, the time of its pid file, is compared with the time the app was turned off.
+ * Deletes `paths` once Splunk in `home` has restarted without the add-on `app`. The add-on can be away for a moment while Splunk
+ * starts it again, so the time splunkd has run is compared with the time since the app was turned off.
  * `left` prints what the add-on has not read or not sent.
  */
-const deleteOnceStopped = (home: string, app: string, engine: string, paths: string, left?: string): string[] => [
+const deleteOnceStopped = (home: string, app: string, paths: string, left?: string): string[] => [
   '# This deletes nothing until Splunk has restarted without the add-on.',
   [
-    `off=${app}/local/app.conf; pid=${home}/var/run/splunk/splunkd.pid`,
-    `if [ -d ${app} ] && { [ ! -e $off ] || { [ -e $pid ] && [ ! $pid -nt $off ]; }; } || pgrep -f '${engine}' > /dev/null; then`,
+    `off=${app}/local/app.conf; age=$(( $(date +%s) - $(stat -c %Y $off 2> /dev/null || date +%s) ))`,
+    `up=$(ps -o etimes= -p "$(head -n 1 ${home}/var/run/splunk/splunkd.pid 2> /dev/null)" 2> /dev/null)`,
+    `if [ -d ${app} ] && [ \${up:-0} -ge $age ] || pgrep -f '^(/bin/sh )?${app.replace('/TA-', '/[T]A-')}/' > /dev/null; then`,
     '  echo "Nothing deleted: Splunk still runs the add-on. Turn it off and restart Splunk first. Where root restarts Splunk, root\'s line comes first."',
     ...(left
       ? [
@@ -894,10 +893,10 @@ const deleteOnceStopped = (home: string, app: string, engine: string, paths: str
   ].join('\n'),
 ];
 
-/** Deletes the folder the engine of the add-on works in, then lists what is left of it and of `paths`. */
+/** Deletes the folder the add-on works in, then lists what is left of it and of `paths`. */
 const removeWorkFolder = (paths: string): string[] => [
-  '# The engine of the add-on works in this folder. Delete it once no engine runs:',
-  `pgrep -f '[T]A-tenx-pipe/engine/tenx ' > /dev/null && echo "Kept /tmp/tenx: an engine of the add-on still runs." || rm -rf /tmp/tenx`,
+  '# The add-on works in this folder. Delete it once no add-on runs on the host:',
+  `pgrep -f '^(/bin/sh )?/[^ ]*/[T]A-tenx-pipe/' > /dev/null && echo "Kept /tmp/tenx: the add-on still runs." || rm -rf /tmp/tenx`,
   '# This prints "nothing left", or the files that remain:',
   `find ${paths} /tmp/tenx 2>/dev/null | grep . || echo "nothing left"`,
 ];
@@ -1005,7 +1004,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         {
           title: 'Remove the Log10x add-on and the sample log',
           rationale: `Deletes the add-on, the files it kept and the sample log. ${checkpoint} The indexed events stay in \`${index}\` and \`tenx_dml\`.${kept}`,
-          commands: [...deleteOnceStopped(UF_HOME, PIPE_APP, PIPE_ENGINE, `${PIPE_APP} ${PIPE_CHECKPOINT} ${dir}`), ...removeWorkFolder(`${PIPE_APP} ${PIPE_CHECKPOINT} ${dir}`)],
+          commands: [...deleteOnceStopped(UF_HOME, PIPE_APP, `${PIPE_APP} ${PIPE_CHECKPOINT} ${dir}`), ...removeWorkFolder(`${PIPE_APP} ${PIPE_CHECKPOINT} ${dir}`)],
         },
         ...splunkSide,
       ]
@@ -1027,7 +1026,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         {
           title: 'Remove the Log10x add-on',
           rationale: `Deletes the add-on and the files it kept. ${checkpoint}${kept}`,
-          commands: [...deleteOnceStopped(UF_HOME, PIPE_APP, PIPE_ENGINE, `${PIPE_APP} ${PIPE_CHECKPOINT}`), ...removeWorkFolder(`${PIPE_APP} ${PIPE_CHECKPOINT}`)],
+          commands: [...deleteOnceStopped(UF_HOME, PIPE_APP, `${PIPE_APP} ${PIPE_CHECKPOINT}`), ...removeWorkFolder(`${PIPE_APP} ${PIPE_CHECKPOINT}`)],
         },
         ...splunkSide,
       ];
@@ -1035,8 +1034,8 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     hosts: PIPE_HOSTS,
     notes: [
       `The Universal Forwarder starts and stops the Log10x add-on: ${SPLUNK_UF_DOC_URL}`,
-      'The plan has been run with the Universal Forwarder 10.4.3 and with no other version.',
       `The add-on covers Linux on x86_64. Another Linux host with Docker takes the route \`file-relay\`, and Windows hosts take the route in the docs: ${SPLUNK_UF_FILE_RELAY_DOC_URL}`,
+      'The plan has been run with the Universal Forwarder 10.4.3 and with no other version.',
       'Each source stanza runs an engine of its own, whose heap can grow to 1 GB. Events that wait for the forwarder take up to 1 GB of disk for each source stanza.',
       ...(sample
         ? [SAMPLE_DATES]
@@ -1120,7 +1119,7 @@ missing() {
   grep -qxF '[tenx_pipe://${HF_STANZA}]' "$addon/local/inputs.conf" 2>/dev/null || echo "the stanza [tenx_pipe://${HF_STANZA}] in $addon/local/inputs.conf"
   grep -qxF '[tenx_encoded]' "$rules/default/props.conf" 2>/dev/null || echo "the _indexers package of the Log10x App in $rules"
 }
-# Splunk starts an engine that has ended again, so a second look follows the first.
+# After a restart of Splunk the engine takes a moment to start, so a second look follows the first.
 engine_runs() { pgrep -f '${HF_ENGINE}' > /dev/null || { sleep 15; pgrep -f '${HF_ENGINE}' > /dev/null; }; }
 is_on() { grep -qx 'tenx,on' "$switch" 2>/dev/null; }
 turn() {
@@ -1156,7 +1155,8 @@ unsent() (
 )
 case $1 in guard | on | off | state) set_floor ;; esac
 case $1 in
-  guard) for i in 1 2 3 4 5 6; do
+  guard) mkdir -p "\${stamp%/*}"
+    for i in 1 2 3 4 5 6; do
       if is_on && low; then turn off ERROR "The disk of the event files is low, so new events go to the indexers raw."; fi
       touch "$stamp"
       [ $i = 6 ] || sleep 10
@@ -1341,7 +1341,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   // Every compact event carries the indexed field tenx_sourcetype, and no raw event has it.
   const rawAndCompactSearch = `| tstats count as total count(tenx_sourcetype) as compact where index=* (sourcetype="${sourcetype}" OR tenx_sourcetype="${sourcetype}") _index_earliest=-10m`;
   const rawAndCompact = (where: string): string =>
-    `${where}Do all events of \`${sourcetype}\` arrive compact? The search counts the compact and the raw events of the last ten minutes, so run it more than ten minutes after the restart. ` +
+    `Do all events of \`${sourcetype}\` arrive compact? ${where} more than ten minutes after the restart, because it counts the compact and the raw events of the last ten minutes. ` +
     'Raw events arrived while the route was off, are in an index the condition does not name, or do not pass through this heavy forwarder.';
   const chosen = opts.splunkDeployment;
   // A search head apart from the indexers takes the plain file as well, which a cluster plan labels for it.
@@ -1461,12 +1461,12 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         `The clean-up deletes files older than ${minutes} minutes once the add-on has read them. ` +
         'splunkd runs both, from the restart of the next step on. ' +
         'The script writes the lookup file `tenx_route.csv`, which the route reads, so `rfs.sh on` and `rfs.sh off` turn the route on and off with no restart. ' +
-        'When the add-on stops, the route stays on and the event files wait on the disk until the add-on runs again and reads them.',
+        'When the add-on stops, only the guard turns the route off: the event files wait on the disk, and the add-on reads them when it runs again.',
       files: [f.script, f.schedule],
       commands: [],
       commandGroups: [
         {
-          label: 'Make `rfs.sh` runnable, the script of the guard and the clean-up',
+          label: 'Prepare rfs.sh, the script of the guard and the clean-up',
           commands: [
             `chmod u+x ${HF_FILES_SCRIPT}`,
             `# The guard acts below ${HF_FLOOR_MB} MB free. Turning the route off takes up to 30 seconds, and half of the ${HF_FLOOR_MB} MB over 30 seconds is ${Math.floor(HF_FLOOR_MB / 2 / 30)} MB of event files a second. For a faster source, raise floor in ${HF_FILES_SCRIPT}.`,
@@ -1480,7 +1480,6 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         `The heavy forwarder writes the events of \`${sourcetype}\` to files, and the add-on turns them into compact events. ` +
         `The app \`tenx_route\` adds a file destination beside the existing \`[tcpout]\` groups and sends the events of \`${sourcetype}\` in \`${index}\` to it. ` +
         `The compact events are indexed under the sourcetype \`tenx_encoded\`, so searches, alerts and dashboards need the \`tx\` macro before \`sourcetype=${sourcetype}\`, as the last block shows. ` +
-        `The file \`limits.conf\` applies to the whole forwarder: Splunk reads every lookup file of its index-time rules again every ${HF_SWITCH_SECONDS} seconds. ` +
         `Where the events go to a second index as well, write the index part of the condition in \`transforms.conf\` as \`(${index === 'main' ? 'index=="main" OR index=="default"' : `index=="${index}"`} OR index=="<other index>")\` and name that index in the \`tenx-events\` macro on the search head. ` +
         'Keep `isnull(tenx_sourcetype)` in the condition: compact events carry that field, and the condition keeps them out of the files.',
       files: [f.outputs, f.props, f.transforms, f.limits, f.inputs],
@@ -1561,12 +1560,12 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     },
     onCloud(opts) ? webProbe({
       name: 'raw and compact',
-      question: rawAndCompact(''),
+      question: rawAndCompact('Run the search in Splunk Web'),
       searches: [{ search: `${rawAndCompactSearch} earliest=0 by index | eval raw=total-compact | table index compact raw`, expect: 'One row, for `' + index + '`, whose `compact` is above 0 and whose `raw` is 0.' }],
       timeoutSec: 1200,
     }) : {
       name: 'raw and compact',
-      question: `${rawAndCompact('Run it on the search head. ')} The one row shows \`${index}\`, \`compact\` above 0 and \`raw\` 0.`,
+      question: `${rawAndCompact('Run it on the search head')} The one row shows \`${index}\`, \`compact\` above 0 and \`raw\` 0.`,
       commands: [`/opt/splunk/bin/splunk search '${rawAndCompactSearch} by index | eval raw=total-compact | table index compact raw' -earliest_time 0`],
       // One row or more, each with compact events and no raw ones.
       expectOutput: '-\\s*(\\n\\s*\\S+\\s+[1-9][0-9]*\\s+0[ \\t]*)+\\s*$',
@@ -1632,7 +1631,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           label: 'Delete the two apps and their files',
           commands: [
             `# Where ${HF_RFS} is a disk of its own, this empties it and says that it is busy. The mount point stays until root unmounts the disk and removes its line from /etc/fstab.`,
-            ...deleteOnceStopped(HF_HOME, HF_PIPE_APP, HF_ENGINE, `${HF_ROUTE_APP} ${HF_PIPE_APP} ${HF_RFS} ${HF_CHECKPOINT} ${HF_GUARD_LOG}`, `[ ! -e ${HF_FILES_SCRIPT} ] || sh ${HF_FILES_SCRIPT} unread`),
+            ...deleteOnceStopped(HF_HOME, HF_PIPE_APP, `${HF_ROUTE_APP} ${HF_PIPE_APP} ${HF_RFS} ${HF_CHECKPOINT} ${HF_GUARD_LOG}`, `[ ! -e ${HF_FILES_SCRIPT} ] || sh ${HF_FILES_SCRIPT} unread`),
             ...removeWorkFolder(`${HF_ROUTE_APP} ${HF_PIPE_APP} ${HF_RFS} ${HF_CHECKPOINT} ${HF_GUARD_LOG}`),
           ],
         },

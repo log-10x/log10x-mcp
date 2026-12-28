@@ -55,8 +55,8 @@ test('route: a value outside the list is refused with a sentence and gets no pla
 
 // The first half of the SHA-256 of each part, with the Receiver image left out.
 const FILE_RELAY = [
-  [OWN, { hosts: '2b8c5fe53cb25648', notes: '3af8e7c3582f65d3', install: '0164daffc451672b', verify: '168a17395f052f11', teardown: 'c57e631f49c0b02b' }],
-  [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '35a3b3eb464f622e', install: '452a523bf6b5acc3', verify: 'b7ef3f1b6a2769d5', teardown: '4f7131adbb45b553' }],
+  [OWN, { hosts: '2b8c5fe53cb25648', notes: '3af8e7c3582f65d3', install: 'ebf7fa4ac32adbab', verify: '168a17395f052f11', teardown: 'c57e631f49c0b02b' }],
+  [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '35a3b3eb464f622e', install: '3d1aa4b90f03205f', verify: 'b7ef3f1b6a2769d5', teardown: '4f7131adbb45b553' }],
 ] as const;
 
 test('file relay: every field but `handEdit` keeps its exact text', () => {
@@ -165,13 +165,13 @@ test('pipe: the add-on starts with its own restart, before the restart that turn
   for (const s of restarts) assert.equal(s.commands.at(-1), RESTART_UF);
   assert.match(restarts[0].rationale, /each line twice, raw and compact, so that no line is lost at the switch\./);
   const edit = step(install, 'Switch the log to the Log10x add-on');
-  assert.ok(edit.rationale.includes('Set `disabled = 1`'));
   assert.match(edit.commands[2], /btool inputs list --debug/);
   assert.equal(edit.commands.at(-1), RESTART_UF);
   assert.equal(install.at(-1), edit);
-  assert.match(edit.rationale, /^Lists the forwarder's monitor stanzas and checks that the add-on runs, before the monitor is turned off/);
+  assert.match(edit.rationale, /^Turns off the forwarder's own monitor of `.*` once the add-on has saved its place in the log/);
   assert.match(edit.commands[4], /echo "The add-on runs\."/);
-  assert.equal(edit.commands[5], '# Go on only after the check prints "The add-on runs."');
+  assert.equal(edit.commands[3], '# Leave the monitor on until this prints "The add-on runs."');
+  assert.match(edit.commands[4], /echo "The add-on does not run\. Where root restarts the forwarder, check first /);
   const undo = teardown[0].commands[0];
   assert.match(undo, /^# In the forwarder's own monitor of .* undo the change/);
   assert.ok(!undo.includes('\n'));
@@ -179,7 +179,7 @@ test('pipe: the add-on starts with its own restart, before the restart that turn
 });
 
 test('pipe: the blacklist takes the log and its rotated copies alone', () => {
-  const pattern = /add `([^`]+)` to its `blacklist`/.exec(step(plan(OWN).install, 'Switch the log to the Log10x add-on').rationale)![1];
+  const pattern = step(plan(OWN).install, 'Switch the log to the Log10x add-on').commands.find((c) => c.startsWith('#    ^'))!.slice(5);
   const re = new RegExp(pattern);
   for (const f of [LOG, `${LOG}.1`, `${LOG}-20261221.gz`, '/var/log/shop/shop.1.log']) assert.match(f, re);
   for (const f of ['/var/log/shop/other.log', `${LOG}.db`, '/var/log/tenx/shop.log']) assert.doesNotMatch(f, re);
@@ -199,7 +199,7 @@ test('pipe: the teardown turns the add-on off, restarts the forwarder, then dele
   for (const opts of [OWN, SAMPLE]) {
     const cmds = commands(plan(opts).teardown).filter((c) => !c.startsWith('#'));
     assert.deepEqual(cmds.slice(0, 2), ["printf '[install]\\nstate = disabled\\n' > /opt/splunkforwarder/etc/apps/TA-tenx-pipe/local/app.conf", RESTART_UF]);
-    assert.ok(/^if pgrep -f '\^\/opt\/splunkforwarder\/etc\/apps\/\[T\]A-tenx-pipe\/engine\/tenx ' .*; else rm -rf \/opt\/splunkforwarder\/etc\/apps\/TA-tenx-pipe \/opt\/splunkforwarder\/var\/lib\/splunk\/modinputs\/tenx_pipe/.test(cmds[2]));
+    assert.ok(/^off=[^]* \|\| pgrep -f '\^\(\/bin\/sh \)\?\/opt\/splunkforwarder\/etc\/apps\/\[T\]A-tenx-pipe\/' [^]*\nelse rm -rf \/opt\/splunkforwarder\/etc\/apps\/TA-tenx-pipe \/opt\/splunkforwarder\/var\/lib\/splunk\/modinputs\/tenx_pipe/.test(cmds[2]));
     assert.match(cmds[3], /rm -rf \/tmp\/tenx$/);
     assert.match(cmds[4], /\|\| echo "nothing left"$/);
     assert.equal(cmds.length, 5);
@@ -212,7 +212,6 @@ test('hand edit: before and after are the commands around the comments that desc
     const edited = [...install, ...teardown].filter((s) => s.handEdit);
     assert.equal(edited.length, 2, route);
     const [stop, back] = edited;
-    assert.ok(stop.rationale.includes('Set `disabled = 1`'));
     assert.equal(back.title, 'Return the log file to the Universal Forwarder');
     for (const { commands: all, handEdit } of edited) {
       const { before, after } = handEdit!;
@@ -231,8 +230,8 @@ test('hand edit: before and after are the commands around the comments that desc
     assert.match(stop.handEdit!.more, /to its `blacklist` instead, after a `\|` when it has one:/);
     assert.equal(back.commands[0], `# ${back.handEdit!.instruction.replace(/`/g, '')}`);
     const changeLine = 'Where the stanza already has a `disabled` line, change that line,';
-    assert.ok(stop.handEdit!.more.includes(changeLine) && stop.rationale.includes(changeLine));
-    assert.ok(stop.commands.some((c) => c.startsWith(`# In the monitor of ${LOG} itself, set disabled = 1. ${changeLine.replace(/`/g, '')}`)));
+    assert.ok(stop.handEdit!.more.includes(changeLine));
+    assert.ok(stop.commands.some((c) => c.startsWith(`# In the monitor of ${LOG} itself, set disabled = 1${route === 'pipe' ? ', in place of any disabled line it has.' : `. ${changeLine.replace(/`/g, '')}`}`)));
     for (const marked of [LOG, 'disabled = 1']) assert.ok(back.handEdit!.instruction.includes(`\`${marked}\``), marked);
     assert.match(back.handEdit!.more, /the lines written since then are sent again as original events\.$/m);
     const sample = plan({ ...SAMPLE, route });
