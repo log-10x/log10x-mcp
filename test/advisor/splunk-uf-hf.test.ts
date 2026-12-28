@@ -611,7 +611,7 @@ test('both plans: the files of the add-on are deleted only after Splunk has rest
     const root = mkdtempSync(join(tmpdir(), 'tenx-delete-'));
     const hf = o.placement === 'heavy-forwarder';
     const home = hf ? '/opt/splunk' : '/opt/splunkforwarder';
-    const line = commands(splunkUfRecipe(o).teardown).find((c) => c.startsWith('off='))!.replaceAll(`${home}/`, `${root}/`).replaceAll('/tmp/tenx', join(root, 'work'));
+    const line = commands(splunkUfRecipe(o).teardown).find((c) => c.startsWith('off='))!.replaceAll('/tmp/tenx', join(root, 'work')).replaceAll(`${home}/`, `${root}/`);
     const [app, off, pid, script] = ['etc/apps/TA-tenx-pipe', 'etc/apps/TA-tenx-pipe/local/app.conf', 'var/run/splunk/splunkd.pid', 'etc/apps/tenx_route/bin/rfs.sh'].map((p) => join(root, p));
     for (const p of [off, pid, script]) mkdirSync(join(p, '..'), { recursive: true });
     writeFileSync(pid, '1');
