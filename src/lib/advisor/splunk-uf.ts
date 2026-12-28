@@ -1215,6 +1215,7 @@ function hfIndexCondition(index: string): string {
 
 /** The files of the heavy forwarder's route and of the add-on's stanzas, and the clean-up job. */
 export function heavyForwarderFiles(opts: Omit<SplunkUfPlanOptions, 'placement'> = {}): {
+  state: PlanFile;
   outputs: PlanFile;
   props: PlanFile;
   transforms: PlanFile;
@@ -1241,7 +1242,7 @@ ${index === 'main' ? '# Events a forwarder sends with no index setting have the 
 [tenx_route_file]
 INGEST_EVAL = $pd:_destinationKey$=if(${hfIndexCondition(index)} AND isnull(tenx_sourcetype) AND json_extract(lookup("tenx_route", json_object("route", "tenx"), json_array("state")), "state")=="on", "rfs:tenx", null())
 
-# The lookup that says whether the route is on. When Splunk cannot read it, the events go to the indexers raw.
+# The lookup that says whether the route is on. Its file must be there while the rule is: without it, Splunk drops the events of ${sourcetype}.
 [tenx_route]
 filename = tenx_route.csv
 `;
@@ -1275,6 +1276,7 @@ sourcetype = tenx_route
 disabled = 0
 `;
   return {
+    state: { path: HF_SWITCH, language: 'conf', contents: 'route,state\ntenx,off\n' },
     outputs: { path: `${HF_ROUTE_APP}/local/outputs.conf`, language: 'ini', contents: outputs },
     props: { path: `${HF_ROUTE_APP}/local/props.conf`, language: 'ini', contents: props },
     transforms: { path: `${HF_ROUTE_APP}/local/transforms.conf`, language: 'ini', contents: transforms },
@@ -1457,7 +1459,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         'The guard turns the route off when the disk of the event files runs low, and new events then go to the indexers raw. ' +
         `The clean-up deletes files older than ${minutes} minutes once the add-on has read them. ` +
         'splunkd runs both, from the restart of the next step on. ' +
-        'The script writes the lookup file `tenx_route.csv`, which the route reads, so `rfs.sh on` and `rfs.sh off` turn the route on and off with no restart. ' +
+        'The script changes the lookup file `tenx_route.csv`, which the route reads, so `rfs.sh on` and `rfs.sh off` turn the route on and off with no restart. ' +
         'When the add-on stops, only the guard turns the route off: the event files wait on the disk, and the add-on reads them when it runs again.',
       files: [f.script, f.schedule],
       commands: [],
@@ -1478,8 +1480,9 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         `The app \`tenx_route\` adds a file destination beside the existing \`[tcpout]\` groups and sends the events of \`${sourcetype}\` in \`${index}\` to it. ` +
         `The compact events are indexed under the sourcetype \`tenx_encoded\`, so searches, alerts and dashboards need the \`tx\` macro before \`sourcetype=${sourcetype}\`, as the last block shows. ` +
         `Where the events go to a second index as well, write the index part of the condition in \`transforms.conf\` as \`(${index === 'main' ? 'index=="main" OR index=="default"' : `index=="${index}"`} OR index=="<other index>")\` and name that index in the \`tenx-events\` macro on the search head. ` +
+        `Write \`tenx_route.csv\` first and keep it in place: Splunk drops the events of \`${sourcetype}\` when the rule in \`transforms.conf\` cannot read it. ` +
         'Keep `isnull(tenx_sourcetype)` in the condition: compact events carry that field, and the condition keeps them out of the files.',
-      files: [f.outputs, f.props, f.transforms, f.limits, f.inputs],
+      files: [f.state, f.outputs, f.props, f.transforms, f.limits, f.inputs],
       commands: [],
       commandGroups: [
         {

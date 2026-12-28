@@ -154,7 +154,7 @@ test('heavy forwarder: the event folder is in the folder of Splunk, and one rest
   assert.equal(cmds.filter((c) => c.includes(RESTART_HF)).length, 1);
   const route = install.find((s) => s.title === 'Route the sourcetype to the Log10x add-on')!;
   assert.deepEqual(route.files!.map((f) => f.path.split('/').slice(-3).join('/')), [
-    'tenx_route/local/outputs.conf', 'tenx_route/local/props.conf', 'tenx_route/local/transforms.conf', 'tenx_route/local/limits.conf', 'TA-tenx-pipe/local/inputs.conf',
+    'tenx_route/lookups/tenx_route.csv', 'tenx_route/local/outputs.conf', 'tenx_route/local/props.conf', 'tenx_route/local/transforms.conf', 'tenx_route/local/limits.conf', 'TA-tenx-pipe/local/inputs.conf',
   ]);
   assert.equal(route.commandGroups![0].commands.at(-1), `sh /opt/splunk/etc/apps/tenx_route/bin/rfs.sh on && {\n${RESTART_HF}\n}`);
 });
@@ -165,7 +165,7 @@ test('heavy forwarder: the teardown takes the route off, waits, and removes ever
   assert.deepEqual(td.slice(0, 2), ['off', 'wait'].map((c) => `sh /opt/splunk/etc/apps/tenx_route/bin/rfs.sh ${c}`));
   const deletion = td.findIndex((c) => c.startsWith('off=/opt/splunk/etc/apps/TA-tenx-pipe/local/app.conf; '));
   const removed = td[deletion].split(/[\s;]+/);
-  const files = parts.install.slice(2).flatMap((s) => s.files ?? []).map((f) => f.path.replace(/\/(local|bin)\/.*$/, ''));
+  const files = parts.install.slice(2).flatMap((s) => s.files ?? []).map((f) => f.path.replace(/\/(local|bin|lookups)\/.*$/, ''));
   for (const p of [...files, '/opt/splunk/var/tenx_rfs', '/opt/splunk/var/lib/splunk/modinputs/tenx_pipe']) assert.ok(removed.includes(p), p);
   const restart = td.lastIndexOf(RESTART_HF);
   assert.deepEqual(td.slice(2, restart), ['tenx_route', 'TA-tenx-pipe'].map((app) => `printf '[install]\\nstate = disabled\\n' > /opt/splunk/etc/apps/${app}/local/app.conf`));
@@ -446,6 +446,8 @@ test('heavy forwarder: the route is turned on after its files and those of the a
   const on = install.filter((s) => commands([s]).some((c) => /rfs\.sh on\b/.test(c)));
   assert.deepEqual(on, [install.at(-1)]);
   assert.ok(on[0].files!.some((f) => f.path.endsWith('TA-tenx-pipe/local/inputs.conf')));
+  // Splunk drops the events of the sourcetype when the rule cannot read the lookup file, so the file comes before the rule.
+  assert.deepEqual([on[0].files![0].path, on[0].files![0].contents], ['/opt/splunk/etc/apps/tenx_route/lookups/tenx_route.csv', 'route,state\ntenx,off\n']);
 });
 
 test('both plans: no text addresses the reader', () => {
