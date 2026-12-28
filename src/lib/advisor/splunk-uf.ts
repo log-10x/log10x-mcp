@@ -1112,6 +1112,7 @@ set_floor() {
 }
 low() { [ "$(free)" -lt "$floor" ]; }
 missing() {
+  [ -d "$files" ] || echo "the folder $files"
   [ -x "$addon/engine/tenx" ] || echo "the add-on in $addon"
   grep -qxF '[tenx_pipe://${HF_STANZA}]' "$addon/local/inputs.conf" 2>/dev/null || echo "the stanza [tenx_pipe://${HF_STANZA}] in $addon/local/inputs.conf"
   grep -qxF '[tenx_encoded]' "$rules/default/props.conf" 2>/dev/null || echo "the _indexers package of the Log10x App in $rules"

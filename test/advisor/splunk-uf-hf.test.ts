@@ -378,6 +378,9 @@ test('heavy forwarder: the guard turns the route off below the floor, logs it, a
     assert.equal(existsSync(csv), false);
     put(path, text, 0o755);
   }
+  rmSync(rfs, { recursive: true });
+  assert.equal(run(9000, 'on').stdout, `Not turned on. Install this first:\nthe folder ${rfs}\n`);
+  mkdirSync(rfs);
   assert.equal(run(2047, 'on').status, 1);
   assert.equal(existsSync(csv), false);
   assert.match(run(2048, 'on').stdout, probeOut);
