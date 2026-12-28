@@ -874,10 +874,10 @@ const turnOffApp = (app: string): string => `printf '[install]\\nstate = disable
 /**
  * Deletes `paths` once Splunk in `home` has restarted without the add-on `app`. The add-on can be away for a moment while Splunk
  * starts it again, so the time splunkd has run is compared with the time since the app was turned off.
- * `left` prints what the add-on has not read or not sent.
+ * `left` prints what the add-on has not read or not sent. Then it deletes the folder the add-on works in, and lists what is left.
  */
 const deleteOnceStopped = (home: string, app: string, paths: string, left?: string): string[] => [
-  '# This deletes nothing until Splunk has restarted without the add-on.',
+  '# This deletes nothing until Splunk has restarted without the add-on. It ends with "nothing left", or with the files that remain.',
   [
     `off=${app}/local/app.conf; age=$(( $(date +%s) - $(stat -c %Y $off 2> /dev/null || date +%s) ))`,
     `up=$(ps -o etimes= -p "$(head -n 1 ${home}/var/run/splunk/splunkd.pid 2> /dev/null)" 2> /dev/null)`,
@@ -889,16 +889,13 @@ const deleteOnceStopped = (home: string, app: string, paths: string, left?: stri
           '  echo "Nothing deleted: these events are not in Splunk yet. Delete $off, restart Splunk, and go back to the step that waits for the add-on."; echo "$left"',
         ]
       : []),
-    `else rm -rf ${paths}; fi`,
+    'else',
+    `  rm -rf ${paths}`,
+    // The add-on works in /tmp/tenx, which a second Splunk on the host may use too.
+    `  pgrep -f '^(/bin/sh )?/[^ ]*/[T]A-tenx-pipe/' > /dev/null && echo "Kept /tmp/tenx: another add-on on the host uses it." || rm -rf /tmp/tenx`,
+    `  find ${paths} /tmp/tenx 2> /dev/null | grep . || echo "nothing left"`,
+    'fi',
   ].join('\n'),
-];
-
-/** Deletes the folder the add-on works in, then lists what is left of it and of `paths`. */
-const removeWorkFolder = (paths: string): string[] => [
-  '# The add-on works in this folder. Delete it once no add-on runs on the host:',
-  `pgrep -f '^(/bin/sh )?/[^ ]*/[T]A-tenx-pipe/' > /dev/null && echo "Kept /tmp/tenx: the add-on still runs." || rm -rf /tmp/tenx`,
-  '# This prints "nothing left", or the files that remain:',
-  `find ${paths} /tmp/tenx 2>/dev/null | grep . || echo "nothing left"`,
 ];
 
 function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
@@ -1004,7 +1001,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         {
           title: 'Remove the Log10x add-on and the sample log',
           rationale: `Deletes the add-on, the files it kept and the sample log. ${checkpoint} The indexed events stay in \`${index}\` and \`tenx_dml\`.${kept}`,
-          commands: [...deleteOnceStopped(UF_HOME, PIPE_APP, `${PIPE_APP} ${PIPE_CHECKPOINT} ${dir}`), ...removeWorkFolder(`${PIPE_APP} ${PIPE_CHECKPOINT} ${dir}`)],
+          commands: [...deleteOnceStopped(UF_HOME, PIPE_APP, `${PIPE_APP} ${PIPE_CHECKPOINT} ${dir}`)],
         },
         ...splunkSide,
       ]
@@ -1026,7 +1023,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         {
           title: 'Remove the Log10x add-on',
           rationale: `Deletes the add-on and the files it kept. ${checkpoint}${kept}`,
-          commands: [...deleteOnceStopped(UF_HOME, PIPE_APP, `${PIPE_APP} ${PIPE_CHECKPOINT}`), ...removeWorkFolder(`${PIPE_APP} ${PIPE_CHECKPOINT}`)],
+          commands: [...deleteOnceStopped(UF_HOME, PIPE_APP, `${PIPE_APP} ${PIPE_CHECKPOINT}`)],
         },
         ...splunkSide,
       ];
@@ -1632,7 +1629,6 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           commands: [
             `# Where ${HF_RFS} is a disk of its own, this empties it and says that it is busy. The mount point stays until root unmounts the disk and removes its line from /etc/fstab.`,
             ...deleteOnceStopped(HF_HOME, HF_PIPE_APP, `${HF_ROUTE_APP} ${HF_PIPE_APP} ${HF_RFS} ${HF_CHECKPOINT} ${HF_GUARD_LOG}`, `[ ! -e ${HF_FILES_SCRIPT} ] || sh ${HF_FILES_SCRIPT} unread`),
-            ...removeWorkFolder(`${HF_ROUTE_APP} ${HF_PIPE_APP} ${HF_RFS} ${HF_CHECKPOINT} ${HF_GUARD_LOG}`),
           ],
         },
         {

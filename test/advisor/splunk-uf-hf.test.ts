@@ -170,7 +170,7 @@ test('heavy forwarder: the teardown takes the route off, waits, and removes ever
   const restart = td.lastIndexOf(RESTART_HF);
   assert.deepEqual(td.slice(2, restart), ['tenx_route', 'TA-tenx-pipe'].map((app) => `printf '[install]\\nstate = disabled\\n' > /opt/splunk/etc/apps/${app}/local/app.conf`));
   assert.ok(restart < deletion, 'Splunk runs the add-on until the restart');
-  assert.match(td.at(-2)!, /echo "nothing left"$/);
+  assert.match(td.at(-2)!, /echo "nothing left"\nfi$/);
   assert.doesNotMatch(td.join('\n'), /\brm (?!-r?f)/);
 });
 
@@ -428,7 +428,7 @@ test('heavy forwarder: the guard turns the route off below the floor, logs it, a
 test('heavy forwarder: the removal deletes the work folder of the engine only when no engine runs', () => {
   const root = mkdtempSync(join(tmpdir(), 'tenx-work-'));
   const work = join(root, 'tenx');
-  const line = commands(splunkUfRecipe(HF).teardown).find((c) => c.endsWith('rm -rf /tmp/tenx'))!;
+  const line = commands(splunkUfRecipe(HF).teardown).find((c) => c.startsWith('off='))!.split('\n').find((l) => l.endsWith('rm -rf /tmp/tenx'))!;
   const run = (engines: number) => {
     writeFileSync(join(root, 'pgrep'), `#!/bin/sh\nexit ${engines ? 0 : 1}\n`, { mode: 0o755 });
     return execFileSync('sh', ['-c', line.replaceAll('/tmp/tenx', work)], { encoding: 'utf8', env: { ...process.env, PATH: `${root}:${process.env.PATH}` } });
@@ -606,7 +606,7 @@ test('both plans: the files of the add-on are deleted only after Splunk has rest
     const root = mkdtempSync(join(tmpdir(), 'tenx-delete-'));
     const hf = o.placement === 'heavy-forwarder';
     const home = hf ? '/opt/splunk' : '/opt/splunkforwarder';
-    const line = commands(splunkUfRecipe(o).teardown).find((c) => c.startsWith('off='))!.replaceAll(`${home}/`, `${root}/`);
+    const line = commands(splunkUfRecipe(o).teardown).find((c) => c.startsWith('off='))!.replaceAll(`${home}/`, `${root}/`).replaceAll('/tmp/tenx', join(root, 'work'));
     const [app, off, pid, script] = ['etc/apps/TA-tenx-pipe', 'etc/apps/TA-tenx-pipe/local/app.conf', 'var/run/splunk/splunkd.pid', 'etc/apps/tenx_route/bin/rfs.sh'].map((p) => join(root, p));
     for (const p of [off, pid, script]) mkdirSync(join(p, '..'), { recursive: true });
     writeFileSync(pid, '1');
@@ -626,9 +626,9 @@ test('both plans: the files of the add-on are deleted only after Splunk has rest
     if (hf) assert.match(run(false, 5), /^Nothing deleted: these events are not in Splunk yet\. .*\n\/event\/file\n$/);
     assert.equal(existsSync(off), true);
     writeFileSync(script, '');
-    assert.equal(run(false, 5), '');
+    assert.equal(run(false, 5), 'nothing left\n');
     assert.equal(existsSync(app), false);
-    assert.equal(run(false, 300), '');
+    assert.equal(run(false, 300), 'nothing left\n');
     rmSync(root, { recursive: true, force: true });
   }
 });

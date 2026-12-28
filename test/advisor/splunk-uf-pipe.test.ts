@@ -131,7 +131,7 @@ test('pipe: the sample log adds the download, drops the monitor switch and its c
   const text = JSON.stringify(plan(SAMPLE));
   for (const part of ['path = /opt/splunkforwarder/var/tenx-lab/otel-sample.log', 'start = head', '_meta = tenx_sourcetype::_json', 'fields = kubernetes-json']) assert.ok(text.includes(part), part);
   assert.equal(commands(plan(SAMPLE).install).at(-1), RESTART_UF);
-  assert.ok(commands(plan(SAMPLE).teardown).some((c) => c.includes('else rm -rf') && c.split(/[ ;]+/).includes('/opt/splunkforwarder/var/tenx-lab')));
+  assert.ok(commands(plan(SAMPLE).teardown).some((c) => c.includes('else\n  rm -rf') && c.split(/[ ;]+/).includes('/opt/splunkforwarder/var/tenx-lab')));
   assert.doesNotMatch(text, / steps? \d/);
 });
 
@@ -199,10 +199,9 @@ test('pipe: the teardown turns the add-on off, restarts the forwarder, then dele
   for (const opts of [OWN, SAMPLE]) {
     const cmds = commands(plan(opts).teardown).filter((c) => !c.startsWith('#'));
     assert.deepEqual(cmds.slice(0, 2), ["printf '[install]\\nstate = disabled\\n' > /opt/splunkforwarder/etc/apps/TA-tenx-pipe/local/app.conf", RESTART_UF]);
-    assert.ok(/^off=[^]* \|\| pgrep -f '\^\(\/bin\/sh \)\?\/opt\/splunkforwarder\/etc\/apps\/\[T\]A-tenx-pipe\/' [^]*\nelse rm -rf \/opt\/splunkforwarder\/etc\/apps\/TA-tenx-pipe \/opt\/splunkforwarder\/var\/lib\/splunk\/modinputs\/tenx_pipe/.test(cmds[2]));
-    assert.match(cmds[3], /rm -rf \/tmp\/tenx$/);
-    assert.match(cmds[4], /\|\| echo "nothing left"$/);
-    assert.equal(cmds.length, 5);
+    assert.ok(/^off=[^]* \|\| pgrep -f '\^\(\/bin\/sh \)\?\/opt\/splunkforwarder\/etc\/apps\/\[T\]A-tenx-pipe\/' [^]*\nelse\n  rm -rf \/opt\/splunkforwarder\/etc\/apps\/TA-tenx-pipe \/opt\/splunkforwarder\/var\/lib\/splunk\/modinputs\/tenx_pipe/.test(cmds[2]));
+    assert.match(cmds[2], /\|\| echo "nothing left"\nfi$/);
+    assert.equal(cmds.length, 3);
   }
 });
 
