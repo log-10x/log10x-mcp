@@ -282,9 +282,8 @@ const COMPACT_EVENTS = 'tenx_sourcetype=*';
 /** Selects the raw events of a log. Its compact events carry the same source, and the original sourcetype where the app's transform sets it. */
 const rawEvents = (log: string): string => `index=* NOT ${COMPACT_EVENTS} source="${log}"`;
 
-/** What the removal leaves in Splunk. On Splunk Cloud the step for the Splunk side says it. */
-const keepIndexed = (opts: SplunkUfPlanOptions, index: string): string =>
-  onCloud(opts) ? '' : ` Keep the Log10x App and the indexes \`${index}\` and \`tenx_dml\` as long as the compact events already indexed are searched.`;
+/** What the removal leaves in Splunk. */
+const keepIndexed = (index: string): string => ` Keep the Log10x App and the indexes \`${index}\` and \`tenx_dml\` as long as the compact events already indexed are searched.`;
 
 /** What the forwarder's own monitor does when a per-host plan is removed, and how to find the lines it sends twice. */
 const sentTwice = (log: string, ran: string): string =>
@@ -747,7 +746,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       ? []
       : [rawMonitorOff(opts, log), splunkResultProbe({ compactIndex: index, deployment: opts.splunkDeployment })]),
   ];
-  const kept = keepIndexed(opts, index);
+  const kept = keepIndexed(index);
   const removeRelay = ['rm -rf /opt/splunkforwarder/etc/apps/tenx_relay', RESTART_UF];
   const removeContainers = (files: string): string[] => [
     AS_ROOT,
@@ -891,7 +890,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   const blacklist = logPatterns(log).join('|');
   const listAndWait = [
     ...LIST_MONITORS,
-    '# Leave the monitor on until the add-on has saved its place in the log, which it does at its start, also when the log writes nothing. This waits for it for up to a minute:',
+    '# Leave the monitor on until the add-on has saved its place in the log. It does so at its start, also when the log writes nothing. This waits for it for up to a minute:',
     `timeout 60 sh -c "until [ -s ${PIPE_CHECKPOINT}/${pipeStanza(log)}/positions ]; do sleep 1; done" && echo "The add-on runs." || echo "The add-on does not run: leave the monitor on and read ${UF_HOME}/var/log/splunk/splunkd.log."`,
   ];
   const install: PlanStep[] = [
@@ -976,7 +975,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   ];
   // The files go after the restart: until then the forwarder runs the add-on, and creates its checkpoint folder again.
   const stopAddOn = [turnOffApp(PIPE_APP), RESTART_UF];
-  const kept = keepIndexed(opts, index);
+  const kept = keepIndexed(index);
   const splunkSide = onCloud(opts) ? [cloudTeardownStep(index, 'none')] : [];
   const checkpoint = `The checkpoint folder \`${PIPE_CHECKPOINT}\` holds the add-on's read positions and the events that wait for the forwarder.`;
   const teardown: PlanStep[] = sample
@@ -1642,7 +1641,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       'Name every index the events can be routed to in the route\'s condition. Events in an index it does not name go to the indexers raw.',
       'The add-on reads up to 2 MB of the event files a second. For a larger volume, raise `read_limit` in its stanza, such as `read_limit = 20M`.',
       'The plan routes one sourcetype. For another, add its stanza to `props.conf` and its index to the condition in `transforms.conf`; writing the files again removes the first one.',
-      `Data models do not count compact events indexed as \`tenx_encoded\`. To have them counted, turn that transform on.`,
+      `Data models do not count compact events indexed as \`tenx_encoded\`. To index each compact event under its original sourcetype for data models, see ${ORIGINAL_SOURCETYPE_URL}`,
     ],
     install,
     verify,

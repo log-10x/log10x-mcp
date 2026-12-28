@@ -801,9 +801,9 @@
      "# It sends each template once, as a template record, to the index tenx_dml.",
      "# 1. Install the Log10x App: download its package, tenx-for-splunk, version 1.4.9 or later, from Splunkbase, then unpack it and restart Splunk.",
      "#    Run this as the user Splunk runs as.",
-     "#    Where systemd runs Splunk, the lines restart the unit that SPLUNK_SERVER_NAME in $SPLUNK_HOME/etc/splunk-launch.conf names, such as Splunkd. On a host that keeps that restart to root, they print the one line to run as root.",
+     "#    The lines that restart Splunk use systemd where a systemd unit runs it. On a host where only root may do that, they print the one line for root to run.",
      "#    Set SPLUNK_HOME first; the command stops when it is not set.",
-     "tar -xzf tenx-for-splunk-<version>.tar.gz -C \"${SPLUNK_HOME:?}/etc/apps\" && {\nunit=$(sed -n 's/^SPLUNK_SERVER_NAME *= *//p' \"$SPLUNK_HOME\"/etc/splunk-launch.conf | tail -n 1)\nif [ -z \"$unit\" ] || ! systemctl cat \"$unit\" > /dev/null 2>&1; then \"$SPLUNK_HOME\"/bin/splunk restart\nelif ! systemctl --no-ask-password restart \"$unit\"; then\n  echo \"This host did not let $(id -un) restart the systemd unit $unit. Run this line as root, then go on: systemctl restart $unit\"; false\nfi\n}",
+     "tar -xzf tenx-for-splunk-<version>.tar.gz -C \"${SPLUNK_HOME:?}/etc/apps\" && {\nunit=$(sed -n 's/^SPLUNK_SERVER_NAME *= *//p' \"$SPLUNK_HOME\"/etc/splunk-launch.conf | tail -n 1)\nif [ -z \"$unit\" ] || ! systemctl show -p LoadState \"$unit\" 2> /dev/null | grep -qx LoadState=loaded; then \"$SPLUNK_HOME\"/bin/splunk restart\nelif ! systemctl --no-ask-password restart \"$unit\"; then\n  echo \"This host did not let $(id -un) restart the systemd unit $unit. Run this line as root, then go on: systemctl restart $unit\"; false\nfi\n}",
      "# 2. In Splunk Web, Settings > Indexes > New Index, create the index for compact events and the index for template records:",
      "#    app_compact and tenx_dml.",
      "# 3. In Splunk Web, Settings > Data inputs > HTTP Event Collector, enable HEC under Global Settings, then New Token:",
@@ -958,10 +958,10 @@
      "# and the indexes app_compact and tenx_dml under Settings > Indexes.",
      "# On the Splunk instance:",
      "# Run this as the user Splunk runs as.",
-     "# Where systemd runs Splunk, the lines restart the unit that SPLUNK_SERVER_NAME in $SPLUNK_HOME/etc/splunk-launch.conf names, such as Splunkd. On a host that keeps that restart to root, they print the one line to run as root.",
+     "# The lines that restart Splunk use systemd where a systemd unit runs it. On a host where only root may do that, they print the one line for root to run.",
      "# Set SPLUNK_HOME first; the command stops when it is not set.",
      "# It removes the app, its settings in each user's folder and its log files.",
-     "rm -rf \"${SPLUNK_HOME:?}/etc/apps/tenx-for-splunk\" && find \"$SPLUNK_HOME/etc/users\" -type d -name tenx-for-splunk -prune -exec rm -rf {} + && {\nunit=$(sed -n 's/^SPLUNK_SERVER_NAME *= *//p' \"$SPLUNK_HOME\"/etc/splunk-launch.conf | tail -n 1)\nif [ -z \"$unit\" ] || ! systemctl cat \"$unit\" > /dev/null 2>&1; then \"$SPLUNK_HOME\"/bin/splunk restart\nelif ! systemctl --no-ask-password restart \"$unit\"; then\n  echo \"This host did not let $(id -un) restart the systemd unit $unit. Run this line as root, then go on: systemctl restart $unit\"; false\nfi\n} && find \"$SPLUNK_HOME/var/log/splunk\" -name 'tenx_*.log*' -delete"
+     "rm -rf \"${SPLUNK_HOME:?}/etc/apps/tenx-for-splunk\" && find \"$SPLUNK_HOME/etc/users\" -type d -name tenx-for-splunk -prune -exec rm -rf {} + && {\nunit=$(sed -n 's/^SPLUNK_SERVER_NAME *= *//p' \"$SPLUNK_HOME\"/etc/splunk-launch.conf | tail -n 1)\nif [ -z \"$unit\" ] || ! systemctl show -p LoadState \"$unit\" 2> /dev/null | grep -qx LoadState=loaded; then \"$SPLUNK_HOME\"/bin/splunk restart\nelif ! systemctl --no-ask-password restart \"$unit\"; then\n  echo \"This host did not let $(id -un) restart the systemd unit $unit. Run this line as root, then go on: systemctl restart $unit\"; false\nfi\n} && find \"$SPLUNK_HOME/var/log/splunk\" -name 'tenx_*.log*' -delete"
     ]
    }
   ],

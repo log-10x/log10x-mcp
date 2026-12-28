@@ -440,7 +440,7 @@ test('heavy forwarder on Splunk Cloud: only the Splunk step and the checks in Sp
     assert.equal(app.instruction, 'Uninstall the Log10x App once `tenx_dml` is deleted.');
     assert.match(there.install[0].handActions!.actions[0].more, /^In Splunk Web, .* This needs the `sc_admin` role/);
     assert.equal(there.hosts, today.hosts);
-    assert.deepEqual(there.notes.filter((n) => !today.notes.includes(n)).length, 3);
+    assert.deepEqual(there.notes.filter((n) => !today.notes.includes(n)).length, 4);
     assert.deepEqual(today.notes.filter((n) => !there.notes.includes(n)), []);
 
     const [step] = there.install;
@@ -551,12 +551,12 @@ test('per-host plans: compact events carry the source of the log, so the raw sea
 
 // The first half of the SHA-256 of the Splunk steps, with `handActions` left out.
 const HOST_STEPS: Array<[ForwarderKind, string | undefined, string]> = [
-  ['fluentbit', 'app_compact', '6da3cafeed077490'],
-  ['fluentbit', undefined, 'b2494bc419dc18e7'],
-  ['fluentd', 'app_compact', '52bd9c63d790a0fe'],
-  ['fluentd', undefined, '561a98794afecb87'],
-  ['otel-collector', 'app_compact', '8b444632b0595ee4'],
-  ['otel-collector', undefined, '9b5ee2abc903d884'],
+  ['fluentbit', 'app_compact', '6476b143d1fd12b8'],
+  ['fluentbit', undefined, 'b9260af6bd96ba06'],
+  ['fluentd', 'app_compact', 'b69da87a2f9ee685'],
+  ['fluentd', undefined, '2e5e7255b589fb0b'],
+  ['otel-collector', 'app_compact', '7ceb1df439e11717'],
+  ['otel-collector', undefined, 'f4a63ce8fbba3708'],
 ];
 
 test('standalone and indexer cluster: the acts in Splunk Web are data beside the same commands', async () => {
