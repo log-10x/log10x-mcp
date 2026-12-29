@@ -150,7 +150,11 @@ test('heavy forwarder: the human writes two lines for a sourcetype and restarts 
   assert.deepEqual(route.files, [
     { path: '/opt/splunk/etc/apps/TA-tenx-pipe/local/props.conf', language: 'ini', contents: '[aws:cloudtrail]\nTRANSFORMS-zzz_tenx = tenx_compact\n' },
   ]);
-  assert.deepEqual(route.commands, [RESTART_HF]);
+  assert.equal(route.commands.length, 1);
+  assert.ok(route.commands[0].endsWith(`&& {\n${RESTART_HF}\n}`));
+  const refused = spawnSync('sh', ['-c', route.commands[0].replaceAll('/opt/splunk/', join(tmpdir(), 'tenx-none/'))], { encoding: 'utf8' });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stdout, /^Not restarted: the add-on is not in \S+TA-tenx-pipe\. Run the step that installs it first\.\n$/);
   assert.equal(commands(install.slice(1)).filter((c) => c.includes(RESTART_HF)).length, 1);
 });
 
@@ -440,4 +444,19 @@ test('every plan creates the folder of each file it writes, or says to create it
       }
     }
   }
+});
+
+test('add-on plans: no text names the Receiver, and the file relay names it', async () => {
+  for (const splunk_uf of [{ placement: 'heavy-forwarder' }, { placement: 'per-host', log_path: '/srv/shop/shop.log' }]) {
+    const { executeAdviseInstall } = await import('../../src/tools/advise-install.js');
+    const out = await executeAdviseInstall({ forwarder: 'splunk-uf', splunk_uf: { host_os: 'linux', sourcetype: 'shop:app', compact_index: 'shop', ...splunk_uf } } as never, {} as never);
+    assert.doesNotMatch(JSON.stringify(out), /\bReceiver\b/);
+  }
+  for (const splunkDeployment of [undefined, 'standalone', 'indexer-cluster', 'splunk-cloud'] as const) {
+    for (const o of [HF, { placement: 'per-host' }, { placement: 'per-host', sampleLog: true }] as const) {
+      assert.doesNotMatch(JSON.stringify(splunkUfRecipe({ ...o, splunkDeployment })), /\bReceiver\b/);
+    }
+  }
+  const relay = splunkUfRecipe({ placement: 'per-host', route: 'file-relay', splunkDeployment: 'splunk-cloud' });
+  assert.match(relay.install[0].commands.join('\n'), /The Log10x Receiver, which makes the events compact/);
 });

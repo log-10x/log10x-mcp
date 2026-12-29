@@ -160,20 +160,23 @@ export function handActionData(actions: CommentedAction[], after: string[] = [],
 /** Who sets up a stack. */
 const CLOUD_ADMIN = 'the role `sc_admin`, which the admin account of a trial has';
 
+/** What a plan installs to make the events compact. */
+export type CompactedBy = 'Receiver' | 'add-on';
+
 /**
  * What `tenx_dml` holds and how long it keeps it. The form's defaults give both indexes one retention,
  * which is enough only while no template record is older than it.
  */
-const templateRecords = (eventIndex: string, defaults: string): string =>
+const templateRecords = (eventIndex: string, defaults: string, by: CompactedBy): string =>
   '`tenx_dml` receives the template records, the text that all events of one kind share. ' +
-  'The Log10x Receiver, which makes the events compact, sends each template record once after it starts. ' +
+  `The Log10x ${by}, which makes the events compact, sends each template record once after it starts. ` +
   'The app can rebuild its template store only from the records in that index, and an event whose template is not stored stays compact. ' +
   defaults +
-  `For longer use, set the searchable retention of \`tenx_dml\` to at least that of \`${eventIndex}\` plus the longest time the Receiver runs at a stretch.`;
+  `For longer use, set the searchable retention of \`tenx_dml\` to at least that of \`${eventIndex}\` plus the longest time the ${by} runs at a stretch.`;
 
 /** The retention the two indexes need, as the last paragraph of a help text. */
-const retentionHelp = (eventIndex: string, trial: string): string =>
-  `${trial} For longer use, set the searchable retention of \`tenx_dml\` to at least that of \`${eventIndex}\` plus the longest time the Receiver runs at a stretch.`;
+const retentionHelp = (eventIndex: string, trial: string, by: CompactedBy): string =>
+  `${trial} For longer use, set the searchable retention of \`tenx_dml\` to at least that of \`${eventIndex}\` plus the longest time the ${by} runs at a stretch.`;
 
 /** The `tenx-events` macro value that points the app at the compact index. */
 export function tenxEventsMacro(index: string, existing?: string): string {
@@ -184,7 +187,7 @@ export function tenxEventsMacro(index: string, existing?: string): string {
 export const HEC_ACK_OFF =
   'Leave indexer acknowledgement off: with it on, Splunk refuses a request that names no data channel, such as the token check.';
 
-export function createIndexesAction(compactIndex: string): CommentedAction {
+export function createIndexesAction(compactIndex: string, by: CompactedBy = 'Receiver'): CommentedAction {
   return {
     id: 'indexes',
     instruction: `Create the indexes \`${compactIndex}\` and \`tenx_dml\`.`,
@@ -193,11 +196,11 @@ export function createIndexesAction(compactIndex: string): CommentedAction {
       'This needs the `sc_admin` role, which the admin account of a trial has.\n\n' +
       `- \`${compactIndex}\` holds the compact events.\n` +
       '- `tenx_dml` holds the templates the app rebuilds them from.\n\n' +
-      retentionHelp(compactIndex, "The form's defaults suit a trial."),
+      retentionHelp(compactIndex, "The form's defaults suit a trial.", by),
     comments:
       `As a user with ${CLOUD_ADMIN}, create them in Splunk Web under Settings > Indexes, leaving out one that exists. ` +
       `\`${compactIndex}\` receives the compact events, each with the id of its template and the event's own values. ` +
-      templateRecords(compactIndex, "The form's defaults for size and retention suit a trial that is shorter than the default retention. "),
+      templateRecords(compactIndex, "The form's defaults for size and retention suit a trial that is shorter than the default retention. ", by),
   };
 }
 
@@ -211,11 +214,11 @@ export function createTemplateIndexAction(eventIndex: string): CommentedAction {
       'This needs the `sc_admin` role, which the admin account of a trial has.\n\n' +
       `- \`${eventIndex}\` is the index the forwarders give the events, and it receives the compact events.\n` +
       '- `tenx_dml` holds the templates the app rebuilds them from.\n\n' +
-      retentionHelp(eventIndex, 'A trial needs only a retention that is longer than the trial.'),
+      retentionHelp(eventIndex, 'A trial needs only a retention that is longer than the trial.', 'add-on'),
     comments:
       `As a user with ${CLOUD_ADMIN}, create them in Splunk Web under Settings > Indexes. ` +
       `\`${eventIndex}\` is the index the forwarders give the events, and it receives the compact events, each with the id of its template and the event's own values. ` +
-      templateRecords(eventIndex, 'A trial needs only a retention that is longer than the trial. '),
+      templateRecords(eventIndex, 'A trial needs only a retention that is longer than the trial. ', 'add-on'),
   };
 }
 

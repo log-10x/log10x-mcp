@@ -738,7 +738,7 @@ function buildWizardHumanSummary(data: WizardData, headline: string): string {
       if (data.blockers.length > 0) {
         return `Install wizard wrote no files for Splunk Universal Forwarder hosts (${[data.placement, data.host_os].filter(Boolean).join(', ')}): ${data.blockers[0]}`;
       }
-      return `Install wizard produced the Receiver's ${actionLabel(data.action)} plan for ${data.hosts ?? 'Splunk Universal Forwarder hosts'} (${data.placement}): ${counted(data.install_step_count, 'install step')} across ${counted(data.install_file_count, 'file')}, ${counted(data.verify_probe_count, 'verify probe')}, ${counted(data.teardown_step_count, 'teardown step')}.`;
+      return `Install wizard produced the ${actionLabel(data.action)} plan for ${data.hosts ?? 'Splunk Universal Forwarder hosts'} (${data.placement}): ${counted(data.install_step_count, 'install step')} across ${counted(data.install_file_count, 'file')}, ${counted(data.verify_probe_count, 'verify probe')}, ${counted(data.teardown_step_count, 'teardown step')}.`;
     case 'next_question':
       return `Install wizard needs an answer to question "${data.question_id}" before it can emit a plan. Re-invoke log10x_advise_install with the answer in tool args and the same snapshot_id. Answers already given are remembered.`;
     case 'missing_snapshot_id':
@@ -750,7 +750,7 @@ function buildWizardHumanSummary(data: WizardData, headline: string): string {
       return `Install wizard refused: snapshot ${data.snapshot_id} is missing or expired (snapshots live 30 minutes). Run log10x_discover_env again and re-invoke with the new snapshot_id.`;
     case 'conflicting_args':
       return data.conflict === 'reporter'
-        ? 'Install wizard refused: the Reporter runs in Kubernetes, and the Splunk Universal Forwarder entry installs the Receiver. Drop one of the two and re-invoke.'
+        ? 'Install wizard refused: the Reporter runs in Kubernetes, and the Splunk Universal Forwarder entry makes events compact on hosts. Drop one of the two and re-invoke.'
         : data.conflict === 'forwarder'
           ? 'Install wizard refused: splunk_uf goes with forwarder splunk-uf, and the call names another forwarder. Drop one of the two and re-invoke.'
           : `Install wizard refused: session ${data.snapshot_id} carries Splunk Universal Forwarder hosts and no cluster. For a Kubernetes forwarder, run log10x_discover_env and re-invoke with its snapshot_id.`;
@@ -1029,7 +1029,7 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
       markdown: [
         '# Install wizard: the Reporter and the Splunk Universal Forwarder',
         '',
-        'The Reporter runs as a DaemonSet in Kubernetes. `forwarder: "splunk-uf"` installs the Receiver on hosts that run the Universal Forwarder.',
+        'The Reporter runs as a DaemonSet in Kubernetes. `forwarder: "splunk-uf"` makes events compact on hosts that run the Universal Forwarder, or on a heavy forwarder.',
         '',
         '- For the Universal Forwarder hosts, re-invoke without `app`, or with `app: "receiver"`.',
         '- For the Reporter in a cluster, run `log10x_discover_env` and re-invoke with its `snapshot_id` and `app: "reporter"`, without `forwarder`.',
@@ -1348,12 +1348,12 @@ function wizardEnvelopeMeta(data: WizardData): {
         headline:
           data.blockers.length > 0
             ? `Splunk Universal Forwarder hosts (${[data.placement, data.host_os].filter(Boolean).join(', ')}): no files written, the plan links the docs.`
-            : `Receiver ${actionLabel(data.action)} plan for Splunk Universal Forwarder hosts (${data.placement}): ${data.install_step_count} install / ${data.verify_probe_count} verify / ${data.teardown_step_count} teardown.`,
+            : `Compact events, ${actionLabel(data.action)} plan for Splunk Universal Forwarder hosts (${data.placement}): ${data.install_step_count} install / ${data.verify_probe_count} verify / ${data.teardown_step_count} teardown.`,
         actions: [],
         warnings:
           data.blockers.length > 0
             ? [`plan has ${data.blockers.length} blocker${data.blockers.length !== 1 ? 's' : ''}: see data.blockers`]
-            : ['no licence in the plan: each Receiver runs the engine\'s built-in Free tier, up to 10 nodes, no expiry, airgapped'],
+            : ['no licence in the plan: the engine runs its built-in Free tier, up to 10 nodes, no expiry, airgapped'],
       };
     case 'azure_serverless_plan':
       return {
@@ -1413,7 +1413,7 @@ function wizardEnvelopeMeta(data: WizardData): {
       return {
         headline:
           data.conflict === 'reporter'
-            ? 'The Reporter runs in Kubernetes; `forwarder: "splunk-uf"` installs the Receiver. Drop one and re-invoke.'
+            ? 'The Reporter runs in Kubernetes; `forwarder: "splunk-uf"` makes events compact on hosts. Drop one and re-invoke.'
             : data.conflict === 'forwarder'
               ? '`splunk_uf` goes with `forwarder: "splunk-uf"`, and the call names another forwarder. Drop one and re-invoke.'
               : 'This session carries Splunk Universal Forwarder hosts and no cluster. For a Kubernetes forwarder, run `log10x_discover_env` and use its snapshot_id.',
