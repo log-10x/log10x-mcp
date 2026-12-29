@@ -78,7 +78,7 @@ test('heavy forwarder: step 2 stops without a readable package and below version
     assert.ok(r.out.includes(version), `${version}: ${r.out}`);
     if (!passes) assert.ok(r.out.includes('1.4.8 or later'), r.out);
   }
-  assert.match(install.commands.join('\n'), /splunk install app \/tmp\/tenx-app\/out\/tenx-for-splunk-\*-_indexers\/tenx-for-splunk-\*-_indexers\.tar\.gz -update 1/);
+  assert.match(install.commands.join('\n'), /^package=\$\(ls \/tmp\/tenx-app\/out\/tenx-for-splunk-\*-_indexers\/tenx-for-splunk-\*-_indexers\.tar\.gz [^]*splunk install app \"\$package\" -update 1/m);
   assert.match(step.rationale, /copy the folder `\/tmp\/tenx-app\/out` to the same path on the heavy forwarder/);
   assert.match(step.rationale, /Splunkbase/);
   const all = step.rationale + JSON.stringify(step.commandGroups);
@@ -316,15 +316,24 @@ test('heavy forwarder: the whole Log10x App is neither replaced by the install n
   const remove = group.commands.at(-1)!;
   const install = parts.install[1].commandGroups![1].commands.at(-1)!;
   for (const c of commands(parts.teardown)) if (!c.startsWith('#') && c.includes('tenx-for-splunk')) assert.equal(c, remove);
-  for (const whole of [true, false]) {
+  for (const [version, copied, out] of [
+    ['1.4.8', true, /has the whole Log10x App/], ['1.4.7', true, /^Found Log10x App 1\.4\.7; version 1\.4\.8 or later is needed\.\nUpdate the whole app /],
+    [undefined, true, /^INSTALL install app .*_indexers\.tar\.gz -update 1\n$/], [undefined, false, /finds no package it can read in .* that login runs: chmod -R a\+rX /],
+  ] as const) {
     const root = mkdtempSync(join(tmpdir(), 'tenx-hf-'));
     const app = join(root, 'tenx-for-splunk');
     mkdirSync(join(app, 'default'), { recursive: true });
-    writeFileSync(join(app, 'default', whole ? 'macros.conf' : 'props.conf'), '');
-    const run = (c: string) => execFileSync('sh', ['-c', c.replaceAll('/opt/splunk/etc/apps', root).replaceAll('/tmp/tenx-app', join(root, 'work')).replace('/opt/splunk/bin/splunk', 'echo INSTALL')], { encoding: 'utf8' });
-    assert.equal(run(install).includes('INSTALL'), !whole);
-    run(remove);
-    assert.equal(existsSync(app), whole);
+    writeFileSync(join(app, 'default', version ? 'macros.conf' : 'props.conf'), '');
+    if (version) writeFileSync(join(app, 'default/app.conf'), `[launcher]\nversion = ${version}\n`);
+    const name = 'tenx-for-splunk-1.4.8-_indexers';
+    mkdirSync(join(root, 'work/out', name), { recursive: true });
+    if (copied) writeFileSync(join(root, 'work/out', name, `${name}.tar.gz`), '');
+    const run = (c: string) => spawnSync('sh', ['-c', c.replaceAll('/opt/splunk/etc/apps', root).replaceAll('/tmp/tenx-app', join(root, 'work')).replaceAll('/opt/splunk/bin/splunk', 'echo INSTALL')], { encoding: 'utf8' });
+    const r = run(install);
+    assert.match(r.stdout, out);
+    assert.equal(r.status === 0, copied && version !== '1.4.7');
+    assert.equal(run(remove).status, 0);
+    assert.equal(existsSync(app), version !== undefined);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -355,7 +364,7 @@ test('both plans: the add-on is unpacked only when its checksum matches the pinn
     };
     assert.deepEqual(run('exit 22', 'exit 1'), [22, '']);
     assert.deepEqual(run('echo curl', 'exit 1'), [1, 'curl']);
-    assert.deepEqual(run('echo curl', 'exit 0'), [0, 'tar mkdir rm']);
+    assert.deepEqual(run('echo curl', 'exit 0'), [0, 'tar mkdir rm rm']);
     rmSync(bin, { recursive: true, force: true });
   }
 });
@@ -402,6 +411,13 @@ test('heavy forwarder: the guard turns the route off below the floor, logs it, a
   const idle = run(2048, 'state');
   assert.equal(idle.status, 1);
   assert.match(idle.stdout, /^The add-on does not run, so new event files wait on the disk\./);
+  // splunkd has run longer than the stanza of the add-on has been there.
+  writeFileSync(join(bin, 'ps'), '#!/bin/sh\necho 900\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'stat'), '#!/bin/sh\necho $(($(date +%s) - 60))\n', { mode: 0o755 });
+  const early = run(2048, 'state');
+  assert.equal(early.status, 1);
+  assert.match(early.stdout, /^Splunk has not restarted since the add-on's inputs\.conf was written\. .* The route is on\.\n$/);
+  for (const c of ['ps', 'stat']) rmSync(join(bin, c));
   engine = true;
   pgrep();
   const stamp = join(root, 'app/lookups/tenx_route.stamp');
@@ -456,7 +472,7 @@ test('heavy forwarder: the removal deletes the work folder of the engine only wh
 
 test('heavy forwarder: the route is turned on after its files and those of the add-on are written, and nothing restarts when it refuses', () => {
   const { install } = splunkUfRecipe(HF);
-  const on = install.filter((s) => commands([s]).some((c) => /rfs\.sh on\b/.test(c)));
+  const on = install.filter((s) => commands([s]).some((c) => /^sh .*rfs\.sh on\b/.test(c)));
   assert.deepEqual(on, [install.at(-1)]);
   assert.ok(on[0].files!.some((f) => f.path.endsWith('TA-tenx-pipe/local/inputs.conf')));
   // Splunk drops the events of the sourcetype when the rule cannot read the lookup file, so the file comes before the rule.
