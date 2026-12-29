@@ -139,10 +139,13 @@ test('heavy forwarder: the human writes two lines for a sourcetype and restarts 
   const { install } = splunkUfRecipe({ ...HF, sourcetype: 'aws:cloudtrail', fieldProfile: undefined });
   assert.deepEqual(install.map((s) => s.title), [
     'Prepare the indexers and the search head',
-    "Get and install the Log10x App's _indexers package",
     'Install the Log10x add-on on the heavy forwarder',
     'Route the sourcetype to the Log10x add-on',
   ]);
+  const profile = splunkUfRecipe(HF);
+  assert.equal(profile.install[1].title, "Get and install the Log10x App's _indexers package");
+  assert.equal(profile.install.length, install.length + 1);
+  assert.doesNotMatch(JSON.stringify(splunkUfRecipe({ ...HF, fieldProfile: undefined })), /_indexers package/);
   const route = install.at(-1)!;
   assert.deepEqual(route.files, [
     { path: '/opt/splunk/etc/apps/TA-tenx-pipe/local/props.conf', language: 'ini', contents: '[aws:cloudtrail]\nTRANSFORMS-zzz_tenx = tenx_compact\n' },
@@ -183,11 +186,12 @@ test('heavy forwarder: the removal deletes the lines, restarts, and deletes the 
 test('heavy forwarder: the notes state what a stop does, the index-time rules, the port and the hosts with no plan', () => {
   const parts = splunkUfRecipe(HF);
   const text = parts.notes.join('\n');
-  const delivery = "The same as Splunk's own S3 output: while the engine is down Splunk keeps the events in memory and sends them again. A restart of Splunk can lose the events of the routed sourcetypes that reached it in its last seconds.";
+  const delivery = "The same as Splunk's own S3 output: while the engine is down, Splunk keeps the events in its memory and sends them again. A restart of Splunk loses the events still in its memory: those that reached it in its last seconds, or all that wait while the engine is down.";
   assert.equal(JSON.stringify(parts).split(delivery).length - 1, 1);
   assert.match(text, /^The plan has been run on /);
   assert.match(text, /`SEDCMD` masks, `nullQueue` filters and index routing set for the sourcetype take effect before the engine gets the events\./);
   assert.match(text, /WRITE_META/);
+  for (const part of ['gets the whole batch again', 'could take the port', 'many lines a second to `splunkd.log`']) assert.equal(text.split(part).length - 1, 1, part);
   assert.match(text, /127\.0\.0\.1:9710.* names the conflict\. Only then set `remote\.s3\.endpoint` .*TA-tenx-pipe\/local\/outputs\.conf/);
   assert.match(text, /write the `tx` macro after the index and time terms and before the search terms/);
   assert.match(text, /no plan for a heavy forwarder on Windows or on another processor/);

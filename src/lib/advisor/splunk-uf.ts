@@ -176,7 +176,7 @@ const APP_INSTALL =
 
 /** What becomes of the events of the heavy forwarder's route while the engine or Splunk is down. */
 export const HF_DELIVERY =
-  "The same as Splunk's own S3 output: while the engine is down Splunk keeps the events in memory and sends them again. A restart of Splunk can lose the events of the routed sourcetypes that reached it in its last seconds.";
+  "The same as Splunk's own S3 output: while the engine is down, Splunk keeps the events in its memory and sends them again. A restart of Splunk loses the events still in its memory: those that reached it in its last seconds, or all that wait while the engine is down.";
 
 /** What the add-on does and who runs the blocks, before any step or check names it. */
 function addOnIntro(where: string, runAs: string[]): string[] {
@@ -229,18 +229,16 @@ const CLOUD_EXPANSION_QUESTION =
 const CLOUD_EXPANSION_EXPECT =
   'One row whose `count` is above 0. The app loads new templates every five minutes, so run the search again after five minutes when the count is 0.';
 
-const INDEX_FILES_WHERE_CHOSEN: Partial<Record<SplunkDeployment, string>> = {
-  standalone: 'Write the file on the instance and restart it. The folder of each index file is new, so create it first.',
-  'indexer-cluster':
-    'Write the file on the cluster manager (`master-apps` before Splunk 9.0), where `repFactor = auto` makes the peers replicate the indexes, ' +
-    'and push the configuration bundle; the manager restarts the peers when the bundle needs it. The folder of each index file is new, so create it first.',
-};
-
-const INDEX_FILES_WHERE =
-  'Write the first file on a standalone instance, or on each indexer outside a cluster, and restart it. ' +
-  'On an indexer cluster, write the second file on the cluster manager instead (`master-apps` before Splunk 9.0), where `repFactor = auto` makes the peers replicate the indexes, ' +
-  'and push the configuration bundle from the cluster manager; the manager restarts the peers when the bundle needs it. The folder of each index file is new, so create it first. ' +
-  'On Splunk Cloud, create the indexes in Splunk Web or with the Admin Config Service.';
+/** Where the index file goes. `labelled` is for a step with a further file for the search head. */
+function indexFilesWhere(deployment: SplunkDeployment | undefined, labelled = false): string {
+  const where =
+    deployment === undefined
+      ? 'Write the file that fits (the standalone one also on indexers outside a cluster; on Splunk Cloud, use Splunk Web)'
+      : labelled
+        ? 'Write each file where its label says'
+        : `Write the file on the ${deployment === 'indexer-cluster' ? 'cluster manager' : 'instance'}`;
+  return `${where}; its folder is new, so create it first.`;
+}
 
 // ── Per-host file relay ──
 
@@ -260,9 +258,8 @@ function cloudPrepareStep(index: string): PlanStep {
   return handActionStep({
     title: 'Prepare Splunk',
     rationale:
-      'Splunk needs two indexes and the Log10x App before the Universal Forwarder sends compact events to it. ' +
-      'Set them up in Splunk Web as an admin of the stack. ' +
-      'The forwarder sends with the credentials it already has for the stack, so no HEC token is needed. ' +
+      'Splunk needs two indexes and the Log10x App. ' +
+      'Set them up in Splunk Web as an admin of the stack; the forwarder keeps its credentials and needs no HEC token. ' +
       `Where it sends through a heavy forwarder, install the app on that one too: ${APP_TIERS_URL}`,
     actions: [createIndexesAction(index), installAppAction(), setMacroAction(index)],
   });
@@ -556,10 +553,8 @@ function prepareStep(opts: SplunkUfPlanOptions, index: string, intro: string[]):
   return {
     title: 'Prepare Splunk',
     rationale:
-      'Splunk needs two indexes and the Log10x App before the Universal Forwarder sends compact events to it. ' +
-      `On the indexers, create the index \`tenx_dml\` for template records and the compact index \`${index}\`, leaving out the compact index when it exists. ` +
-      `${(opts.splunkDeployment && INDEX_FILES_WHERE_CHOSEN[opts.splunkDeployment]) ?? INDEX_FILES_WHERE} ` +
-      `Install the Log10x App on the search heads and on the instances that parse the events, the indexers or the heavy forwarder the Universal Forwarder sends to, as its page shows: ${SPLUNK_APP_SETUP_URL}`,
+      `Splunk needs the Log10x App and the indexes \`tenx_dml\` and \`${index}\`; leave out an index that exists. ` +
+      indexFilesWhere(opts.splunkDeployment),
     files: ofDeployment(indexFiles(['tenx_dml', index]), opts.splunkDeployment),
     commands: intro,
     commandGroups: [
@@ -1062,8 +1057,6 @@ const HF_CHECKPOINT = `${HF_HOME}/var/lib/splunk/modinputs/tenx_pipe`;
 const HF_STANZA = 'routed';
 /** The address of the engine, which the add-on's default/outputs.conf sets. */
 const HF_ADDRESS = '127.0.0.1:9710';
-/** Whether the heavy forwarder needs the `_indexers` package of the Log10x App. False leaves out its install step and its removal. */
-const HF_NEEDS_INDEXERS_PACKAGE = true;
 /** The app folder the `_indexers` package installs into. */
 const HF_INDEXERS_APP = '/opt/splunk/etc/apps/tenx-for-splunk';
 /** The oldest app whose rules read the fields the add-on writes by name. */
@@ -1107,10 +1100,9 @@ function cloudPrepareForHeavyForwarder(index: string, sourcetype: string): PlanS
   return handActionStep({
     title: 'Prepare Splunk',
     rationale:
-      'Splunk needs an index for template records and the Log10x App before the heavy forwarder sends compact events to it. ' +
+      'Splunk needs an index for template records and the Log10x App. ' +
       'Set them up in Splunk Web as an admin of the stack. ' +
-      'The heavy forwarder sends through its `[tcpout]` groups with the credentials it already has for the stack, so no HEC token is needed and those credentials stay as they are. ' +
-      `They must be able to write to \`${index}\` and to \`tenx_dml\`.`,
+      `The heavy forwarder keeps its credentials for the stack, which must be able to write to \`${index}\` and to \`tenx_dml\`.`,
     actions: [
       createTemplateIndexAction(index),
       installAppAction(),
@@ -1147,17 +1139,18 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     ...ofDeployment(indexFiles(['tenx_dml']), chosen),
     ...(chosen === 'indexer-cluster' ? ofDeployment(indexFiles(['tenx_dml']), 'standalone').map((f) => ({ ...f, label: searchHeadFile })) : []),
   ];
+  // The add-on has the rules for plain compact events. A field profile needs those of the app.
+  const needsIndexersPackage = opts.fieldProfile !== undefined;
   const indexersStep: PlanStep = {
     title: 'Get and install the Log10x App\'s _indexers package',
     rationale:
-      `The heavy forwarder needs the \`_indexers\` package of the Log10x App to index compact events. What each Splunk tier needs: ${APP_TIERS_URL}. ` +
-      `Where it has no outbound route, run the first block on another machine with Splunk, then copy the folder \`${appWork}/out\` to the same path on the heavy forwarder and run the second there.`,
+      `With a field profile, the heavy forwarder needs the \`_indexers\` package of the Log10x App. Details: ${APP_TIERS_URL}. ` +
+      `Where it has no outbound route, run the first block on another machine with Splunk, and copy the folder \`${appWork}/out\` to the same path on the heavy forwarder.`,
     commands: [],
     commandGroups: [
       {
         label: 'Check the Log10x App package, and unpack the _indexers package from it',
         commands: [
-          ...sendsToStack(opts, 'heavy forwarder'),
           `# Download the Log10x App package, version 1.4.8 or later, from Splunkbase and save it as ${APP_TGZ}.`,
           APP_READABLE,
           '# slim can warn about undefined settings such as INGEST_EVAL. The package keeps them.',
@@ -1192,14 +1185,8 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     onCloud(opts) ? cloudPrepareForHeavyForwarder(index, sourcetype) : {
       title: 'Prepare the indexers and the search head',
       rationale:
-        'Splunk needs an index for template records and the Log10x App before the heavy forwarder sends compact events to it. ' +
-        `The compact events stay in \`${index}\`, the index the forwarders give the events. ` +
-        (chosen === undefined
-          ? `${INDEX_FILES_WHERE} Create \`tenx_dml\` on the search head as well, with the first file, since the app writes copies of the templates there. `
-          : chosen === 'indexer-cluster'
-            ? `${INDEX_FILES_WHERE_CHOSEN[chosen]!.replace('Write the file', 'Write the first file')} Write the second file on the search head, since the app writes copies of the templates there. `
-            : `${INDEX_FILES_WHERE_CHOSEN[chosen]} `) +
-        `Install the Log10x App on the search head as its page shows: ${SPLUNK_APP_SETUP_URL}`,
+        `Splunk needs the index \`tenx_dml\` for template records and the Log10x App; the compact events stay in \`${index}\`. ` +
+        indexFilesWhere(chosen, chosen === 'indexer-cluster'),
       files: indexFilesHere,
       commands: addOnIntro('heavy forwarder', [
         `# ${HF_RUN_AS}`,
@@ -1221,11 +1208,12 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         ], []),
       ],
     },
-    ...(HF_NEEDS_INDEXERS_PACKAGE ? [indexersStep] : []),
+    ...(needsIndexersPackage ? [indexersStep] : []),
     {
       title: 'Install the Log10x add-on on the heavy forwarder',
       rationale: 'The add-on, `TA-tenx-pipe`, holds the engine it runs, so the host needs no other package.',
       commands: [
+        ...sendsToStack(opts, 'heavy forwarder'),
         '# If the heavy forwarder has no outbound route, download the archive on another machine and copy it to /tmp. The block then skips the download.',
         `# The login that saves it lets the Splunk user read it: chmod a+r /tmp/${PIPE_ARCHIVE}`,
         installAddOn(`${HF_HOME}/etc/apps`, `${HF_PIPE_APP}/local`),
@@ -1286,7 +1274,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             ].join('\n'),
           ],
         },
-        ...(HF_NEEDS_INDEXERS_PACKAGE ? [{
+        ...(needsIndexersPackage ? [{
           label: 'Optional: remove the _indexers package',
           commands: [
             '# Only where nobody searches on this instance and no other host sends compact events through it. Splunk stops using the package at its next restart.',
@@ -1309,7 +1297,10 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       `As shipped, the engine of the add-on has no licence token and no log10x endpoint, and makes no call to log10x: ${OUTBOUND_URL}`,
       HF_DELIVERY,
       `Where another program has the port of \`${HF_ADDRESS}\`, \`splunkd.log\` names the conflict. Only then set \`remote.s3.endpoint\` of \`[rfs:tenx]\` to another port, in \`${HF_PIPE_APP}/local/outputs.conf\`.`,
-      'The heap of the engine can grow to 1 GB, and the events that wait for Splunk take up to 1 GB of disk.',
+      'An engine stopped in the middle of a batch gets the whole batch again, so some events can arrive twice.',
+      'The engine takes events only from the user Splunk runs as. While the engine is down, another user logged in to the same server could take the port.',
+      'While the engine is down, Splunk writes many lines a second to `splunkd.log` until it is back.',
+      'Compact events on their way to the indexers take up to 1 GB of disk.',
       `The compact events are indexed under the sourcetype \`tenx_encoded\`, and their field \`tenx_sourcetype\` holds \`${sourcetype}\`. To index them under \`${sourcetype}\`, as data models need: ${ORIGINAL_SOURCETYPE_URL}`,
       `In searches, saved searches, alerts and dashboard panels, write the \`tx\` macro after the index and time terms and before the search terms. The search report of the Log10x App lists the ones that need it: ${SEARCH_REPORT_URL}`,
       '`SEDCMD` masks, `nullQueue` filters and index routing set for the sourcetype take effect before the engine gets the events. Fields a rule writes with `WRITE_META` are not on the compact events.',

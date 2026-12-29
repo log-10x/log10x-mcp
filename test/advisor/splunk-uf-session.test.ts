@@ -426,7 +426,6 @@ test('both plans: the index step restarts a standalone instance and pushes the b
       ],
       placement,
     );
-    assert.match(step.rationale, /push the configuration bundle/, placement);
   }
 });
 
