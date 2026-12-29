@@ -78,7 +78,7 @@ test('heavy forwarder: step 2 stops without a readable package and below version
     assert.ok(r.out.includes(version), `${version}: ${r.out}`);
     if (!passes) assert.ok(r.out.includes('1.4.8 or later'), r.out);
   }
-  assert.match(install.commands.join('\n'), /splunk install app \/tmp\/tenx-app\/out\/tenx-for-splunk-\*-_indexers\/tenx-for-splunk-\*-_indexers\.tar\.gz -update 1/);
+  assert.match(install.commands.join('\n'), /^package=\$\(ls \/tmp\/tenx-app\/out\/tenx-for-splunk-\*-_indexers\/tenx-for-splunk-\*-_indexers\.tar\.gz [^]*splunk install app \"\$package\" -update 1/m);
   assert.match(step.rationale, /copy the folder `\/tmp\/tenx-app\/out` to the same path on the heavy forwarder/);
   assert.match(step.rationale, /Splunkbase/);
   const all = step.rationale + JSON.stringify(step.commandGroups);
@@ -210,6 +210,8 @@ interface WaitState {
   positions?: boolean;
   /** Run the clean-up job in place of the wait, and list the files it leaves. */
   clean?: boolean;
+  /** What a further stanza has read of the files, with its last place in its spool and the pieces of it. */
+  further?: Pick<WaitState, 'read' | 'sent' | 'spool'>;
   /** End each file with a newline. */
   line?: boolean;
 }
@@ -218,17 +220,21 @@ interface WaitState {
 function runWait(o: WaitState) {
   const root = mkdtempSync(join(tmpdir(), 'tenx-wait-'));
   const [rfs, state, bin] = ['rfs', 'state/files', 'bin'].map((d) => join(root, d));
-  for (const d of [rfs, join(state, 'spool'), bin]) mkdirSync(d, { recursive: true });
+  for (const d of [rfs, bin]) mkdirSync(d, { recursive: true });
   const script = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
   script('find', `[[ "$*" == *'-mmin -'* ]] && exit 0\nfor f in ${rfs}/*.ndjson; do echo $(wc -c < "$f") "$f"; done`);
   script('stat', '[ -e "$3" ] && echo $(wc -c < "$3")');
   script('sleep', '[ "$1" = 30 ]');
   for (const [name, size] of Object.entries(o.files)) writeFileSync(join(rfs, name), size && (o.line ?? !o.clean) ? 'x'.repeat(size - 1) + '\n' : 'x'.repeat(size));
-  for (const [name, size] of Object.entries(o.spool)) writeFileSync(join(state, 'spool', name), 'x'.repeat(size));
-  writeFileSync(join(state, 'spool/sent'), `0 1 0 .\n${o.sent}\n`);
-  writeFileSync(join(state, 'positions'), ['tenx-positions 1', ...Object.entries(o.read).map(([name, n]) => `69:1 ${n} aa bb ${rfs}/${name}`), ''].join('\n'));
+  for (const [dir, stanza] of [[state, o], [join(root, 'state/sysmon'), o.further]] as const) {
+    if (!stanza) continue;
+    mkdirSync(join(dir, 'spool'), { recursive: true });
+    for (const [name, size] of Object.entries(stanza.spool)) writeFileSync(join(dir, 'spool', name), 'x'.repeat(size));
+    writeFileSync(join(dir, 'spool/sent'), `0 1 0 .\n${stanza.sent}\n`);
+    writeFileSync(join(dir, 'positions'), ['tenx-positions 1', ...Object.entries(stanza.read).map(([name, n]) => `69:1 ${n} aa bb ${rfs}/${name}`), ''].join('\n'));
+  }
   const here = (text: string) => text
-    .replaceAll('/opt/splunk/var/lib/splunk/modinputs/tenx_pipe/files', state)
+    .replaceAll('/opt/splunk/var/lib/splunk/modinputs/tenx_pipe', join(root, 'state'))
     .replaceAll('/opt/splunk/etc/apps/tenx_route/bin/rfs.sh', `${rfs}.sh`)
     .replaceAll('/opt/splunk/var/tenx_rfs', rfs);
   writeFileSync(`${rfs}.sh`, here(heavyForwarderFiles(HF).script.contents));
@@ -245,6 +251,7 @@ test('heavy forwarder: the wait of the removal ends when every file is read and 
     { ...read, sent: '9 1 50 .', spool: { events: 50 } },
     { ...read, sent: '9 2 50 .', spool: { 'events.1': 70, events: 50 } },
     { ...read, sent: '9 2 50 .', spool: { 'events.2': 50 } },
+    { ...read, read: { 'a.ndjson': '30!', 'b c.ndjson': '5' }, sent: '9 1 50 .', spool: { events: 50 }, further: { read: { 'b c.ndjson': '40' }, sent: '9 1 7 .', spool: { events: 7 } } },
   ];
   for (const o of done) {
     const r = runWait(o);
@@ -256,6 +263,8 @@ test('heavy forwarder: the wait of the removal ends when every file is read and 
     [{ ...read, read: { ...read.read, 'a.ndjson': '29' }, sent: '9 1 50 .', spool: { events: 50 } }, /a\.ndjson/],
     [{ ...read, sent: '9 1 40 .', spool: { events: 50 } }, /events in .*spool/],
     [{ ...read, sent: '9 2 50 .', spool: { 'events.2': 50, events: 5 } }, /events in .*spool/],
+    [{ ...read, read: { 'a.ndjson': '30!' }, sent: '9 1 50 .', spool: { events: 50 }, further: { read: { 'b c.ndjson': '39' }, sent: '9 1 7 .', spool: { events: 7 } } }, /b c\.ndjson/],
+    [{ ...read, sent: '9 1 50 .', spool: { events: 50 }, further: { read: {}, sent: '9 1 6 .', spool: { events: 7 } } }, /events in .*sysmon\/spool/],
   ];
   for (const [o, left] of waiting) {
     const r = runWait(o);
@@ -272,6 +281,7 @@ test('heavy forwarder: the clean-up deletes only the files the add-on has read t
     sent: '9 1 50 .', spool: { events: 50 }, clean: true,
   };
   assert.equal(runWait({ ...state, line: true }).stdout, 'new.ndjson\npart.ndjson\n');
+  assert.equal(runWait({ ...state, line: true, further: { read: { 'new.ndjson': '60', 'part.ndjson': '49' }, sent: '9 1 0 .', spool: {} } }).stdout, 'part.ndjson\n');
   // With no newline after the read position, the rest is a line a full disk cut.
   assert.equal(runWait(state).stdout, '');
   const none = runWait({ ...state, positions: false }).stdout;
@@ -306,15 +316,24 @@ test('heavy forwarder: the whole Log10x App is neither replaced by the install n
   const remove = group.commands.at(-1)!;
   const install = parts.install[1].commandGroups![1].commands.at(-1)!;
   for (const c of commands(parts.teardown)) if (!c.startsWith('#') && c.includes('tenx-for-splunk')) assert.equal(c, remove);
-  for (const whole of [true, false]) {
+  for (const [version, copied, out] of [
+    ['1.4.8', true, /has the whole Log10x App/], ['1.4.7', true, /^Found Log10x App 1\.4\.7; version 1\.4\.8 or later is needed\.\nUpdate the whole app /],
+    [undefined, true, /^INSTALL install app .*_indexers\.tar\.gz -update 1\n$/], [undefined, false, /finds no package it can read in .* that login runs: chmod -R a\+rX /],
+  ] as const) {
     const root = mkdtempSync(join(tmpdir(), 'tenx-hf-'));
     const app = join(root, 'tenx-for-splunk');
     mkdirSync(join(app, 'default'), { recursive: true });
-    writeFileSync(join(app, 'default', whole ? 'macros.conf' : 'props.conf'), '');
-    const run = (c: string) => execFileSync('sh', ['-c', c.replaceAll('/opt/splunk/etc/apps', root).replaceAll('/tmp/tenx-app', join(root, 'work')).replace('/opt/splunk/bin/splunk', 'echo INSTALL')], { encoding: 'utf8' });
-    assert.equal(run(install).includes('INSTALL'), !whole);
-    run(remove);
-    assert.equal(existsSync(app), whole);
+    writeFileSync(join(app, 'default', version ? 'macros.conf' : 'props.conf'), '');
+    if (version) writeFileSync(join(app, 'default/app.conf'), `[launcher]\nversion = ${version}\n`);
+    const name = 'tenx-for-splunk-1.4.8-_indexers';
+    mkdirSync(join(root, 'work/out', name), { recursive: true });
+    if (copied) writeFileSync(join(root, 'work/out', name, `${name}.tar.gz`), '');
+    const run = (c: string) => spawnSync('sh', ['-c', c.replaceAll('/opt/splunk/etc/apps', root).replaceAll('/tmp/tenx-app', join(root, 'work')).replaceAll('/opt/splunk/bin/splunk', 'echo INSTALL')], { encoding: 'utf8' });
+    const r = run(install);
+    assert.match(r.stdout, out);
+    assert.equal(r.status === 0, copied && version !== '1.4.7');
+    assert.equal(run(remove).status, 0);
+    assert.equal(existsSync(app), version !== undefined);
     rmSync(root, { recursive: true, force: true });
   }
 });
@@ -345,7 +364,7 @@ test('both plans: the add-on is unpacked only when its checksum matches the pinn
     };
     assert.deepEqual(run('exit 22', 'exit 1'), [22, '']);
     assert.deepEqual(run('echo curl', 'exit 1'), [1, 'curl']);
-    assert.deepEqual(run('echo curl', 'exit 0'), [0, 'tar mkdir rm']);
+    assert.deepEqual(run('echo curl', 'exit 0'), [0, 'tar mkdir rm rm']);
     rmSync(bin, { recursive: true, force: true });
   }
 });
@@ -392,6 +411,13 @@ test('heavy forwarder: the guard turns the route off below the floor, logs it, a
   const idle = run(2048, 'state');
   assert.equal(idle.status, 1);
   assert.match(idle.stdout, /^The add-on does not run, so new event files wait on the disk\./);
+  // splunkd has run longer than the stanza of the add-on has been there.
+  writeFileSync(join(bin, 'ps'), '#!/bin/sh\necho 900\n', { mode: 0o755 });
+  writeFileSync(join(bin, 'stat'), '#!/bin/sh\necho $(($(date +%s) - 60))\n', { mode: 0o755 });
+  const early = run(2048, 'state');
+  assert.equal(early.status, 1);
+  assert.match(early.stdout, /^Splunk has not restarted since the add-on's inputs\.conf was written\. .* The route is on\.\n$/);
+  for (const c of ['ps', 'stat']) rmSync(join(bin, c));
   engine = true;
   pgrep();
   const stamp = join(root, 'app/lookups/tenx_route.stamp');
@@ -446,7 +472,7 @@ test('heavy forwarder: the removal deletes the work folder of the engine only wh
 
 test('heavy forwarder: the route is turned on after its files and those of the add-on are written, and nothing restarts when it refuses', () => {
   const { install } = splunkUfRecipe(HF);
-  const on = install.filter((s) => commands([s]).some((c) => /rfs\.sh on\b/.test(c)));
+  const on = install.filter((s) => commands([s]).some((c) => /^sh .*rfs\.sh on\b/.test(c)));
   assert.deepEqual(on, [install.at(-1)]);
   assert.ok(on[0].files!.some((f) => f.path.endsWith('TA-tenx-pipe/local/inputs.conf')));
   // Splunk drops the events of the sourcetype when the rule cannot read the lookup file, so the file comes before the rule.
@@ -635,5 +661,22 @@ test('both plans: the files of the add-on are deleted only after Splunk has rest
     assert.equal(existsSync(app), false);
     assert.equal(run(false, 300), 'nothing left\n');
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('every plan creates the folder of each file it writes, or says to create it', () => {
+  for (const splunkDeployment of [undefined, 'standalone', 'indexer-cluster'] as const) {
+    for (const o of [HF, { placement: 'per-host' }, { placement: 'per-host', route: 'file-relay' }] as const) {
+      let made = '';
+      for (const s of splunkUfRecipe({ ...o, splunkDeployment }).install) {
+        if (!/ is new, so create it /.test(s.rationale)) {
+          for (const f of s.files ?? []) {
+            const dir = f.path.replace(/\/[^/]*$/, '');
+            assert.ok(made.split(/[\s;]+/).includes(dir), `${s.title}: ${dir}`);
+          }
+        }
+        made += commands([s]).join('\n').replace(/\\\n/g, ' ').split('\n').filter((l) => /mkdir -p/.test(l) && !l.startsWith('#')).join(' ') + ' ';
+      }
+    }
   }
 });

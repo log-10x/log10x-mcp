@@ -3,7 +3,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, normalize } from 'node:path';
 
 import { splunkResultProbe } from '../../src/lib/advisor/splunk-hec-plan.js';
@@ -55,8 +57,8 @@ test('route: a value outside the list is refused with a sentence and gets no pla
 
 // The first half of the SHA-256 of each part, with the Receiver image left out.
 const FILE_RELAY = [
-  [OWN, { hosts: '2b8c5fe53cb25648', notes: '3af8e7c3582f65d3', install: 'ebf7fa4ac32adbab', verify: '168a17395f052f11', teardown: 'c57e631f49c0b02b' }],
-  [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '35a3b3eb464f622e', install: '3d1aa4b90f03205f', verify: 'b7ef3f1b6a2769d5', teardown: '4f7131adbb45b553' }],
+  [OWN, { hosts: '2b8c5fe53cb25648', notes: '3af8e7c3582f65d3', install: 'dbd0ad97b120b196', verify: '168a17395f052f11', teardown: 'c57e631f49c0b02b' }],
+  [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '35a3b3eb464f622e', install: '9d28f9af7ce0f8ed', verify: 'b7ef3f1b6a2769d5', teardown: '4f7131adbb45b553' }],
 ] as const;
 
 test('file relay: every field but `handEdit` keeps its exact text', () => {
@@ -130,7 +132,7 @@ test('pipe: the sample log adds the download, drops the monitor switch and its c
   assert.deepEqual(plan(SAMPLE).verify.map((v) => v.name), plan(OWN).verify.map((v) => v.name).filter((n) => !['raw monitor off', 'splunk-result'].includes(n)));
   const text = JSON.stringify(plan(SAMPLE));
   for (const part of ['path = /opt/splunkforwarder/var/tenx-lab/otel-sample.log', 'start = head', '_meta = tenx_sourcetype::_json', 'fields = kubernetes-json']) assert.ok(text.includes(part), part);
-  assert.equal(commands(plan(SAMPLE).install).at(-1), RESTART_UF);
+  assert.equal(commands(plan(SAMPLE).install).at(-1)!.endsWith(`&& {\n${RESTART_UF}\n}`), true);
   assert.ok(commands(plan(SAMPLE).teardown).some((c) => c.includes('else\n  rm -rf') && c.split(/[ ;]+/).includes('/opt/splunkforwarder/var/tenx-lab')));
   assert.doesNotMatch(text, / steps? \d/);
 });
@@ -162,7 +164,7 @@ test('pipe: the add-on starts with its own restart, before the restart that turn
   const { install, teardown } = plan(OWN);
   const restarts = install.filter((s) => s.commands.some((c) => c.includes('splunkforwarder/bin/splunk restart')));
   assert.deepEqual(titles(restarts), ['Configure the Log10x add-on', 'Switch the log to the Log10x add-on']);
-  for (const s of restarts) assert.equal(s.commands.at(-1), RESTART_UF);
+  assert.ok(restarts[0].commands.at(-1)!.endsWith(`&& {\n${RESTART_UF}\n}`));
   assert.match(restarts[0].rationale, /each line twice, raw and compact, so that no line is lost at the switch\./);
   const edit = step(install, 'Switch the log to the Log10x add-on');
   assert.match(edit.commands[2], /btool inputs list --debug/);
@@ -314,7 +316,7 @@ test('file relay: each block on the host of the forwarder names its user, and Do
       const text = s.commands.join('\n');
       const root = /^# Run this block as root\.$/m.test(text);
       assert.notEqual(root, /run this block as the user the forwarder runs as\.$/im.test(text), s.title);
-      assert.equal(text.includes(RESTART_UF), !root && s.commands.at(-1) === RESTART_UF, s.title);
+      assert.equal(text.includes(RESTART_UF), !root && (s.commands.at(-1) ?? '').includes(RESTART_UF), s.title);
     }
   }
 });
@@ -325,4 +327,32 @@ test('file relay: the forwarder owns the folder of the compact events, whatever 
     assert.equal(cmds.at(-1), `chown "$(stat -c %U:%G /opt/splunkforwarder/var)" ${folders}`);
     assert.ok(cmds.some((c) => c.startsWith('mkdir -p ') && c.includes(folders.split(' ').at(-1)!)));
   }
+});
+
+test('pipe: the check before the switch needs the running engine, its saved place and an app that is not turned off', () => {
+  const { install } = plan(OWN);
+  const wait = step(install, 'Switch the log to the Log10x add-on').handEdit!.before.at(-1)!;
+  const root = mkdtempSync(join(tmpdir(), 'tenx-runs-'));
+  const [app, state] = ['etc/apps/TA-tenx-pipe', 'var/lib/splunk/modinputs/tenx_pipe/shop'].map((d) => join(root, d));
+  for (const d of [join(app, 'local'), state]) mkdirSync(d, { recursive: true });
+  const stub = (name: string, body: string) => writeFileSync(join(root, name), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  stub('sleep', '[ "$1" = 5 ]');
+  // The check looks until its time is over, so the stand-in for timeout replaces the pause of the loop by an end.
+  stub('timeout', 'shift; shift; shift; sh -c "$(echo "$1" | sed "s/do sleep 1; done/do exit 1; done/")"');
+  const run = (engine: boolean) => {
+    stub('pgrep', `exit ${engine ? 0 : 1}`);
+    return spawnSync('sh', ['-c', wait.replaceAll('/opt/splunkforwarder/', `${root}/`)], { encoding: 'utf8', env: { ...process.env, PATH: `${root}:${process.env.PATH}` } }).stdout;
+  };
+  assert.match(run(true), /^The add-on does not run\./);
+  writeFileSync(join(state, 'positions'), 'x');
+  assert.match(run(false), /^The add-on does not run\./);
+  assert.equal(run(true), 'The add-on runs.\n');
+  writeFileSync(join(app, 'local/app.conf'), '[install]\nstate = disabled\n');
+  assert.match(run(true), /^The add-on does not run\./);
+  const configure = step(install, 'Configure the Log10x add-on').commands.at(-1)!.replaceAll('/opt/splunkforwarder/', `${root}/`);
+  const refused = spawnSync('sh', ['-c', configure], { encoding: 'utf8' });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stdout, /^Not restarted: the add-on is not in .*\n$/);
+  assert.equal(refused.stderr, '');
+  rmSync(root, { recursive: true, force: true });
 });
