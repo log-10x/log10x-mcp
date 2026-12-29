@@ -61,7 +61,7 @@ test('the engine gate: the first release that reads rateReceiverDefaultAction is
   assert.equal(manifestEngineVersion(), imageEngineVersion(EDGE_MANIFEST_IMAGE));
   // The install manifest pins a release that reads the fleet default (1.1.141 or later), by digest, so the gate opens.
   assert.equal(imageEngineVersion('log10x/edge-10x:1.1.141@sha256:45157d0b'), '1.1.141');
-  assert.equal(EDGE_MANIFEST_IMAGE, 'log10x/edge-10x:1.1.189@sha256:a3bfdeaed369e61a810c56e45e7f7fb386affb47f44bfa5831c3b35b1e64b36c');
+  assert.equal(EDGE_MANIFEST_IMAGE, 'log10x/edge-10x:1.1.190@sha256:cb7396945a216577d2350f189354b661b220702f2f7248c7022ab8589224500c');
   assert.equal(engineReadsFleetDefault(manifestEngineVersion()), true);
 });
 
@@ -332,7 +332,7 @@ test('advise_install: with the limit given, the pinned engine writes the fleet v
   assert.equal(data.mode, 'plan');
   const md = String(data.markdown);
   const pinned = manifestEngineVersion()!;
-  assert.equal(pinned, '1.1.189');
+  assert.equal(pinned, '1.1.190');
   if (engineReadsFleetDefault(pinned)) {
     assert.ok(md.includes('- "rateReceiverAbsoluteCap"\n      - "6000"'));
     assert.ok(md.includes('- "rateReceiverDefaultAction"\n      - "tier_down"'));

@@ -90,7 +90,7 @@ import { COLLECTOR_SPLUNK_REFUSED_PROFILES, type CollectorSplunkOptions } from '
 import { splunkHecProfileProblem, type SplunkHecOptions } from '../lib/advisor/splunk-hec-plan.js';
 import { SPLUNK_DEPLOYMENTS, SPLUNK_HEC_CERTIFICATES, type SplunkDeployment, type SplunkHecCertificate } from '../lib/advisor/splunk-deployment.js';
 import {
-  HF_DISK_WARNING,
+  HF_DELIVERY,
   HF_OTHER_HOSTS,
   SPLUNK_UF_HOST_OS,
   SPLUNK_UF_PLACEMENTS,
@@ -381,7 +381,7 @@ export const adviseInstallSchema = {
         .optional()
         .describe(
           'Where events are made compact. **per-host**: on each host, by the Log10x add-on in the Universal Forwarder, which reads the application\'s log file. ' +
-            '**heavy-forwarder**: on the Linux x86_64 heavy forwarder the Universal Forwarders send to, which writes the chosen sourcetype to files for the Log10x add-on; masks, `nullQueue` filters and index routing set for the sourcetype apply first.'
+            '**heavy-forwarder**: on the Linux x86_64 heavy forwarder the Universal Forwarders send to, which sends the chosen sourcetype to the engine of the Log10x add-on at a local address; masks, `nullQueue` filters and index routing set for the sourcetype apply first.'
         ),
       route: z
         .enum(SPLUNK_UF_ROUTES)
@@ -413,12 +413,6 @@ export const adviseInstallSchema = {
         .enum(SPLUNK_FIELD_PROFILES)
         .optional()
         .describe('The field profile of the source: the fields its Splunk add-on reads, kept as indexed fields.'),
-      cleanup_minutes: z
-        .number()
-        .int()
-        .min(10)
-        .optional()
-        .describe('heavy-forwarder: minutes an event file stays before the clean-up job deletes it, once the add-on has read it. Default 60.'),
     })
     .optional()
     .describe('With `forwarder: "splunk-uf"`: the placement, the host OS and the Splunk values the plan fills in. On Linux the wizard asks for the values the placement still needs: the log path, the index and the sourcetype for per-host; the sourcetype and its index for heavy-forwarder. Refused with another forwarder.'),
@@ -1059,7 +1053,6 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
     sourcetype: a.sourcetype,
     logPath: a.log_path,
     fieldProfile: a.field_profile,
-    cleanupMinutes: a.cleanup_minutes,
   };
   const uf: NonNullable<WizardSession['splunkUf']> = { ...prior };
   for (const [k, v] of Object.entries(given)) if (v !== undefined) (uf as Record<string, unknown>)[k] = v;
@@ -1085,9 +1078,9 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
           'and gives compact events to the forwarder, which sends them. ' +
           'Another Linux host takes `route: "file-relay"`, where containers write the compact events to a second folder the forwarder monitors.',
         '- **heavy-forwarder**: on the Linux x86_64 heavy forwarder the Universal Forwarders send to. ' +
-          'It writes the chosen sourcetype to files, and the Log10x add-on reads them and gives compact events back. ' +
+          'It sends the chosen sourcetype to the engine of the Log10x add-on at a local address, and the add-on gives compact events back. ' +
           'Masks, `nullQueue` filters and index routing set for the sourcetype apply first. ' +
-          HF_DISK_WARNING,
+          HF_DELIVERY,
         '',
         `Docs: ${SPLUNK_UF_DOC_URL}`,
         '',
@@ -1154,7 +1147,6 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
           sourcetype: uf.sourcetype,
           logPath: uf.logPath,
           fieldProfile: uf.fieldProfile as SplunkFieldProfile | undefined,
-          cleanupMinutes: uf.cleanupMinutes,
         })
       : undefined;
   const blockers: string[] = [];
@@ -1162,7 +1154,7 @@ function splunkUfWizard(args: AdviseInstallArgs, snapshotId: string): Structured
   else if (!parts) {
     blockers.push(
       placement === 'per-host'
-        ? `The Log10x add-on runs on Linux only, so events of Windows hosts are made compact on a Linux x86_64 heavy forwarder that receives them: use the placement \`heavy-forwarder\`. The docs page has the same route: ${SPLUNK_UF_HF_DOC_URL} ${HF_DISK_WARNING}`
+        ? `The Log10x add-on runs on Linux only, so events of Windows hosts are made compact on a Linux x86_64 heavy forwarder that receives them: use the placement \`heavy-forwarder\`. The docs page has the same route: ${SPLUNK_UF_HF_DOC_URL}`
         : `${HF_OTHER_HOSTS} Docs: ${url}`
     );
   }

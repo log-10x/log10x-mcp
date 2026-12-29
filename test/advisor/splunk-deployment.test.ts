@@ -369,11 +369,11 @@ test('Universal Forwarder: a named deployment gives its own index file and comma
   }
 });
 
-/** The steps for the host less the comment on the forwarder's credentials, which opens their first block of commands. */
+/** The steps for the host less the comment on the forwarder's credentials, which opens the block that installs what sends the events. */
 function withoutCredentials(steps: AdvisePlan['install'], forwarder: string): AdvisePlan['install'] {
   const comment = `# The ${forwarder} must already send to the stack through the stack's forwarder credentials package, the app downloaded from the Universal Forwarder page of Splunk Web.`;
   const copy = structuredClone(steps);
-  const [first] = copy.filter((s) => s.title !== 'Download the sample log');
+  const [first] = copy.filter((s) => !/^Download the sample log$|_indexers package$/.test(s.title));
   const block = first.commandGroups?.[0].commands ?? first.commands;
   assert.equal(block.shift(), comment);
   assert.ok(!JSON.stringify(copy).includes('credentials package'));
@@ -427,7 +427,7 @@ test('Universal Forwarder per host on Splunk Cloud: only the Splunk step and the
 const HF: SplunkUfPlanOptions = { placement: 'heavy-forwarder', compactIndex: 'wineventlog', sourcetype: 'XmlWinEventLog', fieldProfile: 'windows-security-xml' };
 
 test('heavy forwarder on Splunk Cloud: only the Splunk step and the checks in Splunk change', () => {
-  for (const o of [HF, { ...HF, compactIndex: undefined, fieldProfile: undefined }, { ...HF, sourcetype: 'aws:cloudtrail', cleanupMinutes: 60 }]) {
+  for (const o of [HF, { ...HF, compactIndex: undefined, fieldProfile: undefined }, { ...HF, sourcetype: 'aws:cloudtrail' }]) {
     const index = o.compactIndex ?? '<index>';
     const [today, there] = [splunkUfPlanParts(o)!, splunkUfPlanParts({ ...o, splunkDeployment: 'splunk-cloud' })!];
     assert.equal(today.install[0].title, 'Prepare the indexers and the search head');
@@ -449,7 +449,7 @@ test('heavy forwarder on Splunk Cloud: only the Splunk step and the checks in Sp
     assert.deepEqual(step.handActions!.actions.map((a) => a.id), ['indexes', 'app', 'macro', 'event-index']);
     assert.equal(step.handActions!.actions[0].instruction, `Create the index \`tenx_dml\`, and \`${index}\` where the stack does not have it.`);
     assert.ok(step.commands.every((c) => c.startsWith('#')));
-    assert.ok(step.rationale.endsWith(`They must be able to write to \`${index}\` and to \`tenx_dml\`.`));
+    assert.ok(step.rationale.endsWith(`which must be able to write to \`${index}\` and to \`tenx_dml\`.`));
 
     assert.deepEqual(there.verify.map((v) => v.name), today.verify.map((v) => v.name));
     const inWeb = there.verify.filter((v, i) => {
@@ -464,7 +464,7 @@ test('heavy forwarder on Splunk Cloud: only the Splunk step and the checks in Sp
       assert.equal(search.replace(' earliest=0', ''), spl);
       return true;
     });
-    assert.deepEqual(inWeb.map((v) => v.name), ['template records', 'compact events', 'raw and compact', 'expansion']);
+    assert.deepEqual(inWeb.map((v) => v.name), ['compact events']);
   }
 });
 
@@ -474,8 +474,7 @@ test('heavy forwarder on Splunk Cloud: every management port is that of its own 
   for (const [address] of text.matchAll(/https:\/\/[^\s"'\\]+:8089/g)) assert.equal(address, 'https://localhost:8089');
   assert.doesNotMatch(text, /:8088|services\/collector|HEC on port|Admin Config Service|cluster manager/);
   const outputs = plan.install.flatMap((s) => s.files ?? []).filter((f) => f.path.endsWith('outputs.conf'));
-  assert.equal(outputs.length, 1);
-  assert.doesNotMatch(outputs[0].contents, /tcpout/);
+  assert.equal(outputs.length, 0);
   assert.ok(plan.notes.includes('The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the heavy forwarder side against a standalone Splunk Enterprise instance.'));
   assert.match(plan.notes.join('\n'), /is the heavy forwarder's own\. The plan never asks for a login of the stack\./);
 });
