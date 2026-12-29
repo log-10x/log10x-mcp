@@ -210,6 +210,8 @@ interface WaitState {
   positions?: boolean;
   /** Run the clean-up job in place of the wait, and list the files it leaves. */
   clean?: boolean;
+  /** What a further stanza has read of the files, with its last place in its spool and the pieces of it. */
+  further?: Pick<WaitState, 'read' | 'sent' | 'spool'>;
   /** End each file with a newline. */
   line?: boolean;
 }
@@ -218,17 +220,21 @@ interface WaitState {
 function runWait(o: WaitState) {
   const root = mkdtempSync(join(tmpdir(), 'tenx-wait-'));
   const [rfs, state, bin] = ['rfs', 'state/files', 'bin'].map((d) => join(root, d));
-  for (const d of [rfs, join(state, 'spool'), bin]) mkdirSync(d, { recursive: true });
+  for (const d of [rfs, bin]) mkdirSync(d, { recursive: true });
   const script = (name: string, body: string) => writeFileSync(join(bin, name), `#!/bin/bash\n${body}\n`, { mode: 0o755 });
   script('find', `[[ "$*" == *'-mmin -'* ]] && exit 0\nfor f in ${rfs}/*.ndjson; do echo $(wc -c < "$f") "$f"; done`);
   script('stat', '[ -e "$3" ] && echo $(wc -c < "$3")');
   script('sleep', '[ "$1" = 30 ]');
   for (const [name, size] of Object.entries(o.files)) writeFileSync(join(rfs, name), size && (o.line ?? !o.clean) ? 'x'.repeat(size - 1) + '\n' : 'x'.repeat(size));
-  for (const [name, size] of Object.entries(o.spool)) writeFileSync(join(state, 'spool', name), 'x'.repeat(size));
-  writeFileSync(join(state, 'spool/sent'), `0 1 0 .\n${o.sent}\n`);
-  writeFileSync(join(state, 'positions'), ['tenx-positions 1', ...Object.entries(o.read).map(([name, n]) => `69:1 ${n} aa bb ${rfs}/${name}`), ''].join('\n'));
+  for (const [dir, stanza] of [[state, o], [join(root, 'state/sysmon'), o.further]] as const) {
+    if (!stanza) continue;
+    mkdirSync(join(dir, 'spool'), { recursive: true });
+    for (const [name, size] of Object.entries(stanza.spool)) writeFileSync(join(dir, 'spool', name), 'x'.repeat(size));
+    writeFileSync(join(dir, 'spool/sent'), `0 1 0 .\n${stanza.sent}\n`);
+    writeFileSync(join(dir, 'positions'), ['tenx-positions 1', ...Object.entries(stanza.read).map(([name, n]) => `69:1 ${n} aa bb ${rfs}/${name}`), ''].join('\n'));
+  }
   const here = (text: string) => text
-    .replaceAll('/opt/splunk/var/lib/splunk/modinputs/tenx_pipe/files', state)
+    .replaceAll('/opt/splunk/var/lib/splunk/modinputs/tenx_pipe', join(root, 'state'))
     .replaceAll('/opt/splunk/etc/apps/tenx_route/bin/rfs.sh', `${rfs}.sh`)
     .replaceAll('/opt/splunk/var/tenx_rfs', rfs);
   writeFileSync(`${rfs}.sh`, here(heavyForwarderFiles(HF).script.contents));
@@ -245,6 +251,7 @@ test('heavy forwarder: the wait of the removal ends when every file is read and 
     { ...read, sent: '9 1 50 .', spool: { events: 50 } },
     { ...read, sent: '9 2 50 .', spool: { 'events.1': 70, events: 50 } },
     { ...read, sent: '9 2 50 .', spool: { 'events.2': 50 } },
+    { ...read, read: { 'a.ndjson': '30!', 'b c.ndjson': '5' }, sent: '9 1 50 .', spool: { events: 50 }, further: { read: { 'b c.ndjson': '40' }, sent: '9 1 7 .', spool: { events: 7 } } },
   ];
   for (const o of done) {
     const r = runWait(o);
@@ -256,6 +263,8 @@ test('heavy forwarder: the wait of the removal ends when every file is read and 
     [{ ...read, read: { ...read.read, 'a.ndjson': '29' }, sent: '9 1 50 .', spool: { events: 50 } }, /a\.ndjson/],
     [{ ...read, sent: '9 1 40 .', spool: { events: 50 } }, /events in .*spool/],
     [{ ...read, sent: '9 2 50 .', spool: { 'events.2': 50, events: 5 } }, /events in .*spool/],
+    [{ ...read, read: { 'a.ndjson': '30!' }, sent: '9 1 50 .', spool: { events: 50 }, further: { read: { 'b c.ndjson': '39' }, sent: '9 1 7 .', spool: { events: 7 } } }, /b c\.ndjson/],
+    [{ ...read, sent: '9 1 50 .', spool: { events: 50 }, further: { read: {}, sent: '9 1 6 .', spool: { events: 7 } } }, /events in .*sysmon\/spool/],
   ];
   for (const [o, left] of waiting) {
     const r = runWait(o);
@@ -272,6 +281,7 @@ test('heavy forwarder: the clean-up deletes only the files the add-on has read t
     sent: '9 1 50 .', spool: { events: 50 }, clean: true,
   };
   assert.equal(runWait({ ...state, line: true }).stdout, 'new.ndjson\npart.ndjson\n');
+  assert.equal(runWait({ ...state, line: true, further: { read: { 'new.ndjson': '60', 'part.ndjson': '49' }, sent: '9 1 0 .', spool: {} } }).stdout, 'part.ndjson\n');
   // With no newline after the read position, the rest is a line a full disk cut.
   assert.equal(runWait(state).stdout, '');
   const none = runWait({ ...state, positions: false }).stdout;
@@ -635,5 +645,22 @@ test('both plans: the files of the add-on are deleted only after Splunk has rest
     assert.equal(existsSync(app), false);
     assert.equal(run(false, 300), 'nothing left\n');
     rmSync(root, { recursive: true, force: true });
+  }
+});
+
+test('every plan creates the folder of each file it writes, or says to create it', () => {
+  for (const splunkDeployment of [undefined, 'standalone', 'indexer-cluster'] as const) {
+    for (const o of [HF, { placement: 'per-host' }, { placement: 'per-host', route: 'file-relay' }] as const) {
+      let made = '';
+      for (const s of splunkUfRecipe({ ...o, splunkDeployment }).install) {
+        if (!/ is new, so create it /.test(s.rationale)) {
+          for (const f of s.files ?? []) {
+            const dir = f.path.replace(/\/[^/]*$/, '');
+            assert.ok(made.split(/[\s;]+/).includes(dir), `${s.title}: ${dir}`);
+          }
+        }
+        made += commands([s]).join('\n').replace(/\\\n/g, ' ').split('\n').filter((l) => /mkdir -p/.test(l) && !l.startsWith('#')).join(' ') + ' ';
+      }
+    }
   }
 });

@@ -232,16 +232,16 @@ const CLOUD_EXPANSION_EXPECT =
   'One row whose `count` is above 0. The app loads new templates every five minutes, so run the search again after five minutes when the count is 0.';
 
 const INDEX_FILES_WHERE_CHOSEN: Partial<Record<SplunkDeployment, string>> = {
-  standalone: 'Write the file on the instance and restart it.',
+  standalone: 'Write the file on the instance and restart it. The folder of each index file is new, so create it first.',
   'indexer-cluster':
     'Write the file on the cluster manager (`master-apps` before Splunk 9.0), where `repFactor = auto` makes the peers replicate the indexes, ' +
-    'and push the configuration bundle; the manager restarts the peers when the bundle needs it.',
+    'and push the configuration bundle; the manager restarts the peers when the bundle needs it. The folder of each index file is new, so create it first.',
 };
 
 const INDEX_FILES_WHERE =
   'Write the first file on a standalone instance, or on each indexer outside a cluster, and restart it. ' +
   'On an indexer cluster, write the second file on the cluster manager instead (`master-apps` before Splunk 9.0), where `repFactor = auto` makes the peers replicate the indexes, ' +
-  'and push the configuration bundle from the cluster manager; the manager restarts the peers when the bundle needs it. ' +
+  'and push the configuration bundle from the cluster manager; the manager restarts the peers when the bundle needs it. The folder of each index file is new, so create it first. ' +
   'On Splunk Cloud, create the indexes in Splunk Web or with the Admin Config Service.';
 
 // ── Per-host file relay ──
@@ -598,7 +598,8 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         'Fluent Bit runs twice beside the forwarder: once to read the log for the Log10x Receiver, and once to write the compact events to files. ' +
         `The first Fluent Bit reads \`${log}\` and sends each line to the Receiver. ` +
         `The second writes the compact events to \`${relayed}\` and the template records to \`${folderB}/templates.log\`. ` +
-        `With \`Read_from_Head true\` the first Fluent Bit reads the whole file once, from its start${sample ? '' : ', including any lines the forwarder has already sent raw. Splunk receives those lines again as compact events, and they count as ingest'}.`,
+        `With \`Read_from_Head true\` the first Fluent Bit reads the whole file once, from its start${sample ? '' : ', including any lines the forwarder has already sent raw. Splunk receives those lines again as compact events, and they count as ingest'}. ` +
+        'The folder of each file is new, so create it first.',
       files: [files.front, files.back],
       commands: [
         ...sendsToStack(opts, 'Universal Forwarder'),
@@ -655,7 +656,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       title: 'Send the compact events with the Universal Forwarder',
       rationale:
         `The Universal Forwarder reads the compact events and template records in \`${folderB}\` and sends them to Splunk. ` +
-        'Add a monitor for both files of the folder and restart the forwarder. ' +
+        'Add a monitor for both files of the folder and restart the forwarder. The folder of the app is new, so create it before the file. ' +
         `The \`source\` setting gives the compact events the path of the original log, \`${log}\`, so that a search on that source finds them.`,
       files: [files.inputs],
       commands: [
@@ -1098,7 +1099,8 @@ files=${HF_RFS}
 switch=${HF_SWITCH}
 stamp=${HF_GUARD_STAMP}
 log=${HF_GUARD_LOG}
-positions=${HF_CHECKPOINT}/${HF_STANZA}/positions
+# The add-on keeps a folder here for each of its stanzas. The script reads all of them, so one copy of it serves every stanza.
+stanzas=${HF_CHECKPOINT}
 addon=${HF_PIPE_APP}
 rules=${HF_INDEXERS_APP}
 cd / || exit 1
@@ -1124,12 +1126,14 @@ turn() {
   mkdir -p "\${switch%/*}" && printf 'route,state\\ntenx,%s\\n' "$1" > "$switch.new" && mv -f "$switch.new" "$switch" || exit 1
   echo "$(date '+%Y-%m-%d %H:%M:%S %z') level=$2 route=$1 free_mb=$(free) floor_mb=$floor message=\\"$3\\"" >> "$log"
 }
+positions() { for p in "$stanzas"/*/positions; do [ ! -r "$p" ] || { cat "$p"; echo; }; done; }
 # A last line that a full disk cut short counts as read.
 list() {
   want=$1; shift
-  find "$files" -name '*.ndjson' "$@" -printf '%s %p\\n' 2>/dev/null | awk '
-    !files { n = $2; sub(/!$/, "", n); read[substr($0, index($0, "/"))] = n; next }
-    { n = $1; sub(/^[0-9]+ /, ""); print n - read[$0], $0 }' "$positions" files=1 - |
+  { positions; echo files; find "$files" -name '*.ndjson' "$@" -printf '%s %p\\n' 2>/dev/null; } | awk '
+    $0 == "files" { files = 1; next }
+    !files { n = $2; sub(/!$/, "", n); f = substr($0, index($0, "/")); if (n + 0 > read[f] + 0) read[f] = n; next }
+    { n = $1; sub(/^[0-9]+ /, ""); print n - read[$0], $0 }' |
   while read -r rest f; do
     done=0
     if [ "$rest" -eq 0 ]; then done=1
@@ -1140,11 +1144,12 @@ list() {
 has_files() { [ -n "$(find "$files" -name '*.ndjson' 2>/dev/null | head -n 1)" ]; }
 unread() {
   has_files || return
-  if [ -r "$positions" ]; then list 0; else echo "Cannot read $positions, so no file in $files counts as read."; fi
+  if [ -n "$(positions)" ]; then list 0; else echo "Cannot read $stanzas/*/positions, so no file in $files counts as read."; fi
 }
 # With no spool the add-on has read nothing. The last line of sent names the piece of the spool and the bytes of it that are sent.
-unsent() (
-  cd "\${positions%/*}/spool" 2>/dev/null || exit 0
+unsent() { for d in "$stanzas"/*/spool; do unsent_in "$d"; done; }
+unsent_in() (
+  cd "$1" 2>/dev/null || exit 0
   [ -s sent ] || { find "$PWD" -name 'events*'; exit 0; }
   tail -n 1 sent | {
     read -r _ piece bytes _; f=events; [ -e "$f.$piece" ] && f=$f.$piece
@@ -1183,7 +1188,7 @@ case $1 in
     done
     echo "${HF_WAIT_DONE}" ;;
   clean) has_files || exit 0
-    [ -r "$positions" ] || { echo "Cannot read $positions, so no file counts as read."; exit 1; }
+    [ -n "$(positions)" ] || { echo "Cannot read $stanzas/*/positions, so no file counts as read."; exit 1; }
     list 1 -mmin "+$2" | while IFS= read -r f; do rm -f -- "$f"; done ;;
   *) echo "Usage: $0 guard | on | off | state | unread | wait | clean <minutes>"; exit 2 ;;
 esac
@@ -1449,7 +1454,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           commands: [
             '# If the heavy forwarder has no outbound route, download the archive on another machine and copy it to /tmp. The block then skips the download.',
             `# The login that saves it lets the Splunk user read it: chmod a+r /tmp/${PIPE_ARCHIVE}`,
-            installAddOn(`${HF_HOME}/etc/apps`, `${HF_PIPE_APP}/local ${HF_ROUTE_APP}/local ${HF_ROUTE_APP}/bin`),
+            installAddOn(`${HF_HOME}/etc/apps`, `${HF_PIPE_APP}/local ${HF_ROUTE_APP}/local ${HF_ROUTE_APP}/bin ${splitPath(HF_SWITCH).dir}`),
           ],
         },
       ],
