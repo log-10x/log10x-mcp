@@ -502,7 +502,6 @@ export interface WizardSession {
     sourcetype?: string;
     logPath?: string;
     fieldProfile?: string;
-    cleanupMinutes?: number;
   };
   /** Where Splunk runs, for the plans that compact for Splunk. */
   splunkDeployment?: 'standalone' | 'indexer-cluster' | 'splunk-cloud';

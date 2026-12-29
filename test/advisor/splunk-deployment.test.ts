@@ -427,7 +427,7 @@ test('Universal Forwarder per host on Splunk Cloud: only the Splunk step and the
 const HF: SplunkUfPlanOptions = { placement: 'heavy-forwarder', compactIndex: 'wineventlog', sourcetype: 'XmlWinEventLog', fieldProfile: 'windows-security-xml' };
 
 test('heavy forwarder on Splunk Cloud: only the Splunk step and the checks in Splunk change', () => {
-  for (const o of [HF, { ...HF, compactIndex: undefined, fieldProfile: undefined }, { ...HF, sourcetype: 'aws:cloudtrail', cleanupMinutes: 60 }]) {
+  for (const o of [HF, { ...HF, compactIndex: undefined, fieldProfile: undefined }, { ...HF, sourcetype: 'aws:cloudtrail' }]) {
     const index = o.compactIndex ?? '<index>';
     const [today, there] = [splunkUfPlanParts(o)!, splunkUfPlanParts({ ...o, splunkDeployment: 'splunk-cloud' })!];
     assert.equal(today.install[0].title, 'Prepare the indexers and the search head');
@@ -464,7 +464,7 @@ test('heavy forwarder on Splunk Cloud: only the Splunk step and the checks in Sp
       assert.equal(search.replace(' earliest=0', ''), spl);
       return true;
     });
-    assert.deepEqual(inWeb.map((v) => v.name), ['template records', 'compact events', 'raw and compact', 'expansion']);
+    assert.deepEqual(inWeb.map((v) => v.name), ['compact events']);
   }
 });
 
@@ -474,8 +474,7 @@ test('heavy forwarder on Splunk Cloud: every management port is that of its own 
   for (const [address] of text.matchAll(/https:\/\/[^\s"'\\]+:8089/g)) assert.equal(address, 'https://localhost:8089');
   assert.doesNotMatch(text, /:8088|services\/collector|HEC on port|Admin Config Service|cluster manager/);
   const outputs = plan.install.flatMap((s) => s.files ?? []).filter((f) => f.path.endsWith('outputs.conf'));
-  assert.equal(outputs.length, 1);
-  assert.doesNotMatch(outputs[0].contents, /tcpout/);
+  assert.equal(outputs.length, 0);
   assert.ok(plan.notes.includes('The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the heavy forwarder side against a standalone Splunk Enterprise instance.'));
   assert.match(plan.notes.join('\n'), /is the heavy forwarder's own\. The plan never asks for a login of the stack\./);
 });

@@ -25,7 +25,7 @@ test('exports: splunkUfPlanParts returns the whole plan of each placement with t
       { placement: 'per-host', logPath: '/var/log/shop/shop.log', compactIndex: 'shop_compact', sourcetype: 'shop:app' },
       ['/var/log/shop/shop.log', 'shop_compact', 'shop:app'],
     ],
-    [{ placement: 'heavy-forwarder', sourcetype: 'XmlWinEventLog', compactIndex: 'win' }, ['XmlWinEventLog', 'index = win']],
+    [{ placement: 'heavy-forwarder', sourcetype: 'XmlWinEventLog', compactIndex: 'win' }, ['[XmlWinEventLog]', 'index=win ']],
   ];
   for (const [opts, values] of plans) {
     const parts = splunkUf.splunkUfPlanParts(opts);
