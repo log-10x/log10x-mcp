@@ -183,7 +183,7 @@ test('the Reporter with splunk-uf gets a clear answer', async () => {
     assert.equal(d.mode, 'conflicting_args');
     assert.equal(d.ok, false);
     assert.match(String(d.markdown), /Reporter/);
-    assert.match(String(d.markdown), /Receiver/);
+    assert.match(String(d.markdown), /makes events compact on hosts that run the Universal Forwarder/);
   }
 });
 

@@ -23,6 +23,7 @@ import {
   setMacroAction,
   splunkDeploymentProblem,
   webProbe,
+  type CompactedBy,
   type SplunkDeployment,
 } from './splunk-deployment.js';
 import { RESULT_APP_VERSION } from './collector-splunk.js';
@@ -254,14 +255,14 @@ const sendsToStack = (opts: SplunkUfPlanOptions, forwarder: string): string[] =>
   !onCloud(opts) ? [] : [`# The ${forwarder} must already send to the stack through the stack's forwarder credentials package, the app downloaded from the Universal Forwarder page of Splunk Web.`];
 
 /** The Splunk side of the per-host plans on Splunk Cloud. The forwarder keeps the credentials it sends to the stack with. */
-function cloudPrepareStep(index: string): PlanStep {
+function cloudPrepareStep(index: string, by: CompactedBy): PlanStep {
   return handActionStep({
     title: 'Prepare Splunk',
     rationale:
       'Splunk needs two indexes and the Log10x App. ' +
       'Set them up in Splunk Web as an admin of the stack; the forwarder keeps its credentials and needs no HEC token. ' +
       `Where it sends through a heavy forwarder, install the app on that one too: ${APP_TIERS_URL}`,
-    actions: [createIndexesAction(index), installAppAction(), setMacroAction(index)],
+    actions: [createIndexesAction(index, by), installAppAction(), setMacroAction(index)],
   });
 }
 
@@ -548,8 +549,8 @@ sourcetype = tenx_dml_raw_json
 }
 
 /** The Splunk side of the per-host plans. `intro` opens its commands with what the plan installs on the host. */
-function prepareStep(opts: SplunkUfPlanOptions, index: string, intro: string[]): PlanStep {
-  if (onCloud(opts)) return cloudPrepareStep(index);
+function prepareStep(opts: SplunkUfPlanOptions, index: string, by: CompactedBy, intro: string[]): PlanStep {
+  if (onCloud(opts)) return cloudPrepareStep(index, by);
   return {
     title: 'Prepare Splunk',
     rationale:
@@ -584,7 +585,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   const relayed = `${folderB}/${file}`;
   const install: PlanStep[] = [
     ...(sample ? [downloadStep(log, [AS_ROOT])] : []),
-    prepareStep(opts, index, [...receiverIntro('beside the Universal Forwarder'), `# ${ufRestarts(opts)}`]),
+    prepareStep(opts, index, 'Receiver', [...receiverIntro('beside the Universal Forwarder'), `# ${ufRestarts(opts)}`]),
     {
       title: 'Write the Fluent Bit configuration files',
       rationale:
@@ -819,6 +820,9 @@ const PIPE_ARCHIVE = `TA-tenx-pipe-${SPLUNK_ADD_ON_RELEASE.version}-linux-x86_64
 const PIPE_ARCHIVE_URL = `https://github.com/log-10x/pipeline-releases/releases/download/${SPLUNK_ADD_ON_RELEASE.version}/${PIPE_ARCHIVE}`;
 /** The engine, in the folder of the add-on. */
 const PIPE_ENGINE = 'linux_x86_64/bin/tenx';
+/** Restarts only when the add-on is in `app`. */
+const restartWithAddOn = (app: string, restart: string): string =>
+  `{ [ -x ${app}/${PIPE_ENGINE} ] || { echo "Not restarted: the add-on is not in ${app}. Run the step that installs it first."; false; }; } && {\n${restart}\n}`;
 /**
  * Downloads the archive when `/tmp` has no good copy, checks it, unpacks it and creates `folders`. A line that fails stops the block.
  * `turnedOff` names the file with which a removal that was not finished keeps the add-on off.
@@ -905,7 +909,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   ];
   const install: PlanStep[] = [
     ...(sample ? [downloadStep(log)] : []),
-    prepareStep(opts, index, addOnIntro('Universal Forwarder', [
+    prepareStep(opts, index, 'add-on', addOnIntro('Universal Forwarder', [
       `# ${RUN_AS}`, `# ${RESTART_NOTE}`, `# ${ufRestarts(opts)}`, ASKS_LOGIN,
     ])),
     {
@@ -935,7 +939,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         sample
           ? '# The setting start = head makes the add-on read the sample from its start.'
           : '# The add-on starts at the end of the log and reads only the lines written after this restart.',
-        `{ [ -x ${PIPE_APP}/${PIPE_ENGINE} ] || { echo "Not restarted: the add-on is not in ${PIPE_APP}. Run the step that installs it first."; false; }; } && {\n${RESTART_UF}\n}`,
+        restartWithAddOn(PIPE_APP, RESTART_UF),
       ],
     },
     ...(sample
@@ -1226,7 +1230,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
         'For another sourcetype, add the same two lines with its name. ' +
         'Every source that passes through this heavy forwarder pauses during the restart.',
       files: [f.props, ...(f.inputs ? [f.inputs] : [])],
-      commands: [RESTART_HF],
+      commands: [restartWithAddOn(HF_PIPE_APP, RESTART_HF)],
     },
   ];
   const noEvents = `When the count is 0, the lines with \`tenx_pipe\` in \`${HF_HOME}/var/log/splunk/splunkd.log\` on the heavy forwarder give the reason.`;
