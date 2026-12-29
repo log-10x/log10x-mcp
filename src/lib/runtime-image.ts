@@ -127,17 +127,19 @@ export const NATIVE_RUNTIME_IMAGE = 'log10x/edge-10x:latest';
  * fields by default, which the Log10x App reads from version 1.4.8, and an
  * archive entry or a Go module path that points outside its target is
  * refused. 1.1.188: the release carries the Splunk add-on TA-tenx-pipe with the
- * engine inside; SPLUNK_ADD_ON_RELEASE pins the one the plans install. 1.1.189: the add-on starts with no ownership warning from the
- * splunk command, and skips a file destination record whose event is empty.
+ * engine inside; SPLUNK_ADD_ON_RELEASE pins the one the plans install.
+ * 1.1.189: the add-on starts with no ownership warning from the splunk
+ * command. 1.1.190: on a heavy forwarder, the add-on's engine takes the events
+ * of the routed sourcetypes from Splunk's S3 output on a port of the same host.
  * Pinned by index digest.
  */
 export const EDGE_MANIFEST_IMAGE =
-  'log10x/edge-10x:1.1.189@sha256:a3bfdeaed369e61a810c56e45e7f7fb386affb47f44bfa5831c3b35b1e64b36c';
+  'log10x/edge-10x:1.1.190@sha256:cb7396945a216577d2350f189354b661b220702f2f7248c7022ab8589224500c';
 
 /** The engine release the Splunk plans take the add-on TA-tenx-pipe from, and the sha256 of its archive there. */
 export const SPLUNK_ADD_ON_RELEASE = {
-  version: '1.1.189',
-  sha256: '128030e2987e16b14bb5ace9f5e156eb7333a1eefbaf9ebad3a06d869d3757ee',
+  version: '1.1.190',
+  sha256: '37f8c30acefefef2c9619637352f2ce0fe02a7d5f2f8b6406e9125b298516dfd',
 } as const;
 
 /**
