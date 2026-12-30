@@ -838,7 +838,7 @@ const installAddOn = (apps: string, folders: string, turnedOff?: string): string
     ...(turnedOff ? [`  && rm -f ${turnedOff} \\`] : []),
     `  && { rm -f /tmp/${PIPE_ARCHIVE} 2> /dev/null || echo "The add-on is installed. The login that saved /tmp/${PIPE_ARCHIVE} can delete it."; }`,
   ].join('\n');
-const PIPE_HOSTS = 'Linux hosts on x86_64 that run the Splunk Universal Forwarder 10.4.3 as a user other than root';
+const PIPE_HOSTS = 'Linux hosts on x86_64 that run the Splunk Universal Forwarder 10 as a user other than root';
 
 /** The values of the add-on's plan. The sample log has a folder the user of the forwarder can create. */
 function pipeValues(opts: Omit<SplunkUfPlanOptions, 'placement'>) {
@@ -1033,7 +1033,6 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     notes: [
       `The Universal Forwarder starts and stops the Log10x add-on: ${SPLUNK_UF_DOC_URL}`,
       `The add-on covers Linux on x86_64. Another Linux host with Docker takes the route \`file-relay\`, and Windows hosts take the route in the docs: ${SPLUNK_UF_FILE_RELAY_DOC_URL}`,
-      'The plan has been run with the Universal Forwarder 10.4.3 and with no other version.',
       'Each source stanza runs an engine of its own, whose heap can grow to 1 GB. Events that wait for the forwarder take up to 1 GB of disk for each source stanza.',
       ...(sample
         ? [SAMPLE_DATES]
@@ -1291,10 +1290,9 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   ];
   return {
     hosts:
-      'the Linux x86_64 host of a heavy forwarder on Splunk 10.4.3 that Universal Forwarders send to and that runs as a user other than root, ' +
+      'the Linux x86_64 host of a heavy forwarder on Splunk 10 that Universal Forwarders send to and that runs as a user other than root, ' +
       'with the add-ons that parse the sourcetype installed and their inputs disabled',
     notes: [
-      'The plan has been run on Splunk 10.4.3 and on no other version.',
       `The heavy forwarder starts and stops the Log10x add-on, and the Universal Forwarders stay as they are: ${SPLUNK_UF_HF_DOC_URL}`,
       HF_OTHER_HOSTS,
       ...(onCloud(opts) ? HF_CLOUD_NOTES : []),
