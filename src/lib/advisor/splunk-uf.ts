@@ -274,8 +274,6 @@ const PIPE_CLOUD_NOTES = [
   RUN_AS,
   RESTART_NOTE,
 ];
-const CLOUD_SCOPE = 'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the forwarder side against a standalone Splunk Enterprise instance.';
-const CLOUD_SCOPE_ONE_LOG = 'The install and the removal of this plan have been run on a Linux host against a Splunk Cloud trial stack of one node.';
 
 /** Selects compact events by the indexed field each of them carries, whichever sourcetype the app indexes them under. */
 const COMPACT_EVENTS = 'tenx_sourcetype=*';
@@ -800,7 +798,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             'The plan reads one log file. Each further file takes its own `tail` input, its own `file` output and its own monitor stanza with its path as `source`, and a source of another field profile takes its own set of containers.',
             `Rotate the files of \`${folderB}\` with the host's log rotation, as for the application's log.`,
           ]),
-      ...(onCloud(opts) ? [...CLOUD_NOTES, ufRestarts(opts), sample ? CLOUD_SCOPE : CLOUD_SCOPE_ONE_LOG] : []),
+      ...(onCloud(opts) ? [...CLOUD_NOTES, ufRestarts(opts)] : []),
       ...indexTimeRulesNotes(opts),
     ],
     install,
@@ -1040,7 +1038,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             'The plan reads one log file, and each line is one event. Each further log takes its own stanza in the same `inputs.conf`; `event_start` in a stanza joins the lines of a multi-line event.',
             'Where a deployment server manages the forwarders, install the add-on in its `deployment-apps` folder and set `restartSplunkd = true` for it in `serverclass.conf`: a push replaces the whole app on the forwarder, `local` included.',
           ]),
-      ...(onCloud(opts) ? [...PIPE_CLOUD_NOTES, ufRestarts(opts), CLOUD_SCOPE] : []),
+      ...(onCloud(opts) ? [...PIPE_CLOUD_NOTES, ufRestarts(opts)] : []),
       ...indexTimeRulesNotes(opts),
     ],
     install,
@@ -1121,7 +1119,6 @@ function cloudPrepareForHeavyForwarder(index: string, sourcetype: string): PlanS
 }
 
 const HF_CLOUD_NOTES = [
-  'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the heavy forwarder side against a standalone Splunk Enterprise instance.',
   HF_RUN_AS,
   RESTART_NOTE,
   HF_RESTARTS,

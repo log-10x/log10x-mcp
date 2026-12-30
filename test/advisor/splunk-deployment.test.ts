@@ -296,6 +296,13 @@ test('the certificate choice `unverified` is refused for a HEC address on port 4
   assert.equal(splunkHecCertificateProblem('unverified', 'splunk-cloud', 'https://acme.splunkcloud.com:8088'), '');
 });
 
+/** A sentence about where a plan was run. The certificate instructions may name a trial stack. */
+const RUN_ON = /(has|have) been run|stack of one node|no other version/;
+
+test('the choice of deployment says what a plan does, not where it was run', () => {
+  assert.doesNotMatch(JSON.stringify(SPLUNK_DEPLOYMENTS), RUN_ON);
+});
+
 test('Splunk Cloud, certificate not verified: the token check and both outputs carry the setting, and nothing else moves', async () => {
   const setting = { fluentbit: [/TLS\.Verify {8}Off\n/g, 2], fluentd: [/tls_verify_mode none\n/g, 2], 'otel-collector': [/^ +tls:\n +insecure_skip_verify: true\n/gm, 1] } as Record<string, [RegExp, number]>;
   for (const forwarder of HEC_FORWARDERS) {
@@ -318,9 +325,8 @@ test('Splunk Cloud, certificate not verified: the token check and both outputs c
     assert.equal([...flat(text).matchAll(warning)].length, 1, forwarder);
     assert.equal([...flat(renderPlan(open, 'all')).matchAll(warning)].length, forwarder === 'otel-collector' ? 2 : 3, forwarder);
     assert.doesNotMatch(renderPlan(open, 'all').replace(/\n *# */g, ' '), /verif(y|ies) the stack's HEC certificate|trial stack is refused/, forwarder);
-    const scope = 'This plan has been run against a Splunk Cloud trial stack of one node with certificate verification off.';
-    assert.ok(open.notes.includes(scope) && !checked.notes.includes(scope));
-    assert.deepEqual([open.verify, open.teardown, open.notes.filter((n) => n !== scope)], [checked.verify, checked.teardown, checked.notes]);
+    assert.doesNotMatch(renderPlan(open, 'all'), RUN_ON);
+    assert.deepEqual([open.verify, open.teardown, open.notes], [checked.verify, checked.teardown, checked.notes]);
     assert.deepEqual(open.install.map((s) => s.title), checked.install.map((s) => s.title));
   }
   const collector = parseYaml(values(await cloud('otel-collector', { splunk: { hecUrl: HEC_URL, compactIndex: 'a', hecCertificate: 'unverified' } }))) as { config: { exporters: Record<string, { tls?: unknown }> } };
@@ -415,12 +421,7 @@ test('Universal Forwarder per host on Splunk Cloud: only the Splunk step and the
     });
     const text = JSON.stringify(there);
     assert.doesNotMatch(text, /\/opt\/splunk\/|:8089|:8088|services\/collector|Admin Config Service|beside the heavy forwarder|HEC on port/);
-    const scope = there.notes.filter((n) => n.includes('trial stack'));
-    assert.deepEqual(scope, [
-      !o.sampleLog && o.route === 'file-relay'
-        ? 'The install and the removal of this plan have been run on a Linux host against a Splunk Cloud trial stack of one node.'
-        : 'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the forwarder side against a standalone Splunk Enterprise instance.',
-    ]);
+    assert.doesNotMatch(text, RUN_ON);
   }
 });
 
@@ -440,7 +441,7 @@ test('heavy forwarder on Splunk Cloud: only the Splunk step and the checks in Sp
     assert.equal(app.instruction, 'Uninstall the Log10x App once `tenx_dml` is deleted.');
     assert.match(there.install[0].handActions!.actions[0].more, /^In Splunk Web, .* This needs the `sc_admin` role/);
     assert.equal(there.hosts, today.hosts);
-    assert.deepEqual(there.notes.filter((n) => !today.notes.includes(n)).length, 5);
+    assert.deepEqual(there.notes.filter((n) => !today.notes.includes(n)).length, 4);
     assert.deepEqual(today.notes.filter((n) => !there.notes.includes(n)), []);
 
     const [step] = there.install;
@@ -475,7 +476,7 @@ test('heavy forwarder on Splunk Cloud: every management port is that of its own 
   assert.doesNotMatch(text, /:8088|services\/collector|HEC on port|Admin Config Service|cluster manager/);
   const outputs = plan.install.flatMap((s) => s.files ?? []).filter((f) => f.path.endsWith('outputs.conf'));
   assert.equal(outputs.length, 0);
-  assert.ok(plan.notes.includes('The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the heavy forwarder side against a standalone Splunk Enterprise instance.'));
+  assert.doesNotMatch(text, RUN_ON);
   assert.match(plan.notes.join('\n'), /is the heavy forwarder's own\. The plan never asks for a login of the stack\./);
 });
 

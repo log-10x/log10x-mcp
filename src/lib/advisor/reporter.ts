@@ -593,9 +593,6 @@ export async function buildReporterPlan(given: ReporterAdviseArgs): Promise<Advi
     );
   }
   if (deployment === 'indexer-cluster' && app === 'receiver' && destination === 'splunk' && effectiveOptimize) notes.push(INDEXER_CLUSTER_NOTE);
-  if ((hecCompact || collectorSplunk) && installMode === 'fresh-release' && !beside && hecUnverified(args.splunk)) {
-    notes.push('This plan has been run against a Splunk Cloud trial stack of one node with certificate verification off.');
-  }
   if (collectorSplunk) notes.push(COLLECTOR_SPLUNK_RESTART_NOTE);
   if (hecCompact && !args.splunk?.sourcetype) notes.push(SPLUNK_HEC_NO_SOURCETYPE_NOTE);
   const appTitle = app === 'reporter' ? 'Reporter' : 'Receiver';
