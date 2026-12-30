@@ -126,7 +126,7 @@ test('relay lines: the file relay does not write the out_file form, so the app r
 test('placements: every placement returns its plan parts, and its recipe links its docs anchor', () => {
   for (const placement of SPLUNK_UF_PLACEMENTS) assert.ok(splunkUfRecipe({ placement }).install.length > 0, placement);
   assert.ok(splunkUfRecipe({ placement: 'per-host', route: 'file-relay' }).notes[0].includes(SPLUNK_UF_DOC_URL));
-  assert.ok(splunkUfRecipe({ placement: 'heavy-forwarder' }).notes[1].includes(SPLUNK_UF_HF_DOC_URL));
+  assert.ok(splunkUfRecipe({ placement: 'heavy-forwarder' }).notes[0].includes(SPLUNK_UF_HF_DOC_URL));
 });
 
 test('file relay: verify and teardown name the same containers the install starts', () => {

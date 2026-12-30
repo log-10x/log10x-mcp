@@ -192,7 +192,6 @@ test('heavy forwarder: the notes state what a stop does, the index-time rules, t
   const text = parts.notes.join('\n');
   const delivery = "The same as Splunk's own S3 output: while the engine is down, Splunk keeps the events in its memory and sends them again. A restart of Splunk loses the events still in its memory: those that reached it in its last seconds, or all that wait while the engine is down.";
   assert.equal(JSON.stringify(parts).split(delivery).length - 1, 1);
-  assert.match(text, /^The plan has been run on /);
   assert.match(text, /`SEDCMD` masks, `nullQueue` filters and index routing set for the sourcetype take effect before the engine gets the events\./);
   assert.match(text, /WRITE_META/);
   for (const part of ['gets the whole batch again', 'could take the port', 'many lines a second to `splunkd.log`']) assert.equal(text.split(part).length - 1, 1, part);
@@ -206,7 +205,7 @@ test('heavy forwarder: the notes state what a stop does, the index-time rules, t
 
 test('heavy forwarder: the hosts line names the platform, the Splunk version and the add-ons with their inputs off', () => {
   const hosts = splunkUfRecipe(HF).hosts;
-  assert.match(hosts, /Linux x86_64 .* on Splunk 10\.4\.3 .* as a user other than root/);
+  assert.match(hosts, /Linux x86_64 .* on Splunk 10 .* as a user other than root/);
   assert.match(hosts, /inputs disabled/);
 });
 
@@ -446,7 +445,7 @@ test('every plan creates the folder of each file it writes, or says to create it
   }
 });
 
-test('add-on plans: no text names the Receiver, and the file relay names it', async () => {
+test('add-on plans: no text names the Receiver or an only version, and the file relay names it', async () => {
   for (const splunk_uf of [{ placement: 'heavy-forwarder' }, { placement: 'per-host', log_path: '/srv/shop/shop.log' }]) {
     const { executeAdviseInstall } = await import('../../src/tools/advise-install.js');
     const out = await executeAdviseInstall({ forwarder: 'splunk-uf', splunk_uf: { host_os: 'linux', sourcetype: 'shop:app', compact_index: 'shop', ...splunk_uf } } as never, {} as never);
@@ -454,7 +453,7 @@ test('add-on plans: no text names the Receiver, and the file relay names it', as
   }
   for (const splunkDeployment of [undefined, 'standalone', 'indexer-cluster', 'splunk-cloud'] as const) {
     for (const o of [HF, { placement: 'per-host' }, { placement: 'per-host', sampleLog: true }] as const) {
-      assert.doesNotMatch(JSON.stringify(splunkUfRecipe({ ...o, splunkDeployment })), /\bReceiver\b/);
+      assert.doesNotMatch(JSON.stringify(splunkUfRecipe({ ...o, splunkDeployment })), /\bReceiver\b|no other version/);
     }
   }
   const relay = splunkUfRecipe({ placement: 'per-host', route: 'file-relay', splunkDeployment: 'splunk-cloud' });
