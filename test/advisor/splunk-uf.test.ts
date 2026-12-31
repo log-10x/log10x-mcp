@@ -94,7 +94,7 @@ test('per-host plan: the teardown removes the tail database with its write-ahead
 });
 
 test('heavy forwarder files: two lines for each sourcetype, and the field profile when there is one', () => {
-  const lines = (name: string) => `[${name}]\nTRANSFORMS-zzz_tenx = tenx_compact\n`;
+  const lines = (name: string, rule = 'tenx_compact') => `[${name}]\nTRANSFORMS-zzz_tenx = ${rule}\n`;
   // A Windows forwarder's sourcetype takes the same two lines.
   assert.equal(heavyForwarderFiles().props.contents, `${lines('XmlWinEventLog')}\n${lines('XmlWinEventLog:Security')}`);
   assert.equal(heavyForwarderFiles().inputs, undefined);
@@ -104,15 +104,22 @@ test('heavy forwarder files: two lines for each sourcetype, and the field profil
   assert.equal(f.inputs!.contents, '[tenx_pipe://routed]\nfields = fortigate\n');
   assert.equal(f.appProps!.path, '/opt/splunk/etc/apps/tenx-for-splunk/local/props.conf');
   assert.equal(f.appProps!.contents, '[tenx_encoded]\nTRANSFORMS-tenx_type = tenx-original-sourcetype\n');
-  // The Windows channels share a sourcetype, so a Windows profile routes its source.
-  for (const [sourcetype, fieldProfile, source] of [
-    ['XmlWinEventLog', 'windows-security-xml', 'XmlWinEventLog:Security'],
-    ['XmlWinEventLog', 'sysmon', 'XmlWinEventLog:Microsoft-Windows-Sysmon/Operational'],
-    ['WinEventLog', 'windows-security-classic', 'WinEventLog:Security'],
+  // The Windows channels share a sourcetype, so a Windows profile routes its source, with the rule of the profile where the add-on has one.
+  for (const [sourcetype, fieldProfile, source, rule, address, destination, other] of [
+    ['XmlWinEventLog', 'windows-security-xml', 'XmlWinEventLog:Security', 'tenx_compact_windows_security_xml', '127.0.0.1:9712', 'rfs:tenx_windows_security_xml', 'tenx_compact_sysmon'],
+    ['XmlWinEventLog', 'sysmon', 'XmlWinEventLog:Microsoft-Windows-Sysmon/Operational', 'tenx_compact_sysmon', '127.0.0.1:9711', 'rfs:tenx_sysmon', 'tenx_compact_windows_security_xml'],
+    ['WinEventLog', 'windows-security-classic', 'WinEventLog:Security', 'tenx_compact', '127.0.0.1:9710', 'rfs:tenx', undefined],
   ] as const) {
-    assert.equal(heavyForwarderFiles({ sourcetype, fieldProfile }).props.contents, lines(`source::${source}`));
-    const route = splunkUfRecipe({ placement: 'heavy-forwarder', sourcetype, fieldProfile }).install.at(-1)!;
-    assert.ok(route.rationale.startsWith(`Splunk sends the events of \`${source}\` to`));
+    const files = heavyForwarderFiles({ sourcetype, fieldProfile });
+    assert.equal(files.props.contents, lines(`source::${source}`, rule));
+    assert.equal(files.inputs?.contents, other ? undefined : `[tenx_pipe://routed]\nfields = ${fieldProfile}\n`);
+    assert.ok(files.appProps);
+    const parts = splunkUfRecipe({ placement: 'heavy-forwarder', sourcetype, fieldProfile });
+    const route = parts.install.at(-1)!;
+    assert.ok(route.rationale.startsWith(`Splunk sends the events of \`${source}\` to the add-on's engine at \`${address}\``));
+    assert.equal(route.rationale.includes('with the line `TRANSFORMS-zzz_tenx = '), other !== undefined);
+    if (other) assert.ok(route.rationale.includes(`\`TRANSFORMS-zzz_tenx = ${other}\``));
+    assert.ok(parts.notes.some((n) => n.includes(`the port of \`${address}\``) && n.includes(`\`[${destination}]\``)));
     assert.ok(route.rationale.split('. ')[0].length < 160, fieldProfile);
   }
 });
@@ -203,12 +210,12 @@ test('advise_install: the heavy-forwarder plan fills the route and the field pro
     },
   });
   const md = linuxPlan(plan, 'heavy-forwarder');
-  assert.ok(md.includes('[source::XmlWinEventLog:Security]\nTRANSFORMS-zzz_tenx = tenx_compact\n'));
-  assert.ok(md.includes('[tenx_pipe://routed]\nfields = windows-security-xml\n'));
+  assert.ok(md.includes('[source::XmlWinEventLog:Security]\nTRANSFORMS-zzz_tenx = tenx_compact_windows_security_xml\n'));
+  assert.ok(!md.includes('[tenx_pipe://routed]'));
   assert.ok(md.includes(SPLUNK_UF_HF_DOC_URL));
   assert.match(md, /Log10x App package, version 1\.4\.8 or later, from Splunkbase/);
   assert.equal(plan.install_step_count, 4);
-  assert.equal(plan.install_file_count, 5);
+  assert.equal(plan.install_file_count, 4);
 });
 
 test('advise_install: the plan keeps answers across calls and fills the per-host values', async () => {

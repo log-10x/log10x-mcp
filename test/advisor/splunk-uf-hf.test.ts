@@ -177,6 +177,10 @@ test('heavy forwarder: the removal deletes the lines, restarts, and deletes the 
   assert.match(run().stdout, /^Nothing deleted: the add-on still has events to send/);
   assert.equal(existsSync(app), true);
   rmSync(join(state, 'routed'), { recursive: true });
+  mkdirSync(join(state, 'routed_sysmon'));
+  assert.match(run().stdout, /^Nothing deleted: /);
+  assert.equal(existsSync(app), true);
+  rmSync(join(state, 'routed_sysmon'), { recursive: true });
   assert.equal(run().status, 0);
   assert.deepEqual([app, state].map((p) => existsSync(p)), [false, false]);
   rmSync(root, { recursive: true, force: true });
@@ -190,7 +194,7 @@ test('heavy forwarder: the notes state what a stop does, the index-time rules, t
   assert.match(text, /`SEDCMD` masks, `nullQueue` filters and index routing set for the sourcetype take effect before the engine gets the events\./);
   assert.match(text, /WRITE_META/);
   for (const part of ['gets the whole batch again', 'could take the port', 'many lines a second to `splunkd.log`']) assert.equal(text.split(part).length - 1, 1, part);
-  assert.match(text, /127\.0\.0\.1:9710.* names the conflict\. Only then set `remote\.s3\.endpoint` .*TA-tenx-pipe\/local\/outputs\.conf/);
+  assert.match(text, /127\.0\.0\.1:9712.* names the conflict\. Only then set `remote\.s3\.endpoint` .*TA-tenx-pipe\/local\/outputs\.conf/);
   assert.match(text, /write the `tx` macro after the index and time terms and before the search terms/);
   assert.match(text, /no plan for a heavy forwarder on Windows or on another processor/);
   for (const placement of ['per-host', 'heavy-forwarder'] as const) {
