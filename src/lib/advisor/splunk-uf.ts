@@ -274,8 +274,6 @@ const PIPE_CLOUD_NOTES = [
   RUN_AS,
   RESTART_NOTE,
 ];
-const CLOUD_SCOPE = 'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the forwarder side against a standalone Splunk Enterprise instance.';
-const CLOUD_SCOPE_ONE_LOG = 'The install and the removal of this plan have been run on a Linux host against a Splunk Cloud trial stack of one node.';
 
 /** Selects compact events by the indexed field each of them carries, whichever sourcetype the app indexes them under. */
 const COMPACT_EVENTS = 'tenx_sourcetype=*';
@@ -427,7 +425,7 @@ const DISABLED_LINE = 'Where the stanza already has a `disabled` line, change th
 /** Where the monitor is changed when a deployment server manages it: a push replaces the forwarder's copy. */
 const DEPLOYMENT_SERVER_COPY = "Where a deployment server manages the monitor, change the app's copy under `etc/deployment-apps` on that server.";
 /** What the overlap of the add-on and the monitor does to a count. */
-const BOTH_WAYS = 'From the restart that started the add-on to the restart that ends this step, each new line reaches Splunk raw and compact, so a count over that window counts it twice. Where root runs that last restart, the window lasts until root has run it.';
+const BOTH_WAYS = "The add-on starts before the forwarder's own monitor stops, so the switch has no gap: until the restart that ends this step, each new line arrives both raw and compact. Where root runs that restart, the two overlap until root has run it.";
 
 /** The edit that turns off the forwarder's own monitor of the log, as data beside the commands of its step. `once` is the condition it waits for. */
 function stopMonitorEdit(log: string, pattern: string, around: Pick<HandEdit, 'before' | 'beforeLabel' | 'after'>, more: string[] = [], once = ''): HandEdit {
@@ -455,7 +453,7 @@ function returnMonitorEdit(log: string, after: string[], afterLabel: string): Ha
     before: [],
     beforeLabel: '',
     instruction: `In the forwarder's own monitor of \`${log}\`, undo the change that stopped it: remove \`disabled = 1\`, or the pattern added to \`blacklist\`.`,
-    more: 'The stanza is the one the install changed. After its restart, the forwarder reads on from where the monitor stopped, so the lines written since then are sent again as original events.\n\n' + DEPLOYMENT_SERVER_COPY,
+    more: 'The stanza is the one the install changed. After its restart, the forwarder reads on from where the monitor stopped, so Splunk also gets the original events of the lines written since then.\n\n' + DEPLOYMENT_SERVER_COPY,
     after,
     afterLabel,
   };
@@ -800,7 +798,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             'The plan reads one log file. Each further file takes its own `tail` input, its own `file` output and its own monitor stanza with its path as `source`, and a source of another field profile takes its own set of containers.',
             `Rotate the files of \`${folderB}\` with the host's log rotation, as for the application's log.`,
           ]),
-      ...(onCloud(opts) ? [...CLOUD_NOTES, ufRestarts(opts), sample ? CLOUD_SCOPE : CLOUD_SCOPE_ONE_LOG] : []),
+      ...(onCloud(opts) ? [...CLOUD_NOTES, ufRestarts(opts)] : []),
       ...indexTimeRulesNotes(opts),
     ],
     install,
@@ -1013,7 +1011,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             sentTwice(log, 'the add-on'),
           commands: [
             `# ${undoMonitorEdit(log)}`,
-            '# When the monitor is turned back on, the lines written while the add-on ran are sent again as original events.',
+            "# The forwarder's monitor resumes from where it stopped, so Splunk also gets the original events of the lines written while the add-on ran.",
             ...stopAddOn,
           ],
           handEdit: returnMonitorEdit(log, stopAddOn, 'Turn the add-on off and restart the forwarder'),
@@ -1040,7 +1038,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             'The plan reads one log file, and each line is one event. Each further log takes its own stanza in the same `inputs.conf`; `event_start` in a stanza joins the lines of a multi-line event.',
             'Where a deployment server manages the forwarders, install the add-on in its `deployment-apps` folder and set `restartSplunkd = true` for it in `serverclass.conf`: a push replaces the whole app on the forwarder, `local` included.',
           ]),
-      ...(onCloud(opts) ? [...PIPE_CLOUD_NOTES, ufRestarts(opts), CLOUD_SCOPE] : []),
+      ...(onCloud(opts) ? [...PIPE_CLOUD_NOTES, ufRestarts(opts)] : []),
       ...indexTimeRulesNotes(opts),
     ],
     install,
@@ -1121,7 +1119,6 @@ function cloudPrepareForHeavyForwarder(index: string, sourcetype: string): PlanS
 }
 
 const HF_CLOUD_NOTES = [
-  'The Splunk side of this plan has been run on a Splunk Cloud trial stack of one node, and the heavy forwarder side against a standalone Splunk Enterprise instance.',
   HF_RUN_AS,
   RESTART_NOTE,
   HF_RESTARTS,

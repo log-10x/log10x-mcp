@@ -234,7 +234,7 @@ test('hand edit: before and after are the commands around the comments that desc
     assert.ok(stop.handEdit!.more.includes(changeLine));
     assert.ok(stop.commands.some((c) => c.startsWith(`# In the monitor of ${LOG} itself, set disabled = 1${route === 'pipe' ? ', in place of any disabled line it has.' : `. ${changeLine.replace(/`/g, '')}`}`)));
     for (const marked of [LOG, 'disabled = 1']) assert.ok(back.handEdit!.instruction.includes(`\`${marked}\``), marked);
-    assert.match(back.handEdit!.more, /the lines written since then are sent again as original events\.$/m);
+    assert.match(back.handEdit!.more, /so Splunk also gets the original events of the lines written since then\.$/m);
     const sample = plan({ ...SAMPLE, route });
     assert.ok([...sample.install, ...sample.teardown].every((s) => s.handEdit === undefined));
   }
@@ -306,7 +306,7 @@ test('pipe: the comments say where the add-on starts to read and what the remova
   const inputs = (p: typeof own) => step(p.install, 'Configure the Log10x add-on').files![0].contents;
   assert.doesNotMatch(inputs(own), /^start =/m);
   assert.match(inputs(sample), /^start = head$/m);
-  assert.match(step(own.teardown, 'Return the log file to the Universal Forwarder').commands[1], /^# .* sent again as original events\.$/);
+  assert.match(step(own.teardown, 'Return the log file to the Universal Forwarder').commands[1], /^# .* resumes from where it stopped, so Splunk also gets the original events of the lines written while the add-on ran\.$/);
 });
 
 test('file relay: each block on the host of the forwarder names its user, and Docker alone takes root', () => {
