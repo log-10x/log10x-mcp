@@ -1052,10 +1052,23 @@ const HF_DEFAULT_INDEX = '<index>';
 const HF_HOME = '/opt/splunk';
 const HF_PIPE_APP = `${HF_HOME}/etc/apps/TA-tenx-pipe`;
 const HF_CHECKPOINT = `${HF_HOME}/var/lib/splunk/modinputs/tenx_pipe`;
-/** The add-on's stanza for the events Splunk sends to its engine. The add-on removes the stanza's folder once every event is sent. */
+/** The add-on's stanza for the events Splunk sends to its engines. A rule has a folder whose name begins with it, which the add-on removes once every event is sent. */
 const HF_STANZA = 'routed';
-/** The address of the engine, which the add-on's default/outputs.conf sets. */
-const HF_ADDRESS = '127.0.0.1:9710';
+/** A rule of the add-on's default/transforms.conf, with the destination and the engine address its default/outputs.conf sets. */
+interface HfRule { rule: string; destination: string; address: string }
+/** The rule for events with no field profile, or with the one the stanza `routed` names. */
+const HF_RULE: HfRule = { rule: 'tenx_compact', destination: 'rfs:tenx', address: '127.0.0.1:9710' };
+/** The rules that name a field profile themselves, and the other Windows channel with such a rule. */
+const HF_PROFILE_RULES: Partial<Record<SplunkFieldProfile, HfRule & { channel: string; other: SplunkFieldProfile }>> = {
+  sysmon: { rule: 'tenx_compact_sysmon', destination: 'rfs:tenx_sysmon', address: '127.0.0.1:9711', channel: 'Sysmon', other: 'windows-security-xml' },
+  'windows-security-xml': {
+    rule: 'tenx_compact_windows_security_xml',
+    destination: 'rfs:tenx_windows_security_xml',
+    address: '127.0.0.1:9712',
+    channel: 'Windows Security',
+    other: 'sysmon',
+  },
+};
 /** The app folder the `_indexers` package installs into. */
 const HF_INDEXERS_APP = '/opt/splunk/etc/apps/tenx-for-splunk';
 /** The oldest app whose rules read the fields the add-on writes by name. */
@@ -1073,7 +1086,7 @@ const HF_RECEIVED_SOURCETYPES: Record<string, string> = {
   WinEventLog: 'WinEventLog:Security',
 };
 
-/** The source each Windows profile is for. The Windows channels share a sourcetype, and an engine takes one profile. */
+/** The source each Windows profile is for. The Windows channels share a sourcetype. */
 const HF_PROFILE_SOURCES: Partial<Record<SplunkFieldProfile, string>> = {
   'windows-security-xml': 'XmlWinEventLog:Security',
   'windows-security-classic': 'WinEventLog:Security',
@@ -1082,21 +1095,25 @@ const HF_PROFILE_SOURCES: Partial<Record<SplunkFieldProfile, string>> = {
 /** The source a plan routes in place of the sourcetype. */
 const profileSource = (sourcetype: string, profile: SplunkFieldProfile | undefined): string | undefined =>
   profile && /^(Xml)?WinEventLog\b/.test(sourcetype) ? HF_PROFILE_SOURCES[profile] : undefined;
+/** The rule of the plan's profile, where the add-on has one. */
+const profileRule = (sourcetype: string, profile: SplunkFieldProfile | undefined) =>
+  profile && profileSource(sourcetype, profile) ? HF_PROFILE_RULES[profile] : undefined;
 /** Sourcetypes whose fields the Log10x App names without a line in its local/props.conf. */
 const HF_NAMED_SOURCETYPES = ['XmlWinEventLog', 'WinEventLog', 'fortigate_traffic', 'fortigate_utm', 'stream:dns', 'stream:ip', 'stream:tcp', '_json', 'csv', 'psv', 'tsv', 'iis', 'exchange'];
 
-/** The heavy forwarder's route. With a field profile, also its stanza and the rule that keeps the original sourcetype. */
+/** The heavy forwarder's route. With a field profile, also its stanza, unless the rule names the profile, and the rule that keeps the original sourcetype. */
 export function heavyForwarderFiles(opts: Omit<SplunkUfPlanOptions, 'placement'> = {}): { props: PlanFile; inputs?: PlanFile; appProps?: PlanFile } {
   const sourcetype = opts.sourcetype ?? HF_DEFAULT_SOURCETYPE;
   const source = profileSource(sourcetype, opts.fieldProfile);
   const received = HF_RECEIVED_SOURCETYPES[sourcetype];
   const stanzas = source ? [`source::${source}`] : [sourcetype, ...(received ? [received] : [])];
-  const props = stanzas.map((s) => `[${s}]\nTRANSFORMS-zzz_tenx = tenx_compact\n`).join('\n');
+  const own = profileRule(sourcetype, opts.fieldProfile);
+  const props = stanzas.map((s) => `[${s}]\nTRANSFORMS-zzz_tenx = ${(own ?? HF_RULE).rule}\n`).join('\n');
   return {
     props: { path: `${HF_PIPE_APP}/local/props.conf`, language: 'ini', contents: props },
     ...(opts.fieldProfile
       ? {
-          inputs: { path: `${HF_PIPE_APP}/local/inputs.conf`, language: 'ini' as const, contents: `[tenx_pipe://${HF_STANZA}]\nfields = ${opts.fieldProfile}\n` },
+          ...(own ? {} : { inputs: { path: `${HF_PIPE_APP}/local/inputs.conf`, language: 'ini' as const, contents: `[tenx_pipe://${HF_STANZA}]\nfields = ${opts.fieldProfile}\n` } }),
           appProps: { path: `${HF_INDEXERS_APP}/local/props.conf`, language: 'ini' as const, contents: '[tenx_encoded]\nTRANSFORMS-tenx_type = tenx-original-sourcetype\n' },
         }
       : {}),
@@ -1146,6 +1163,9 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   const f = heavyForwarderFiles(opts);
   const source = profileSource(sourcetype, opts.fieldProfile);
   const routed = source ?? sourcetype;
+  const own = profileRule(sourcetype, opts.fieldProfile);
+  const { destination, address } = own ?? HF_RULE;
+  const other = own && HF_PROFILE_RULES[own.other];
   const appWork = '/tmp/tenx-app';
   const recent = '_index_earliest=-24h';
   const compactFilter = `index=${index} (sourcetype=tenx_encoded OR tenx_sourcetype::*) ${recent}`;
@@ -1239,13 +1259,16 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Route the sourcetype to the Log10x add-on',
       rationale:
-        `Splunk sends the events of \`${routed}\` to the add-on's engine at \`${HF_ADDRESS}\`${source ? ' and gets' : ', and the add-on gives'} compact events back. ` +
+        `Splunk sends the events of \`${routed}\` to the add-on's engine at \`${address}\`${source ? ' and gets' : ', and the add-on gives'} compact events back. ` +
         (source
           ? 'The field profile is for this source only, so other sources go to the indexers raw. '
           : opts.fieldProfile
             ? 'Add the same two lines only for a sourcetype the field profile fits. '
             : 'For another sourcetype, add the same two lines with its name. ') +
         'Every source that passes through this heavy forwarder pauses during the restart.' +
+        (own && other
+          ? `\n\nTo make ${other.channel} events compact too, add the stanza \`[source::${HF_PROFILE_SOURCES[own.other]}]\` with the line \`TRANSFORMS-zzz_tenx = ${other.rule}\` to \`${f.props.path}\`. That rule has an engine and a port of its own.`
+          : '') +
         (f.appProps ? `\n\nWhere \`${f.appProps.path}\` exists already, add the two lines to it.` : ''),
       files: [f.props, ...(f.inputs ? [f.inputs] : []), ...(f.appProps ? [f.appProps] : [])],
       commands: [restartWithAddOn(HF_PIPE_APP, RESTART_HF)],
@@ -1272,7 +1295,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       rationale:
         `Deletes the lines of the route and restarts the heavy forwarder, so that the events of \`${routed}\` go to the indexers raw. ` +
         'Every source that passes through it pauses during the restart.' +
-        (source ? '' : ' To stop one of several sourcetypes, delete only its two lines and restart.'),
+        (own ? ' To stop one Windows channel, delete only its two lines and restart.' : source ? '' : ' To stop one of several sourcetypes, delete only its two lines and restart.'),
       commands: [`rm -f ${f.props.path} && {\n${RESTART_HF}\n}`],
     },
     {
@@ -1286,7 +1309,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           label: 'Delete the add-on',
           commands: [
             [
-              `if [ -e ${HF_CHECKPOINT}/${HF_STANZA} ]; then`,
+              `if ls -d ${HF_CHECKPOINT}/${HF_STANZA}* > /dev/null 2>&1; then`,
               `  echo "Nothing deleted: the add-on still has events to send, or Splunk has not restarted without the route. Run this again in a minute. The lines with tenx_pipe in ${HF_HOME}/var/log/splunk/splunkd.log give the reason."`,
               'else',
               `  rm -rf ${HF_PIPE_APP} ${HF_CHECKPOINT}`,
@@ -1315,7 +1338,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       ...(onCloud(opts) ? HF_CLOUD_NOTES : []),
       `As shipped, the engine of the add-on has no licence token and no log10x endpoint, and makes no call to log10x: ${OUTBOUND_URL}`,
       HF_DELIVERY,
-      `Where another program has the port of \`${HF_ADDRESS}\`, \`splunkd.log\` names the conflict. Only then set \`remote.s3.endpoint\` of \`[rfs:tenx]\` to another port, in \`${HF_PIPE_APP}/local/outputs.conf\`.`,
+      `Where another program has the port of \`${address}\`, \`splunkd.log\` names the conflict. Only then set \`remote.s3.endpoint\` of \`[${destination}]\` to another port, in \`${HF_PIPE_APP}/local/outputs.conf\`.`,
       'An engine stopped in the middle of a batch gets the whole batch again, so some events can arrive twice.',
       'The engine takes events only from the user Splunk runs as. While the engine is down, another user logged in to the same server could take the port.',
       'While the engine is down, Splunk writes many lines a second to `splunkd.log` until it is back.',

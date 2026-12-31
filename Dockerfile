@@ -10,7 +10,7 @@
 # visitor's agent to install Docker Desktop (2026-11-13). Same native runtime
 # and digest the MCP pins for installs (EDGE_MANIFEST_IMAGE in
 # src/lib/runtime-image.ts; a test keeps the two equal).
-ARG ENGINE_IMAGE=log10x/edge-10x:1.1.191@sha256:1c8454cffd5967ef4c9d668921527dd143d54f07d1e5625f9f5cf775e18f0221
+ARG ENGINE_IMAGE=log10x/edge-10x:1.1.192@sha256:15415c8e27d586609781cb8db5926a4b1b5870990c9595a3282dd14abcb31908
 FROM ${ENGINE_IMAGE} AS engine
 
 FROM node:20-slim AS build

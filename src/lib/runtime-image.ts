@@ -132,15 +132,17 @@ export const NATIVE_RUNTIME_IMAGE = 'log10x/edge-10x:latest';
  * command. 1.1.190: on a heavy forwarder, the add-on's engine takes the events
  * of the routed sourcetypes from Splunk's S3 output on a port of the same host.
  * 1.1.191: the add-on keeps the engine's temporary files in its state folder.
+ * 1.1.192: on a heavy forwarder, Windows Security and Sysmon events each have a
+ * rule of their own, with a field profile and an engine.
  * Pinned by index digest.
  */
 export const EDGE_MANIFEST_IMAGE =
-  'log10x/edge-10x:1.1.191@sha256:1c8454cffd5967ef4c9d668921527dd143d54f07d1e5625f9f5cf775e18f0221';
+  'log10x/edge-10x:1.1.192@sha256:15415c8e27d586609781cb8db5926a4b1b5870990c9595a3282dd14abcb31908';
 
 /** The engine release the Splunk plans take the add-on TA-tenx-pipe from, and the sha256 of its archive there. */
 export const SPLUNK_ADD_ON_RELEASE = {
-  version: '1.1.191',
-  sha256: 'fdfee730898482e3a890ea8878c353ab72e8ef2683e815ff2939229ae94bfa74',
+  version: '1.1.192',
+  sha256: 'efa0a5c13ef12801e5598967095da5fb47b4e1a3d703a69897f46b7be9ceb626',
 } as const;
 
 /**
@@ -149,7 +151,7 @@ export const SPLUNK_ADD_ON_RELEASE = {
  */
 export const FILEBEAT_MANIFEST_IMAGE = {
   repository: 'log10x/filebeat-10x',
-  tag: '1.1.191-native@sha256:56cd5397a598678ed09c6e3320111ca25bc862b0582c12f020df4f5c9c1b7e78',
+  tag: '1.1.192-native@sha256:a6d6af59de12bf53a65cfb64ea82978e76dd5e5802847dc79db613257a7bc040',
 } as const;
 
 /** Aliases accepted by LOG10X_RUNTIME_IMAGE in place of a full image ref. */
