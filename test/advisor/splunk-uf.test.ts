@@ -98,9 +98,23 @@ test('heavy forwarder files: two lines for each sourcetype, and the field profil
   // A Windows forwarder's sourcetype takes the same two lines.
   assert.equal(heavyForwarderFiles().props.contents, `${lines('XmlWinEventLog')}\n${lines('XmlWinEventLog:Security')}`);
   assert.equal(heavyForwarderFiles().inputs, undefined);
-  const f = heavyForwarderFiles({ sourcetype: 'aws:cloudtrail', fieldProfile: 'windows-security-xml' });
-  assert.equal(f.props.contents, lines('aws:cloudtrail'));
-  assert.equal(f.inputs!.contents, '[tenx_pipe://routed]\nfields = windows-security-xml\n');
+  assert.equal(heavyForwarderFiles().appProps, undefined);
+  const f = heavyForwarderFiles({ sourcetype: 'fortigate_traffic', fieldProfile: 'fortigate' });
+  assert.equal(f.props.contents, lines('fortigate_traffic'));
+  assert.equal(f.inputs!.contents, '[tenx_pipe://routed]\nfields = fortigate\n');
+  assert.equal(f.appProps!.path, '/opt/splunk/etc/apps/tenx-for-splunk/local/props.conf');
+  assert.equal(f.appProps!.contents, '[tenx_encoded]\nTRANSFORMS-tenx_type = tenx-original-sourcetype\n');
+  // The Windows channels share a sourcetype, so a Windows profile routes its source.
+  for (const [sourcetype, fieldProfile, source] of [
+    ['XmlWinEventLog', 'windows-security-xml', 'XmlWinEventLog:Security'],
+    ['XmlWinEventLog', 'sysmon', 'XmlWinEventLog:Microsoft-Windows-Sysmon/Operational'],
+    ['WinEventLog', 'windows-security-classic', 'WinEventLog:Security'],
+  ] as const) {
+    assert.equal(heavyForwarderFiles({ sourcetype, fieldProfile }).props.contents, lines(`source::${source}`));
+    const route = splunkUfRecipe({ placement: 'heavy-forwarder', sourcetype, fieldProfile }).install.at(-1)!;
+    assert.ok(route.rationale.startsWith(`Splunk sends the events of \`${source}\` to`));
+    assert.ok(route.rationale.split('. ')[0].length < 160, fieldProfile);
+  }
 });
 
 // The Log10x App's [tenx-relay-line] rewrites a line Fluent Bit wrote with `Format out_file`
@@ -189,12 +203,12 @@ test('advise_install: the heavy-forwarder plan fills the route and the field pro
     },
   });
   const md = linuxPlan(plan, 'heavy-forwarder');
-  assert.ok(md.includes('[XmlWinEventLog]\nTRANSFORMS-zzz_tenx = tenx_compact\n'));
+  assert.ok(md.includes('[source::XmlWinEventLog:Security]\nTRANSFORMS-zzz_tenx = tenx_compact\n'));
   assert.ok(md.includes('[tenx_pipe://routed]\nfields = windows-security-xml\n'));
   assert.ok(md.includes(SPLUNK_UF_HF_DOC_URL));
   assert.match(md, /Log10x App package, version 1\.4\.8 or later, from Splunkbase/);
   assert.equal(plan.install_step_count, 4);
-  assert.equal(plan.install_file_count, 4);
+  assert.equal(plan.install_file_count, 5);
 });
 
 test('advise_install: the plan keeps answers across calls and fills the per-host values', async () => {

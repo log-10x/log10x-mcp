@@ -171,19 +171,14 @@ test('heavy forwarder: the removal deletes the lines, restarts, and deletes the 
   const td = commands(splunkUfRecipe(HF).teardown);
   assert.equal(td[0], `rm -f /opt/splunk/etc/apps/TA-tenx-pipe/local/props.conf && {\n${RESTART_HF}\n}`);
   const root = mkdtempSync(join(tmpdir(), 'tenx-remove-'));
-  const [app, state, work] = ['etc/apps/TA-tenx-pipe', 'var/lib/splunk/modinputs/tenx_pipe', 'work'].map((p) => join(root, p));
-  for (const d of [app, join(state, 'routed'), work]) mkdirSync(d, { recursive: true });
-  const run = (engine: boolean) => {
-    writeFileSync(join(root, 'pgrep'), `#!/bin/sh\nexit ${engine ? 0 : 1}\n`, { mode: 0o755 });
-    return spawnSync('sh', ['-c', td[1].replaceAll('/tmp/tenx', work).replaceAll('/opt/splunk/', `${root}/`)], { encoding: 'utf8', env: { ...process.env, PATH: `${root}:${process.env.PATH}` } });
-  };
-  assert.match(run(true).stdout, /^Nothing deleted: the add-on still has events to send/);
+  const [app, state] = ['etc/apps/TA-tenx-pipe', 'var/lib/splunk/modinputs/tenx_pipe'].map((p) => join(root, p));
+  for (const d of [app, join(state, 'routed')]) mkdirSync(d, { recursive: true });
+  const run = () => spawnSync('sh', ['-c', td[1].replaceAll('/opt/splunk/', `${root}/`)], { encoding: 'utf8' });
+  assert.match(run().stdout, /^Nothing deleted: the add-on still has events to send/);
   assert.equal(existsSync(app), true);
   rmSync(join(state, 'routed'), { recursive: true });
-  assert.equal(run(true).status, 0);
-  assert.deepEqual([app, state, work].map((p) => existsSync(p)), [false, false, true]);
-  assert.equal(run(false).status, 0);
-  assert.equal(existsSync(work), false);
+  assert.equal(run().status, 0);
+  assert.deepEqual([app, state].map((p) => existsSync(p)), [false, false]);
   rmSync(root, { recursive: true, force: true });
 });
 
@@ -265,20 +260,19 @@ test('both plans: the add-on is unpacked only when its checksum matches the pinn
   }
 });
 
-test('add-on per host: the removal deletes the work folder of the engine only when no engine runs', () => {
-  const root = mkdtempSync(join(tmpdir(), 'tenx-work-'));
-  const work = join(root, 'tenx');
-  const line = commands(splunkUfRecipe({ placement: 'per-host' }).teardown).find((c) => c.startsWith('off='))!.split('\n').find((l) => l.endsWith('rm -rf /tmp/tenx'))!;
-  const run = (engines: number) => {
-    writeFileSync(join(root, 'pgrep'), `#!/bin/sh\nexit ${engines ? 0 : 1}\n`, { mode: 0o755 });
-    return execFileSync('sh', ['-c', line.replaceAll('/tmp/tenx', work)], { encoding: 'utf8', env: { ...process.env, PATH: `${root}:${process.env.PATH}` } });
-  };
-  mkdirSync(join(work, '1234'), { recursive: true });
-  assert.match(run(1), /^Kept /);
-  assert.equal(existsSync(work), true);
-  run(0);
-  assert.equal(existsSync(work), false);
-  rmSync(root, { recursive: true, force: true });
+test('add-on plans: the removal touches no folder outside Splunk', () => {
+  for (const placement of ['per-host', 'heavy-forwarder'] as const) {
+    assert.doesNotMatch(commands(splunkUfRecipe({ placement }).teardown).join('\n'), /\/tmp\/tenx/);
+  }
+});
+
+test('heavy forwarder: the notes tell a plan with a field profile from one without', () => {
+  const notes = (o: object) => splunkUfRecipe({ ...HF, ...o }).notes.join('\n');
+  assert.match(notes({}), /indexed under their original sourcetype[^]*Searches that read only the profile's fields run as typed\./);
+  assert.doesNotMatch(notes({}), /under the sourcetype `tenx_encoded`|REPORT-000tenxl/);
+  assert.match(notes({ sourcetype: 'my:k8s', fieldProfile: 'kubernetes-json' }), /`\[my:k8s\]` with the line `REPORT-000tenxl = /);
+  assert.doesNotMatch(notes({ fieldProfile: undefined }), /profile|REPORT-000tenxl/);
+  assert.match(notes({ fieldProfile: undefined }), /under the sourcetype `tenx_encoded`/);
 });
 
 test('both plans: no text addresses the reader', () => {
@@ -405,7 +399,7 @@ test('both plans: a restart takes the systemd unit, prints the line for root whe
 test('add-on per host: its files are deleted only after Splunk has restarted without it', () => {
   const root = mkdtempSync(join(tmpdir(), 'tenx-delete-'));
   const home = '/opt/splunkforwarder';
-  const line = commands(splunkUfRecipe({ placement: 'per-host' }).teardown).find((c) => c.startsWith('off='))!.replaceAll('/tmp/tenx', join(root, 'work')).replaceAll(`${home}/`, `${root}/`);
+  const line = commands(splunkUfRecipe({ placement: 'per-host' }).teardown).find((c) => c.startsWith('off='))!.replaceAll(`${home}/`, `${root}/`);
   const [app, off, pid] = ['etc/apps/TA-tenx-pipe', 'etc/apps/TA-tenx-pipe/local/app.conf', 'var/run/splunk/splunkd.pid'].map((p) => join(root, p));
   for (const p of [off, pid]) mkdirSync(join(p, '..'), { recursive: true });
   writeFileSync(pid, '1');
