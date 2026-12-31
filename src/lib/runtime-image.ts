@@ -131,15 +131,16 @@ export const NATIVE_RUNTIME_IMAGE = 'log10x/edge-10x:latest';
  * 1.1.189: the add-on starts with no ownership warning from the splunk
  * command. 1.1.190: on a heavy forwarder, the add-on's engine takes the events
  * of the routed sourcetypes from Splunk's S3 output on a port of the same host.
+ * 1.1.191: the add-on keeps the engine's temporary files in its state folder.
  * Pinned by index digest.
  */
 export const EDGE_MANIFEST_IMAGE =
-  'log10x/edge-10x:1.1.190@sha256:cb7396945a216577d2350f189354b661b220702f2f7248c7022ab8589224500c';
+  'log10x/edge-10x:1.1.191@sha256:1c8454cffd5967ef4c9d668921527dd143d54f07d1e5625f9f5cf775e18f0221';
 
 /** The engine release the Splunk plans take the add-on TA-tenx-pipe from, and the sha256 of its archive there. */
 export const SPLUNK_ADD_ON_RELEASE = {
-  version: '1.1.190',
-  sha256: '37f8c30acefefef2c9619637352f2ce0fe02a7d5f2f8b6406e9125b298516dfd',
+  version: '1.1.191',
+  sha256: 'fdfee730898482e3a890ea8878c353ab72e8ef2683e815ff2939229ae94bfa74',
 } as const;
 
 /**
@@ -148,7 +149,7 @@ export const SPLUNK_ADD_ON_RELEASE = {
  */
 export const FILEBEAT_MANIFEST_IMAGE = {
   repository: 'log10x/filebeat-10x',
-  tag: '1.1.189-native@sha256:bdc17c2cb39a6542140db744887f5b30e71cde30fd514aecdba2377c204dd8fd',
+  tag: '1.1.191-native@sha256:56cd5397a598678ed09c6e3320111ca25bc862b0582c12f020df4f5c9c1b7e78',
 } as const;
 
 /** Aliases accepted by LOG10X_RUNTIME_IMAGE in place of a full image ref. */

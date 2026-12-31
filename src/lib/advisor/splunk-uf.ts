@@ -874,7 +874,7 @@ const turnOffApp = (app: string): string => `printf '[install]\\nstate = disable
 /**
  * Deletes `paths` once Splunk in `home` has restarted without the add-on `app`. The add-on can be away for a moment while Splunk
  * starts it again, so the time splunkd has run is compared with the time since the app was turned off.
- * Then it deletes the folder the add-on works in, and lists what is left.
+ * Then it lists what is left.
  */
 const deleteOnceStopped = (home: string, app: string, paths: string): string[] => [
   '# This deletes nothing until Splunk has restarted without the add-on. It ends with "nothing left", or with the files that remain.',
@@ -885,9 +885,7 @@ const deleteOnceStopped = (home: string, app: string, paths: string): string[] =
     '  echo "Nothing deleted: Splunk still runs the add-on. Turn it off and restart Splunk first. Where root restarts Splunk, root\'s line comes first."',
     'else',
     `  rm -rf ${paths}`,
-    // The add-on works in /tmp/tenx, which a second Splunk on the host may use too.
-    `  pgrep -f '^(/bin/sh )?/[^ ]*/[T]A-tenx-pipe/' > /dev/null && echo "Kept /tmp/tenx: another add-on on the host uses it." || rm -rf /tmp/tenx`,
-    `  find ${paths} /tmp/tenx 2> /dev/null | grep . || echo "nothing left"`,
+    `  find ${paths} 2> /dev/null | grep . || echo "nothing left"`,
     'fi',
   ].join('\n'),
 ];
@@ -1075,15 +1073,32 @@ const HF_RECEIVED_SOURCETYPES: Record<string, string> = {
   WinEventLog: 'WinEventLog:Security',
 };
 
-/** The heavy forwarder's route, and the stanza of the field profile when there is one. */
-export function heavyForwarderFiles(opts: Omit<SplunkUfPlanOptions, 'placement'> = {}): { props: PlanFile; inputs?: PlanFile } {
+/** The source each Windows profile is for. The Windows channels share a sourcetype, and an engine takes one profile. */
+const HF_PROFILE_SOURCES: Partial<Record<SplunkFieldProfile, string>> = {
+  'windows-security-xml': 'XmlWinEventLog:Security',
+  'windows-security-classic': 'WinEventLog:Security',
+  sysmon: 'XmlWinEventLog:Microsoft-Windows-Sysmon/Operational',
+};
+/** The source a plan routes in place of the sourcetype. */
+const profileSource = (sourcetype: string, profile: SplunkFieldProfile | undefined): string | undefined =>
+  profile && /^(Xml)?WinEventLog\b/.test(sourcetype) ? HF_PROFILE_SOURCES[profile] : undefined;
+/** Sourcetypes whose fields the Log10x App names without a line in its local/props.conf. */
+const HF_NAMED_SOURCETYPES = ['XmlWinEventLog', 'WinEventLog', 'fortigate_traffic', 'fortigate_utm', 'stream:dns', 'stream:ip', 'stream:tcp', '_json', 'csv', 'psv', 'tsv', 'iis', 'exchange'];
+
+/** The heavy forwarder's route. With a field profile, also its stanza and the rule that keeps the original sourcetype. */
+export function heavyForwarderFiles(opts: Omit<SplunkUfPlanOptions, 'placement'> = {}): { props: PlanFile; inputs?: PlanFile; appProps?: PlanFile } {
   const sourcetype = opts.sourcetype ?? HF_DEFAULT_SOURCETYPE;
-  const stanzas = [sourcetype, ...(HF_RECEIVED_SOURCETYPES[sourcetype] ? [HF_RECEIVED_SOURCETYPES[sourcetype]] : [])];
+  const source = profileSource(sourcetype, opts.fieldProfile);
+  const received = HF_RECEIVED_SOURCETYPES[sourcetype];
+  const stanzas = source ? [`source::${source}`] : [sourcetype, ...(received ? [received] : [])];
   const props = stanzas.map((s) => `[${s}]\nTRANSFORMS-zzz_tenx = tenx_compact\n`).join('\n');
   return {
     props: { path: `${HF_PIPE_APP}/local/props.conf`, language: 'ini', contents: props },
     ...(opts.fieldProfile
-      ? { inputs: { path: `${HF_PIPE_APP}/local/inputs.conf`, language: 'ini' as const, contents: `[tenx_pipe://${HF_STANZA}]\nfields = ${opts.fieldProfile}\n` } }
+      ? {
+          inputs: { path: `${HF_PIPE_APP}/local/inputs.conf`, language: 'ini' as const, contents: `[tenx_pipe://${HF_STANZA}]\nfields = ${opts.fieldProfile}\n` },
+          appProps: { path: `${HF_INDEXERS_APP}/local/props.conf`, language: 'ini' as const, contents: '[tenx_encoded]\nTRANSFORMS-tenx_type = tenx-original-sourcetype\n' },
+        }
       : {}),
   };
 }
@@ -1129,6 +1144,8 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
   const sourcetype = opts.sourcetype ?? HF_DEFAULT_SOURCETYPE;
   const index = opts.compactIndex ?? HF_DEFAULT_INDEX;
   const f = heavyForwarderFiles(opts);
+  const source = profileSource(sourcetype, opts.fieldProfile);
+  const routed = source ?? sourcetype;
   const appWork = '/tmp/tenx-app';
   const recent = '_index_earliest=-24h';
   const compactFilter = `index=${index} (sourcetype=tenx_encoded OR tenx_sourcetype::*) ${recent}`;
@@ -1175,7 +1192,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             'else',
             '  /opt/splunk/bin/splunk install app "$package" -update 1 \\',
             `    && { rm -rf ${appWork} 2> /dev/null || echo "The package is installed. The login that copied ${appWork} can delete it."; }`,
-            'fi',
+            `fi && mkdir -p ${HF_INDEXERS_APP}/local`,
           ].join('\n'),
         ],
       },
@@ -1222,10 +1239,15 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Route the sourcetype to the Log10x add-on',
       rationale:
-        `Splunk sends the events of \`${sourcetype}\` to the add-on's engine at \`${HF_ADDRESS}\`, and the add-on gives compact events back. ` +
-        'For another sourcetype, add the same two lines with its name. ' +
-        'Every source that passes through this heavy forwarder pauses during the restart.',
-      files: [f.props, ...(f.inputs ? [f.inputs] : [])],
+        `Splunk sends the events of \`${routed}\` to the add-on's engine at \`${HF_ADDRESS}\`${source ? ' and gets' : ', and the add-on gives'} compact events back. ` +
+        (source
+          ? 'The field profile is for this source only, so other sources go to the indexers raw. '
+          : opts.fieldProfile
+            ? 'Add the same two lines only for a sourcetype the field profile fits. '
+            : 'For another sourcetype, add the same two lines with its name. ') +
+        'Every source that passes through this heavy forwarder pauses during the restart.' +
+        (f.appProps ? `\n\nWhere \`${f.appProps.path}\` exists already, add the two lines to it.` : ''),
+      files: [f.props, ...(f.inputs ? [f.inputs] : []), ...(f.appProps ? [f.appProps] : [])],
       commands: [restartWithAddOn(HF_PIPE_APP, RESTART_HF)],
     },
   ];
@@ -1248,9 +1270,9 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Turn the route to the Log10x add-on off',
       rationale:
-        `Deletes the lines of the route and restarts the heavy forwarder, so that the events of \`${sourcetype}\` go to the indexers raw. ` +
-        'Every source that passes through it pauses during the restart. ' +
-        'To stop one of several sourcetypes, delete only its two lines and restart.',
+        `Deletes the lines of the route and restarts the heavy forwarder, so that the events of \`${routed}\` go to the indexers raw. ` +
+        'Every source that passes through it pauses during the restart.' +
+        (source ? '' : ' To stop one of several sourcetypes, delete only its two lines and restart.'),
       commands: [`rm -f ${f.props.path} && {\n${RESTART_HF}\n}`],
     },
     {
@@ -1268,8 +1290,6 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
               `  echo "Nothing deleted: the add-on still has events to send, or Splunk has not restarted without the route. Run this again in a minute. The lines with tenx_pipe in ${HF_HOME}/var/log/splunk/splunkd.log give the reason."`,
               'else',
               `  rm -rf ${HF_PIPE_APP} ${HF_CHECKPOINT}`,
-              // The engine works in /tmp/tenx, which a second Splunk on the host may use too.
-              `  pgrep -f '/[T]A-tenx-pipe/${PIPE_ENGINE} ' > /dev/null || rm -rf /tmp/tenx`,
               'fi',
             ].join('\n'),
           ],
@@ -1300,8 +1320,18 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
       'The engine takes events only from the user Splunk runs as. While the engine is down, another user logged in to the same server could take the port.',
       'While the engine is down, Splunk writes many lines a second to `splunkd.log` until it is back.',
       'Compact events on their way to the indexers take up to 1 GB of disk.',
-      `The compact events are indexed under the sourcetype \`tenx_encoded\`, and their field \`tenx_sourcetype\` holds \`${sourcetype}\`. To index them under \`${sourcetype}\`, as data models need: ${ORIGINAL_SOURCETYPE_URL}`,
-      `In searches, saved searches, alerts and dashboard panels, write the \`tx\` macro after the index and time terms and before the search terms. The search report of the Log10x App lists the ones that need it: ${SEARCH_REPORT_URL}`,
+      ...(opts.fieldProfile
+        ? [
+            `The compact events are indexed under their original sourcetype, which their field \`tenx_sourcetype\` holds too: ${ORIGINAL_SOURCETYPE_URL}`,
+            ...(HF_NAMED_SOURCETYPES.includes(sourcetype) || source
+              ? []
+              : [`For the field names of \`${sourcetype}\`, add the stanza \`[${sourcetype}]\` with the line \`REPORT-000tenxl = tenxl, tenxl-2, tenxl-any\` to \`local/props.conf\` of the Log10x App on the search heads.`]),
+            `Searches that read only the profile's fields run as typed. For words of the original text, write the \`tx\` macro after the index and time terms and before the search terms. The Log10x App's search report lists those searches: ${SEARCH_REPORT_URL}`,
+          ]
+        : [
+            `The compact events are indexed under the sourcetype \`tenx_encoded\`, and their field \`tenx_sourcetype\` holds \`${sourcetype}\`. To index them under \`${sourcetype}\`, as data models need: ${ORIGINAL_SOURCETYPE_URL}`,
+            `In searches, saved searches, alerts and dashboard panels, write the \`tx\` macro after the index and time terms and before the search terms. The search report of the Log10x App lists the ones that need it: ${SEARCH_REPORT_URL}`,
+          ]),
       '`SEDCMD` masks, `nullQueue` filters and index routing set for the sourcetype take effect before the engine gets the events. Fields a rule writes with `WRITE_META` are not on the compact events.',
       'The route is for a sourcetype with no ingest actions ruleset or destination of its own. Install it on the first heavy forwarder the events pass through. A later one receives them already parsed and does not apply it.',
     ],
