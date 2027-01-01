@@ -31,6 +31,7 @@ import { fmtCount, normalizePattern } from '../lib/format.js';
 import { renderNextActions, type NextAction } from '../lib/next-actions.js';
 import { tenxHash } from '../lib/pattern-hash.js';
 import { resolvePatternHashFromMetrics } from '../lib/resolve-pattern-hash.js';
+import { guardPatternArgs } from '../lib/pattern-input.js';
 import { agentOnly } from '../lib/agent-only.js';
 import {
   buildChassisEnvelope,
@@ -211,6 +212,11 @@ interface PatternExamplesSummary {
   probe_notes: string[];
 }
 
+/** A pasted line has spaces and punctuation; a pattern name has neither. */
+function isRawLogLine(input: string): boolean {
+  return /\s/.test(input) && /["'{}:/]/.test(input);
+}
+
 export async function executePatternExamples(
   rawArgs: PatternExamplesArgs,
   env: EnvConfig,
@@ -228,6 +234,11 @@ export async function executePatternExamples(
   // graceful no_signal envelope rather than blocking the call — the
   // canonical-pattern path also gracefully degrades when no metrics carry
   // the pattern.
+  // A pasted line is resolved by the local engine and sends no metrics query.
+  const pastedLine = rawArgs.pattern !== undefined && isRawLogLine(rawArgs.pattern);
+  const guarded = await guardPatternArgs('log10x_pattern_examples', env, pastedLine ? { ...rawArgs, pattern: undefined } : rawArgs);
+  if (guarded.refusal) return guarded.refusal;
+  if (!pastedLine) rawArgs = guarded.args;
   let resolvedArgs: PatternExamplesArgs = rawArgs;
   let hashResolutionNote: string | undefined;
   if (rawArgs.pattern_hash && !rawArgs.pattern) {
@@ -296,7 +307,7 @@ export async function executePatternExamples(
       },
       telemetry: chassisTelemetry,
       scope: { window: rawArgs.timeRange ?? '1h', window_basis: 'explicit' },
-      contextPayload: { pattern_ref: rawArgs.pattern },
+      contextPayload: pastedLine ? {} : { pattern_ref: rawArgs.pattern },
       warnings: [`Original headline: ${headline}`],
       // Pattern volume figures always come from TSDB regardless of whether
       // the SIEM probe succeeded. Pass bytes_source so error envelopes carry
@@ -626,7 +637,7 @@ async function executePatternExamplesInner(
   const connector = getConnector(vendor);
 
   // ── 2. Resolve pattern: pasted-line vs Symbol Message ──────────────
-  const looksLikeRawLogLine = /\s/.test(args.pattern) && /["'{}:/]/.test(args.pattern);
+  const looksLikeRawLogLine = isRawLogLine(args.pattern);
   let canonicalPattern: string;       // Display label for output rendering.
   let probeTokenSource: string;       // String to derive probe tokens from.
   let inputTemplateBody: string | undefined;
@@ -656,7 +667,7 @@ async function executePatternExamplesInner(
       }
     } catch (e) {
       return graceful('Pattern Examples: pasted-line resolution failed', [
-        `tenx CLI invocation failed: ${(e as Error).message.slice(0, 200)}`,
+        `tenx CLI invocation failed: ${(e as Error).message.split('\n')[0].slice(0, 200)}`,
         '',
         'Either install tenx locally or pass the Symbol Message form (snake_case identity) instead of a raw log line.',
       ]);
@@ -742,7 +753,7 @@ async function executePatternExamplesInner(
   if (probe.events.length === 0) {
     const lines: string[] = [
       `No events matched the probe in the ${args.timeRange} window on ${vendor}.`,
-      `Query used: \`${probe.metadata.queryUsed || vendorQuery}\``,
+      ...(looksLikeRawLogLine ? [] : [`Query used: \`${probe.metadata.queryUsed || vendorQuery}\``]),
     ];
     // Surface connector-level notes — rate limits, auth issues, partial
     // failures — so the agent can distinguish "no matching events" from

@@ -6,7 +6,7 @@
  *   tenx-recur --policy <path-to-policy.yaml> [--dry-run] [--verbose]
  *
  * Exit codes:
- *   0  success (applied) or no-op (delta below threshold)
+ *   0  success (applied) or no-op (delta below threshold, or read-only mode)
  *   1  policy error (bad YAML, missing required field)
  *   2  Prometheus unreachable; on a budget policy, a Datadog or cluster
  *      read failed and the last files stay in force
@@ -23,6 +23,7 @@
  *   LOG10X_CUSTOMER_METRICS_TYPE — backend type (see customer-metrics.ts)
  *   LOG10X_CUSTOMER_METRICS_AUTH — auth credential
  *   LOG10X_GITOPS_REPO_PATH    — local path to the cloned gitops repo
+ *   LOG10X_MCP_READ_ONLY       — true: exit without changing anything
  *   LOG10X_RETRY_BASE_MS       — retry base delay in ms (default 250)
  *
  * The policy's config_plane.repo may also be an S3 prefix (s3://bucket/prefix)
@@ -36,6 +37,7 @@ import process from 'node:process';
 
 import { parsePolicyYaml, PolicyLoadError } from '../lib/policy-loader.js';
 import { runTick, PromUnreachableError } from '../lib/recurring-tick.js';
+import { isReadOnlyMode } from '../lib/read-only-guard.js';
 
 // ─── arg parsing ──────────────────────────────────────────────────────────
 
@@ -94,7 +96,7 @@ function printUsage(): void {
       '  --help            Print this message',
       '',
       'Exit codes:',
-      '  0  success (applied or no-op)',
+      '  0  success (applied, no-op, or read-only mode)',
       '  1  policy error',
       '  2  Prometheus unreachable, or a budget run read failed (last files kept)',
       '  3  commit failed',
@@ -133,6 +135,12 @@ function printRunSummary(result: Awaited<ReturnType<typeof runTick>>): void {
 
 async function main(): Promise<void> {
   const { policyPath, dryRun, verbose } = parseArgs(process.argv);
+
+  // Exit 0: a scheduler retries or reports a non-zero exit as a failed run.
+  if (isReadOnlyMode()) {
+    printInfo('LOG10X_MCP_READ_ONLY is set: read-only mode, nothing was changed.');
+    process.exit(0);
+  }
 
   // ── load policy ──────────────────────────────────────────────────────────
   let policyText: string;

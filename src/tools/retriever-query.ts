@@ -53,6 +53,7 @@ import { fmtCount } from '../lib/format.js';
 import { renderNextActions, type NextAction } from '../lib/next-actions.js';
 import { buildEnvelope, type StructuredOutput } from '../lib/output-types.js';
 import { buildNotConfiguredEnvelope } from '../lib/not-configured.js';
+import { isPatternIdentity } from '../lib/pattern-input.js';
 import { resolveMetricsEnv } from '../lib/resolve-env.js';
 import { getOffloadStatusBatch } from '../lib/offload-status.js';
 import { buildChassisErrorEnvelope } from '../lib/chassis-envelope.js';
@@ -520,7 +521,7 @@ export async function executeRetrieverQuery(
   // bloom-miss explanation ("the search tokens do not exist in the offload
   // bucket") read as "no such events" for a pattern the receiver passes to
   // the SIEM (hosted demo, top pattern by cost, 2026-11-13).
-  if (d.events_matched === 0 && args.pattern_hash) {
+  if (d.events_matched === 0 && args.pattern_hash && isPatternIdentity(args.pattern_hash)) {
     try {
       const metricsEnv = await resolveMetricsEnv(env);
       const st = (await getOffloadStatusBatch(env, {

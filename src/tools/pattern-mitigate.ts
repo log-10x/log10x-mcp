@@ -43,6 +43,7 @@ import { resolveSiemSelection } from '../lib/siem/resolve.js';
 import { describeCompactReadback } from '../lib/cost.js';
 import { getConnector } from '../lib/siem/index.js';
 import { probeReceiverInPath, eventHasTenxHash } from '../lib/receiver-probe.js';
+import { guardPatternArgs } from '../lib/pattern-input.js';
 import { resolvePatternRefInMetrics } from '../lib/resolve-pattern-hash.js';
 import {
   buildChassisEnvelope,
@@ -549,6 +550,14 @@ export async function executePatternMitigate(args: PatternMitigateArgs): Promise
       },
       telemetry: chassisTelemetry,
     });
+  }
+
+  const envs = await loadEnvironments().catch(() => undefined);
+  const env = envs?.default ?? envs?.lastUsed;
+  if (env) {
+    const guarded = await guardPatternArgs('log10x_pattern_mitigate', env, args);
+    if (guarded.refusal) return guarded.refusal;
+    args = guarded.args;
   }
 
   const sumOut: { data?: PatternMitigateSummary } = {};

@@ -28,6 +28,7 @@ import { iQueryInstant, QUERY_BUDGET } from '../lib/interactive-query.js';
 import * as pql from '../lib/promql.js';
 import { LABELS } from '../lib/promql.js';
 import { parsePrometheusValue } from '../lib/cost.js';
+import { patternNotMatchedEnvelope, resolvePatternInput } from '../lib/pattern-input.js';
 import { resolveMetricsEnv } from '../lib/resolve-env.js';
 import { DEFAULT_THRESHOLDS } from '../lib/thresholds.js';
 import { classifyTrajectory, runDriftCorrelation } from '../lib/drift.js';
@@ -111,7 +112,7 @@ function resolvePatternDescriptor(
 export const investigateSchema = {
   starting_point: z
     .string()
-    .describe('The user\'s target, verbatim. Can be a raw log line, a pattern identity (symbolMessage or tenx_hash), a service name, or the literal string "environment"/"all"/"audit". The tool detects the mode automatically.'),
+    .describe('The user\'s target, verbatim. Can be a raw log line (matched to a pattern name on this machine), a pattern identity (symbolMessage or tenx_hash), a service name, or the literal string "environment"/"all"/"audit". The tool detects the mode automatically.'),
   window: z
     .string()
     .optional()
@@ -132,7 +133,7 @@ export const investigateSchema = {
   use_bytes: z.boolean().default(false).describe('Use byte-based rate instead of event-count. Event-count is strongly preferred; use only if the Reporter does not emit the count metric.'),
 };
 
-type Mode = 'pattern' | 'service' | 'environment' | 'raw_line';
+type Mode = 'pattern' | 'service' | 'environment';
 
 /**
  * Top-level call status. Agent branches on this before reading anything else.
@@ -196,7 +197,7 @@ export function parseReport(md: string): ParsedReport {
   const shapeMatch =
     md.match(/\*\*shape\*\*:\s*`?(acute|drift|environment|no_significant_movement|empty)`?/i) ??
     (/\*\*shape\*\*:\s*gradual\s+drift/i.test(md) ? ['', 'drift'] : null);
-  const modeMatch = md.match(/\*\*mode\*\*:\s*`?(pattern|service|environment|raw_line)`?/i);
+  const modeMatch = md.match(/\*\*mode\*\*:\s*`?(pattern|service|environment)`?/i);
   // Anchor header (emitted by both acute and drift renderers as
   // `**Anchor**: \`<resolved-name>\``). Lets the no_signal human
   // summary name the real pattern when starting_point was a raw hash.
@@ -431,6 +432,9 @@ export async function executeInvestigate(
   },
   env: EnvConfig
 ): Promise<StructuredOutput> {
+  const resolved = await resolvePatternInput(env, args.starting_point, [LABELS.service]);
+  if (!resolved.ok) return patternNotMatchedEnvelope('log10x_investigate', resolved.reason);
+  args = { ...args, starting_point: resolved.value };
   const startedAt = Date.now();
   const thresholdBasis = detectThresholdBasis();
   const { wrapBackendError } = await import('../lib/primitive-errors.js');
@@ -976,7 +980,7 @@ async function executeInvestigateInner(
           `**Result**: Could not resolve "${args.starting_point}" to a known pattern or service.`,
           '',
           '**Supported inputs**:',
-          '- A raw log line (will be resolved to a pattern and matched by structural identity)',
+          '- A raw log line (matched to a known pattern name on this machine)',
           '- A pattern identity (symbolMessage / pattern_hash: 11-char base64url)',
           '- A service name',
           '- The literal string `"environment"`, `"all"`, or `"audit"` for an env-wide sweep',
@@ -1575,30 +1579,16 @@ async function resolveAnchor(
     };
   }
 
-  // Raw log line → fuzzy substring match on the pattern label
-  const fuzzy = sp
-    .replace(/[0-9]+/g, '.*')
-    .replace(/[_\s]+/g, '.*')
-    .replace(/[^\w.*]/g, '.*')
-    .slice(0, 60);
-  const fuzzyQ = `topk(1, sum by (${LABELS.pattern}, ${LABELS.service}, ${LABELS.severity}) (rate(all_events_summaryVolume_total{${LABELS.env}="${metricsEnv}",${LABELS.pattern}=~".*${fuzzy}.*"}[5m])))`;
-  try {
-    const res = await iQueryInstant(env, fuzzyQ, QUERY_BUDGET.cheap);
-    if (res && res.status === 'success' && res.data.result.length > 0) {
-      const row = res.data.result[0];
-      return {
-        mode: 'raw_line',
-        anchor: row.metric[LABELS.pattern],
-        service: row.metric[LABELS.service],
-        severity: row.metric[LABELS.severity],
-        inputType: 'raw_log_line',
-        modeDetection: 'fuzzy_match',
-      };
-    }
-  } catch {
-    // non-fatal
-  }
-  return { mode: 'raw_line', inputType: 'raw_log_line', modeDetection: 'unresolved' };
+  // A pattern name with other characters, taken from the environment's names.
+  const meta = await lookupPatternMeta(env, metricsEnv, sp, window);
+  return {
+    mode: 'pattern',
+    anchor: sp,
+    service: meta.service,
+    severity: meta.severity,
+    inputType: 'pattern_identity',
+    modeDetection: 'direct',
+  };
 }
 
 async function lookupPatternMeta(

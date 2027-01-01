@@ -36,11 +36,12 @@ import { buildEnvelope, type StructuredOutput } from '../lib/output-types.js';
 import { wrapBackendError } from '../lib/primitive-errors.js';
 import { newChassisTelemetry, buildChassisErrorEnvelope } from '../lib/chassis-envelope.js';
 import { requireWriteAccess } from '../lib/read-only-guard.js';
+import { guardPatternArgs } from '../lib/pattern-input.js';
 
 export const backfillMetricSchema = {
   pattern: z
     .string()
-    .describe('Pattern to backfill: the symbolMessage (pattern name) or its tenx_hash. Use log10x_event_lookup first to resolve a raw log line.'),
+    .describe('Pattern to backfill: the symbolMessage (pattern name) or its tenx_hash. Use log10x_resolve_batch first to resolve a raw log line.'),
   metric_name: z
     .string()
     .describe('Destination metric name. Follow the destination TSDB\'s naming convention (e.g., `log10x.payment_retry_by_tenant`).'),
@@ -146,6 +147,9 @@ export async function executeBackfillMetric(
     // branches on data.status, matching retriever_query and the framework.
     return buildNotConfiguredEnvelope({ tool: 'log10x_backfill_metric', kind: 'retriever', remediation: md });
   }
+  const guarded = await guardPatternArgs('log10x_backfill_metric', env, args);
+  if (guarded.refusal) return guarded.refusal;
+  args = guarded.args;
   const sumOut: { data?: BackfillMetricSummary } = {};
   let innerMd: string;
   try {

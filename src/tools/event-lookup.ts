@@ -5,7 +5,6 @@
  * and requests AI analysis.
  */
 
-import { isToolExposed } from '../lib/exposed-tools.js';
 import { z } from 'zod';
 import type { EnvConfig } from '../lib/environments.js';
 import { iQueryInstant, QUERY_BUDGET } from '../lib/interactive-query.js';
@@ -30,9 +29,10 @@ import { wrapBackendError } from '../lib/primitive-errors.js';
 import { getOffloadStatus } from '../lib/offload-status.js';
 import { isRetrieverConfigured } from '../lib/retriever-api.js';
 import { normalizeTimeRange } from '../lib/time-range.js';
+import { guardPatternArgs } from '../lib/pattern-input.js';
 
 export const eventLookupSchema = {
-  pattern: z.string().optional().describe('Pattern name or search term to look up (e.g., "Payment_Gateway_Timeout"). Omit when passing `pattern_hash` / `tenxHash` instead.'),
+  pattern: z.string().optional().describe('Pattern name or part of one (e.g., "Payment_Gateway_Timeout"), or a raw log line, which is matched to a pattern name on this machine. Omit when passing `pattern_hash` / `tenxHash` instead.'),
   pattern_hash: z.string().optional().describe('Canonical 11-char hash seen on a SIEM / CloudWatch Logs event (e.g. "03ndjreM-sU"). Alias of `tenxHash`; both are accepted. Resolved against the 10x metrics to recover the pattern, then the normal cost/services breakdown is shown.'),
   tenxHash: z.string().optional().describe('Same as `pattern_hash`. Pass either one.'),
   service: z.string().optional().describe('Service to scope the lookup'),
@@ -102,7 +102,10 @@ export async function executeEventLookup(
 ): Promise<StructuredOutput> {
   // Normalize: pattern_hash is the canonical field; tenxHash is the legacy alias.
   // Merge so downstream code only reads args.tenxHash.
-  const argsNormalized = { ...args, tenxHash: args.pattern_hash ?? args.tenxHash };
+  const hash = args.pattern_hash ?? args.tenxHash;
+  const guarded = await guardPatternArgs('log10x_event_lookup', env, { ...args, pattern_hash: hash });
+  if (guarded.refusal) return guarded.refusal;
+  const argsNormalized = { ...guarded.args, tenxHash: hash };
   const telemetry = newChassisTelemetry();
   const sumOut: { data?: EventLookupSummary; nextActions?: NextAction[] } = {};
   let md: string;
@@ -263,12 +266,7 @@ async function executeEventLookupInner(
   // up a display form (space-separated) from top_patterns / whats_changing and
   // passed it back in; normalize to the canonical form so the exact-match
   // selector lands.
-  const rawInput = inputPattern;
   const pattern = normalizePattern(inputPattern);
-  // Detect raw-log-line inputs BEFORE normalization (normalize strips the
-  // punctuation that identifies them). A raw line typically has spaces AND
-  // shell/URL punctuation; a canonical pattern identity has neither.
-  const looksLikeRawLogLine = /\s/.test(rawInput) && /["'{}:/]/.test(rawInput);
   // One clean provenance line when the lookup started from an opaque hash
   // — tells the human what their SIEM hash maps to. Not agent chatter.
   // Provenance + (reverse case only) one labeled live SIEM sample.
@@ -291,13 +289,8 @@ async function executeEventLookupInner(
   const currentRes = await iQueryInstant(env, pql.patternAcrossServices(pattern, metricsEnv, tf.range), QUERY_BUDGET.heavy);
 
   if (!currentRes || currentRes.status !== 'success' || currentRes.data.result.length === 0) {
-    // Try fuzzy match with regex. Escape regex special characters AND PromQL
-    // string delimiters before building the query — raw log lines commonly
-    // contain quotes, colons, braces, and URL schemes that blow up the
-    // Prometheus query parser with HTTP 400 if passed through verbatim.
-    // Caught by sub-agent S4 (paste-triage scenario): lines with `"..."` or
-    // `{...}` 400-ed silently, leaving the agent thinking the patterns didn't
-    // exist when they just couldn't be queried.
+    // Partial name: match it as a substring of the pattern label. Regex
+    // characters and PromQL string delimiters are escaped.
     const regexSafe = pattern
       .replace(/[.*+?^${}()|[\]\\]/g, '\\$&')  // escape regex metacharacters
       .replace(/[_ :\-]+/g, '.*')              // re-soften separators to wildcards
@@ -307,34 +300,6 @@ async function executeEventLookupInner(
     const fuzzyRes = await iQueryInstant(env, fuzzyQuery, QUERY_BUDGET.heavy);
 
     if (!fuzzyRes || fuzzyRes.status !== 'success' || fuzzyRes.data.result.length === 0) {
-      if (looksLikeRawLogLine && !isToolExposed('log10x_resolve_batch')) {
-        // Where resolve_batch is not registered (the hosted demo: SOC 2 scope
-        // ruling 2026-10-15, the demo must not invite pasted raw log lines),
-        // name the inputs this tool takes instead of pointing at a paste tool.
-        return 'No match found. log10x_event_lookup takes a pattern name (e.g. Charge_request_received) or a pattern_hash from log10x_top_patterns.';
-      }
-      if (looksLikeRawLogLine) {
-        // Emit a NEXT_ACTIONS hint to resolve_batch so autonomous-chain
-        // walkers can pivot without rereading the prose. The structured
-        // hint is what the deterministic harness and chain-walker
-        // sub-models read; the prose above is for human-facing render.
-        const rawHint: NextAction[] = [
-          {
-            tool: 'log10x_resolve_batch',
-            args: { source: 'events', events: [rawInput] },
-            reason: 'raw log line, resolve the raw line into a stable pattern identity via resolve_batch',
-          },
-        ];
-        return [
-          'No match found for raw log line via pattern matcher.',
-          '',
-          'This input looks like a raw log line (contains spaces + punctuation). `log10x_event_lookup` is for canonical pattern identities (snake_case, no punctuation). For raw-line triage, use `log10x_resolve_batch({ events: ["<line>"] })` which resolves raw lines into pattern identities first.',
-          '',
-          renderNextActions(rawHint),
-        ]
-          .filter(Boolean)
-          .join('\n');
-      }
       return `No data found for pattern "${pattern}". Check the pattern name (use underscores, e.g., Payment_Gateway_Timeout).`;
     }
     // Use fuzzy results
