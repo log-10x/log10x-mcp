@@ -1,22 +1,29 @@
 # Log10x MCP Server
 
-`log10x-mcp` is an MCP server that lets an AI assistant break down a Splunk, Datadog or other logging bill by service and log statement, then cap it at a monthly budget with zero data loss. The caps are set per service and arrive as a pull request.
+`log10x-mcp` is an MCP server that gives an AI assistant the tools to break down a logging bill by service and log statement, then cap it at a monthly budget with zero data loss. It works with Splunk, Datadog and other log platforms.
 
-On Splunk, the Log10x engine runs beside the forwarder and stores the events above a cap in a compact encoding. The 10x Splunk app expands them at search time, so Splunk ingests fewer bytes and keeps every event. On Datadog the engine routes those events to Flex, and on a platform with no lower-cost tier the engine sends a capped service's events to the team's own S3 bucket and fetches them back on demand.
+On Splunk, events above a cap are stored in a compact form and expanded at search time, so Splunk ingests fewer bytes and keeps every event.
 
-In a test on Splunk Enterprise with CIM and the Windows add-on, 487,316 Windows and Kubernetes events indexed in compact form used 50% less license than the same events indexed raw: 54% less on Windows Security XML, 48% on classic Windows Security, 44% on Kubernetes and 38% on Sysmon ([test record](https://github.com/log-10x/splunk-app#measured-licence-bytes)).
+In a test on Splunk Enterprise with CIM and the Windows add-on, 487,316 Windows and Kubernetes events used 50% less license in compact form than the same events indexed raw ([results by source](https://github.com/log-10x/splunk-app#measured-licence-bytes)).
 
 ## Install
+
+Requires Node.js 20 or later, and Docker or a local install of the engine (`tenx`).
 
 ```bash
 claude mcp add --env SPLUNK_HOST=<host> --env SPLUNK_TOKEN=<token> --transport stdio log10x -- npx -y log10x-mcp
 ```
 
-This registers the server with Claude Code. `SPLUNK_HOST` is the search head's management URL, for example `https://splunk.example.com:8089`, and `SPLUNK_TOKEN` is a bearer token with search rights. Other platforms take their own variables, listed under [Credentials](#credentials).
+This registers the server with Claude Code.
 
-The server needs Node.js 20 or later, and Docker or a local install of the engine (`tenx`). The first estimate runs without an account, and the engine is free for up to 10 nodes.
+- `SPLUNK_HOST`: the search head's management URL, for example `https://splunk.example.com:8089`
+- `SPLUNK_TOKEN`: a bearer token with search rights
 
-The server pulls up to 1,000,000 events from the last 14 days by default, and the engine processes them on the same machine. Tool results, which can include sample log lines, go to the AI client and its model. Production changes only when the team applies a plan from the install wizard (`log10x_advise_install`) or merges a policy pull request.
+Other platforms take their own variables, listed under [Credentials](#credentials).
+
+The first estimate runs without an account, and the engine is free for up to 10 nodes.
+
+Production changes only when the team applies an install plan or merges a policy pull request.
 
 <details>
 <summary>Claude Desktop, Cursor, Devin Desktop, VS Code, Codex, Gemini CLI</summary>
@@ -47,17 +54,21 @@ Add this entry to the client's MCP config file:
 
 ## How it works
 
-1. The server pulls a sample from Splunk, Datadog, Elasticsearch, CloudWatch, Azure Monitor, Google Cloud Logging, Sumo Logic or ClickHouse, or reads local files and `kubectl` logs. The engine groups the sample by log statement and ranks each statement and service by bytes and cost.
-2. `log10x_advise_install` reads the cluster and returns a Helm plan for the forwarder it finds.
-3. `log10x_configure_engine` turns a monthly budget or a target percentage into one cap and one action per service and opens a pull request against the Git repo the engine pulls its policy from. The policy takes effect when the pull request is merged.
+1. The server pulls up to 1,000,000 events from the last 14 days by default. The engine ranks each statement and service by cost.
+2. `log10x_advise_install` reads the cluster and returns a Helm plan that runs the engine beside the forwarder it finds.
+3. `log10x_configure_engine` turns a monthly budget or target percentage into a cap and an action per service. The policy takes effect when its pull request is merged.
 4. `log10x_commitment_report` compares delivered volume with the budget each week.
+
+Sources: Splunk, Datadog, Elasticsearch, CloudWatch, Azure Monitor, Google Cloud Logging, Sumo Logic, ClickHouse, local files and `kubectl` logs.
+
+Tool results, which can include sample log lines, go to the AI client and its model.
 
 The action on volume above a cap depends on the platform:
 
 | Action | Where it applies | What happens to the events |
 |---|---|---|
-| Compact | Splunk, self-managed Elasticsearch and OpenSearch | Events are stored in a compact encoding, and on Splunk the [10x Splunk app](https://doc.log10x.com/apps/receiver/compact/splunk/) expands them at search time. |
-| Tier down | Datadog, CloudWatch, Azure Monitor, Coralogix, self-managed Elasticsearch, Amazon OpenSearch Service | Events are routed to Datadog Flex or the platform's lower-cost tier. |
+| Compact | Splunk, self-managed Elasticsearch and OpenSearch | Events are stored in a compact encoding, and on Splunk the [Log10x App](https://doc.log10x.com/apps/receiver/compact/splunk/) expands them at search time. |
+| Tier down | Datadog, CloudWatch, Azure Monitor, Coralogix, self-managed Elasticsearch, Amazon OpenSearch Service | Events are routed to the platform's lower-cost tier, such as Datadog Flex. |
 | Offload | Every platform | The service's events go to the team's own S3 bucket, and `log10x_retriever_query` fetches them back by log statement or field value. |
 
 The default plan keeps every event. Sample and drop apply only when chosen.
@@ -69,14 +80,16 @@ The default plan keeps every event. Sample and drop apply only when chosen.
 - A deployed engine publishes per-statement volume metrics to the team's own metrics backend. On the built-in Free tier the engine sends nothing to Log10x.
 - Tool results go to the AI client and from there to the client's model.
 
-For a POC where nothing may leave the machine, run the server and the engine in one container with `--network none` against an exported sample, as described in the [fenced POC guide](https://github.com/log-10x/log10x-mcp/blob/main/docs/fenced-poc.md).
+To run a POC with no network at all, follow the [offline POC guide](https://github.com/log-10x/log10x-mcp/blob/main/docs/fenced-poc.md).
 
 ## Tools
 
-The table drops the `log10x_` prefix from each tool name. A pattern in a tool name is one log statement.
+The [tool reference](https://doc.log10x.com/apps/mcp/tools/) covers the arguments and output of each tool.
 
 <details>
 <summary>Tools by group: Start, Estimate, Install, Cost, Act, Identify, Investigate, Retrieve, Compile, Account</summary>
+
+Tool names are shown without the `log10x_` prefix. A pattern in a tool name is one log statement.
 
 | Group | Example ask | Tools |
 |---|---|---|
@@ -102,11 +115,11 @@ The table drops the `log10x_` prefix from each tool name. A pattern in a tool na
 
 | Estate | Plan |
 |---|---|
-| Kubernetes with Fluent Bit, Fluentd, Filebeat, Logstash, OpenTelemetry Collector or Vector | Helm values that add the engine as a sidecar of the existing forwarder, or as its own DaemonSet for reporting only. For the OpenTelemetry Collector and Splunk, the values also carry the return pipeline that sends compact events and template records to Splunk for the Log10x App. |
-| Cribl Stream, Cribl Edge | The engine as a sidecar on Worker Group pods or the Edge DaemonSet, with the Cribl Source, Destination, Pipelines and Routes that pass events through it to an existing Splunk HEC Destination. |
+| Kubernetes with Fluent Bit, Fluentd, Filebeat, Logstash, OpenTelemetry Collector or Vector | Helm values that add the engine as a sidecar of the existing forwarder, or as a reporting-only DaemonSet. |
+| Cribl Stream, Cribl Edge | A sidecar on Worker Group pods or the Edge DaemonSet, with the Cribl configuration that routes events through it to the existing Splunk HEC Destination. |
 | AWS Lambda | The engine as a Lambda extension beside the function's OpenTelemetry collector, with a CDK construct. |
 | Azure Functions | Event Hub streaming to a central engine. |
-| Hosts with the Splunk Universal Forwarder | Two placements in the [forwarder guide](https://doc.log10x.com/run/input/forwarder/splunkUF/): on each host, where the Log10x add-on on Linux x86_64 gives compact events to the Universal Forwarder and a second folder relays them on other Linux hosts, or on a heavy forwarder on Linux x86_64, with the same add-on. |
+| Hosts with the Splunk Universal Forwarder | The Log10x add-on on each Linux x86_64 host, or on a heavy forwarder on Linux x86_64. Setup is in the [forwarder guide](https://doc.log10x.com/run/input/forwarder/splunkUF/). |
 
 </details>
 
@@ -142,14 +155,16 @@ All of these variables are optional.
 | `LOG10X_COMPILER_IMAGE` | Compiler image for `log10x_compile` and `log10x_compile_link`. |
 | `TENX_LICENSE_KEY`, `TENX_LICENSE_FILE` | Engine license for tools that run the engine locally. |
 | `LOG10X_REPORT_DIR` | Folder for POC reports. Default `/tmp/log10x-reports`. |
-| `LOG10X_GH_REPO`, `LOG10X_GITOPS_REPO_PATH` | Policy repo and its local checkout for `log10x_configure_engine`. |
+| `LOG10X_GH_REPO`, `LOG10X_GITOPS_REPO_PATH` | The Git repo the engine pulls its policy from, and its local checkout, for `log10x_configure_engine`. |
 | `LOG10X_RETRIEVER_TIMEOUT_MS`, `LOG10X_RETRIEVER_POLL_MS` | Retriever query timeout (default 180000) and poll interval (default 1500). |
 | `LOG10X_RETRIEVER_LOG_GROUP` | CloudWatch log group of the Retriever's query events, used to explain an empty result. |
 | `LOG10X_RETRIEVER_AUTH_HEADER`, `LOG10X_RETRIEVER_AUTH_VALUE` | Auth header for Retriever queries. |
-| `LOG10X_OFFLOAD_BUCKET`, `LOG10X_STREAMER_BUCKET` | S3 buckets for offloaded events. |
+| `LOG10X_OFFLOAD_BUCKET` | S3 bucket for offloaded events. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Sends the server's own tool-call traces to an OTLP endpoint. Needs `@opentelemetry/sdk-node`, `@opentelemetry/exporter-trace-otlp-http` and `@opentelemetry/resources` installed beside the package. |
 
-The Elasticsearch, Azure Monitor and Google Cloud Logging connectors use optional SDKs. The connector names the packages to add when one is missing, for example `npx -y -p log10x-mcp -p @azure/monitor-query -p @azure/identity log10x-mcp`. With `chart.js` and `chartjs-node-canvas` installed, `log10x_top_patterns` and `log10x_pattern_trend` also return chart images.
+The Elasticsearch, Azure Monitor and Google Cloud Logging connectors use optional SDKs. The connector names the packages to add when one is missing, for example `npx -y -p log10x-mcp -p @azure/monitor-query -p @azure/identity log10x-mcp`.
+
+With `chart.js` and `chartjs-node-canvas` installed, `log10x_top_patterns` and `log10x_pattern_trend` also return chart images.
 
 </details>
 
