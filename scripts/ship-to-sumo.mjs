@@ -6,10 +6,11 @@
  * — the URL path itself carries a per-source random token. Supports
  * 1MB per request; we batch well under that.
  */
+import { homedir } from 'os';
 import { createReadStream } from 'fs';
 import { createInterface } from 'readline';
 
-const FILE = process.argv[2] || '/Users/talweiss/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
+const FILE = process.argv[2] || homedir() + '/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
 const MAX_EVENTS = Number(process.argv[3] || 30_000);
 const SOURCE_URL = process.env.SUMO_HTTP_SOURCE_URL;
 

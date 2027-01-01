@@ -17,9 +17,18 @@ The report is also written to `/tmp/log10x-reports/poc_from_siem-<timestamp>.md`
 
 | Platform | Credentials | `scope` | `query` |
 |---|---|---|---|
+| cloudwatch | AWS credential chain (`AWS_*`, SSO, IMDS) | Log group name or wildcard `/aws/ecs/*` | CloudWatch filter pattern |
+| datadog | `DD_API_KEY` + `DD_APP_KEY` (also `DATADOG_*`); optional `DD_SITE` | Index name | Datadog query |
+| sumo | `SUMO_ACCESS_ID` + `SUMO_ACCESS_KEY` + `SUMO_ENDPOINT` | `_sourceCategory` value | Sumo query |
+| gcp-logging | `GOOGLE_APPLICATION_CREDENTIALS` or ambient ADC | GCP project id | Log filter expression |
+| elasticsearch | `ELASTIC_URL` + (`ELASTIC_API_KEY` or `ELASTIC_USERNAME`+`ELASTIC_PASSWORD`) | Index pattern | KQL / query_string |
+| azure-monitor | `AZURE_LOG_ANALYTICS_WORKSPACE_ID` + DefaultAzureCredential | Workspace id | KQL |
+| splunk | `SPLUNK_HOST` + `SPLUNK_TOKEN`, or `~/.splunkrc` | Index name | SPL |
+| clickhouse | `CLICKHOUSE_URL` + (`CLICKHOUSE_USER`+`CLICKHOUSE_PASSWORD` or `CLICKHOUSE_API_KEY`) | Database name | SQL WHERE clause |
 
+Without `siem`, the tool uses the platform whose credentials it finds. When it finds several, it uses the one set through environment variables. If none or more than one is set that way, it asks for `siem=`.
 
-Without `siem`, the tool uses the platform whose credentials it finds. When it finds several, it asks for `siem=`. `log10x_doctor` lists the credentials it finds for each platform.
+`log10x_doctor` lists the credentials it finds for each platform.
 
 ## Defaults
 

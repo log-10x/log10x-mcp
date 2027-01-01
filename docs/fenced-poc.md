@@ -2,7 +2,7 @@
 
 Run the whole cost POC, MCP server and engine, in one container started with `--network none`. The input is a log sample exported with the team's own tools, and `docker inspect` shows that the container has no network.
 
-The POC needs Docker, and a clone of this repository to build the image from.
+The POC needs Docker, and a clone of this repository to build the image from. Step 3 needs the Log10x MCP server already installed in the AI client, and the `./poc/...` paths resolve from the folder the AI client was started in.
 
 ## 1. Build the image
 

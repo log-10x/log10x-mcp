@@ -12,11 +12,12 @@
  * Our connector detects this layout via `body + severity_text` presence
  * and auto-maps `body → message`, `timestamp → timestamp`.
  */
+import { homedir } from 'os';
 import { createReadStream } from 'fs';
 import { createInterface } from 'readline';
 import { createClient } from '@clickhouse/client';
 
-const FILE = process.argv[2] || '/Users/talweiss/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
+const FILE = process.argv[2] || homedir() + '/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
 const MAX_EVENTS = Number(process.argv[3] || 30_000);
 
 const client = createClient({

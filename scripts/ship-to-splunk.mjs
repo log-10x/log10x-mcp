@@ -8,11 +8,12 @@
  * HEC endpoint: https://<host>:8088/services/collector/event
  * (Splunk Docker image exposes HEC on 8088 by default.)
  */
+import { homedir } from 'os';
 import { createReadStream } from 'fs';
 import { createInterface } from 'readline';
 import https from 'https';
 
-const FILE = '/Users/talweiss/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
+const FILE = homedir() + '/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
 const HEC_TOKEN = process.argv[2];
 const MAX_EVENTS = Number(process.argv[3] || 60_000);
 const HEC_URL = process.argv[4] || 'https://localhost:18088/services/collector/event';

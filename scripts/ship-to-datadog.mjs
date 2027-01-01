@@ -8,10 +8,11 @@
  * synthesize timestamps spread across the query window so `window: 24h`
  * pulls them back.
  */
+import { homedir } from 'os';
 import { createReadStream } from 'fs';
 import { createInterface } from 'readline';
 
-const FILE = process.argv[2] || '/Users/talweiss/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
+const FILE = process.argv[2] || homedir() + '/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
 const MAX_EVENTS = Number(process.argv[3] || 60_000);
 const DD_API_KEY = process.env.DD_API_KEY;
 const DD_SITE = process.env.DD_SITE || 'datadoghq.com';

@@ -6,6 +6,7 @@
  * we synthesize by spreading the sample across the last ~23h so it lands
  * inside a `window: 24h` pull.
  */
+import { homedir } from 'os';
 import { createReadStream } from 'fs';
 import { createInterface } from 'readline';
 import {
@@ -13,7 +14,7 @@ import {
   PutLogEventsCommand,
 } from '@aws-sdk/client-cloudwatch-logs';
 
-const FILE = process.argv[2] || '/Users/talweiss/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
+const FILE = process.argv[2] || homedir() + '/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
 const GROUP = process.argv[3] || '/log10x/poc-test-otel';
 const STREAM = process.argv[4] || 'otel-sample';
 const MAX_EVENTS = Number(process.argv[5] || 60_000); // cap for smoke test

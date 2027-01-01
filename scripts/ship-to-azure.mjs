@@ -10,11 +10,12 @@
  * columns derived from our JSON fields. First arrivals take 5-10 min
  * to appear in queries; subsequent events <1 min.
  */
+import { homedir } from 'os';
 import { createReadStream } from 'fs';
 import { createInterface } from 'readline';
 import { createHmac } from 'crypto';
 
-const FILE = process.argv[2] || '/Users/talweiss/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
+const FILE = process.argv[2] || homedir() + '/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
 const MAX_EVENTS = Number(process.argv[3] || 60_000);
 const WORKSPACE_ID = process.env.AZURE_LOG_ANALYTICS_WORKSPACE_ID;
 const WORKSPACE_KEY = process.env.AZURE_WORKSPACE_KEY;
