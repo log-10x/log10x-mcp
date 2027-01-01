@@ -714,7 +714,7 @@ const server = new McpServer(SERVER_INFO, SERVER_OPTIONS);
 // ── Self-telemetry ──
 // recordStart() arms the tool-call counter (log10x_mcp_tool_call_total) the
 // Log10x console reads to detect MCP activity. Silent no-op unless LOG10X_API_KEY
-// + PROMETHEUS_REMOTE_WRITE_URL (or LOG10X_TELEMETRY_URL) are set.
+// and LOG10X_TELEMETRY_URL are set.
 //
 // Per-call telemetry wrapping (withTelemetry) and the RegisteredTool registry
 // (consumed by applyManifestToTools) are applied per-server inside
