@@ -32,6 +32,7 @@ import { spawn } from 'node:child_process';
 import { mkdirSync, writeFileSync, existsSync } from 'node:fs';
 import { join, dirname, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { homedir } from 'node:os';
 
 const repoRoot = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const docsRoot = process.env.LOG10X_DOCS_ROOT
@@ -110,6 +111,15 @@ const PLAN = {
   poc_from_siem_status: { live: false, synthetic: 'poc_from_siem_status' },
   poc_from_local:  { live: false, synthetic: 'poc_from_local' },
 };
+
+/** Replace the home folder and the signed-in identity with sample values. */
+function withSampleIdentity(envelope) {
+  const profile = envelope.data?.profile ?? {};
+  let text = JSON.stringify(envelope).replaceAll(homedir(), '~');
+  if (profile.username) text = text.replaceAll(profile.username, 'alice@acme.example');
+  if (profile.user_id) text = text.replaceAll(profile.user_id, 'auth0|example');
+  return JSON.parse(text);
+}
 
 function makeSkewedEvents() {
   const events = [];
@@ -365,7 +375,7 @@ async function main() {
             }));
           }
           writeFileSync(join(outputDir, `${tool}.input.json`), JSON.stringify(plan.args, null, 2) + '\n');
-          writeFileSync(join(outputDir, `${tool}.output.json`), JSON.stringify(envelope, null, 2) + '\n');
+          writeFileSync(join(outputDir, `${tool}.output.json`), JSON.stringify(withSampleIdentity(envelope), null, 2) + '\n');
           process.stderr.write(`OK\n`);
         } catch (e) {
           process.stderr.write(`FAIL: ${e.message}\n`);

@@ -50,7 +50,7 @@ export const DEFAULT_ANCHOR_PHASE_ALIGNED_FLOOR = 0.15;
 export const rankByShapeSimilaritySchema = {
   anchor_type: z.enum(['log10x_pattern', 'customer_metric']),
   anchor: z.string().describe('Anchor identity. For `anchor_type=log10x_pattern`: the pattern Symbol Message NAME or its 11-char `pattern_hash` (= `tenx_hash`), the tool detects shape and queries the correct PromQL label (`message_pattern` vs `tenx_hash`). For `anchor_type=customer_metric`: a customer PromQL expression.'),
-  candidates: z.array(z.string()).min(1).max(100).describe('Customer-side PromQL expressions to rank (max 100). An AI caller reasoning over results can\'t meaningfully digest more than a few dozen; the cap reflects that, not a backend constraint.'),
+  candidates: z.array(z.string()).min(1).max(100).describe('Customer-side PromQL expressions to rank (max 100).'),
   window: z.string().default('1h'),
   timeRange: z.string().optional(),
   step: z.string().default('30s'),
@@ -58,13 +58,13 @@ export const rankByShapeSimilaritySchema = {
     .number()
     .min(0)
     .default(DEFAULT_LAG_SEARCH_MAX_ABS)
-    .describe('Maximum absolute lag in seconds to scan. Default 1800s: uncalibrated. Output is tagged `unvalidated_default` when used as-is. Narrow it when the use case has a known tighter upper bound on cascade latency (e.g. 300 for sub-5-min cascades). See `docs/cross-pillar-primitives.md` for the calibration playbook.'),
+    .describe('Maximum absolute lag in seconds to scan. Default 1800. Narrow it when the use case has a known tighter upper bound on cascade latency (e.g. 300 for sub-5-min cascades).'),
   anchor_phase_aligned_floor: z
     .number()
     .min(0.0)
     .max(1.0)
     .default(DEFAULT_ANCHOR_PHASE_ALIGNED_FLOOR)
-    .describe('Relative phase-gap floor for the `anchor_phase_aligned` flag. Default 0.15: uncalibrated, same provenance caveat as lag_search_max_abs.'),
+    .describe('Relative phase-gap floor for the `anchor_phase_aligned` flag. Default 0.15.'),
   environment: z.string().optional(),
   customer_metrics_url: z
     .string()

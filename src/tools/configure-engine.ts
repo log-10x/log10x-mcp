@@ -468,7 +468,7 @@ export const configureEngineSchema = {
     .boolean()
     .optional()
     .describe(
-      'Whether the tool executes the delivery after rendering. Unset, it follows the delivery: with `gitops` it shells out to `gh` to open the PR, and the policy applies only when that PR is merged; with `kubectl_configmap` it renders the policy and stops, and a second call with `auto_apply=true` writes the ConfigMap, which the engine loads at once. `true` executes either delivery; `false` returns the rendered policy and the gh script for the agent/user to run. Industry-standard MCPs (GitHub, Linear, Atlassian) auto-execute write tools by default; the safety boundary is the MCP client approval UX plus the gh CLI token. Forced `false` whenever `read_only=true`.'
+      'Whether the tool executes the delivery after rendering. Unset, it follows the delivery: with `gitops` it shells out to `gh` to open the PR, and the policy applies only when that PR is merged; with `kubectl_configmap` it renders the policy and stops, and a second call with `auto_apply=true` writes the ConfigMap, which the engine loads at once. `true` executes either delivery; `false` returns the rendered policy and the gh script for the agent/user to run. The safety boundary is the MCP client approval UX plus the gh CLI token. Forced `false` whenever `read_only=true`.'
     ),
   read_only: z
     .boolean()
@@ -523,7 +523,7 @@ export const configureEngineSchema = {
     .boolean()
     .default(true)
     .describe(
-      'When true (default), services without a `service_policy` entry get a per-service auto-recommended standard-tier action (cost-optimal within the destination legal set, compressibility-driven). When false, every service falls back to the single global `action_defaults.standard` (legacy one-size behavior).'
+      'When true (default), services without a `service_policy` entry get a per-service auto-recommended standard-tier action (cost-optimal within the destination legal set, compressibility-driven). When false, every service falls back to the single global `action_defaults.standard`.'
     ),
   compact_worth_it_ratio: z
     .number()

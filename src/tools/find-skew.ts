@@ -42,7 +42,7 @@ export const findSkewSchema = {
     .max(1)
     .default(DEFAULT_MIN_CONCENTRATION)
     .describe(
-      'Minimum dominant-value fraction for a slot to be flagged as skewed. Default 0.6 (a slot is "skewed" when one value is 60%+ of events). Hand-picked default tagged as `unvalidated_default` in the output. Compare against the `observed_dominant_pct_distribution` in `threshold_audit` to judge whether 0.6 is well above or below this dataset\'s noise.'
+      'Minimum dominant-value fraction for a slot to be flagged as skewed. Default 0.6 (a slot is "skewed" when one value is 60%+ of events). Compare against the `observed_dominant_pct_distribution` in `threshold_audit` to judge whether 0.6 is well above or below this dataset\'s noise.'
     ),
   top_n: z.number().min(1).max(50).default(20).describe('Number of findings to return. Default 20.'),
   min_events: z
@@ -55,7 +55,7 @@ export const findSkewSchema = {
     .min(2)
     .default(DEFAULT_SAMPLE_N)
     .describe(
-      'Sampling rate N for the savings projection (1/N of the dominant case kept). Default 10. Same calibration caveat: sample_n=10 is a defensible starting point but not validated for any specific cost target.'
+      'Sampling rate N for the savings projection (1/N of the dominant case kept). Default 10, which keeps 1 event in 10 of the dominant value.'
     ),
 };
 

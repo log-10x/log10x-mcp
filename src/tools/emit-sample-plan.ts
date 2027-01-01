@@ -55,8 +55,8 @@ export const emitSamplePlanSchema = {
       'Which log analyzer to export the sample from. One script per analyzer: ' +
         '`cloudwatch` (aws CLI: DescribeLogGroups + FilterLogEvents), `splunk` (search/jobs/export), ' +
         '`elasticsearch` and `opensearch` (_cat/indices + _search), `datadog` (v2 logs search). ' +
-        'ClickHouse, Azure Monitor, Coralogix, GCP Logging and Sumo Logic are follow-up work: ' +
-        'for those, export plain text yourself, one log message per line, and run the POC over it.',
+        'For ClickHouse, Azure Monitor, Coralogix, GCP Logging and Sumo Logic, ' +
+        'export plain text yourself, one log message per line, and run the POC over it.',
     ),
   window: z
     .string()

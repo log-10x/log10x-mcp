@@ -191,7 +191,7 @@ export const adviseInstallSchema = {
     .boolean()
     .optional()
     .describe(
-      'When true, the Log10x agents send nothing to log10x.com: engine metrics, license re-validation, and update checks all go silent. Use to reduce CISO friction. Conflicts with `"log10x"` in `backends` (the wizard surfaces the conflict). **Demo licenses cannot actually run airgapped**: the engine downgrades to online mode with a warning. The wizard surfaces this softly when both are picked.'
+      'When true, the Log10x agents send nothing to log10x.com: engine metrics, license re-validation, and update checks all go silent. Conflicts with `"log10x"` in `backends` (the wizard surfaces the conflict). **Demo licenses cannot run airgapped**: the engine downgrades to online mode with a warning. The wizard surfaces this softly when both are picked.'
     ),
   backend_credentials: z
     .partialRecord(

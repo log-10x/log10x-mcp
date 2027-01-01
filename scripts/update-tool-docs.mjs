@@ -214,7 +214,7 @@ ${indent(JSON.stringify(inputJson, null, 2), '    ')}
 
 ??? tenx-input-schema "Input schema"
 
-    See the Zod schema in ${sourceLink(toolName)}. The agent-facing JSON Schema is published via \`tools/list\` (every Zod \`.default(...)\` materializes as a \`default\` field; every \`.describe(...)\` becomes the \`description\`).
+    See the Zod schema in ${sourceLink(toolName)}. The Input schema is published via \`tools/list\` (every Zod \`.default(...)\` materializes as a \`default\` field; every \`.describe(...)\` becomes the \`description\`).
 
 ??? tenx-output-example "Output example"
 

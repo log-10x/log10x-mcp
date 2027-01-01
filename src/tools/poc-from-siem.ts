@@ -100,8 +100,7 @@ export const pocFromSiemSubmitSchema = {
     .describe(
       'Target event count for the pull. Default 1,000,000 (~500 MB at 500B avg, tokenizes in 5-10 min). ' +
         'The pull self-terminates earlier on saturation: when new patterns per 100k events drops below ' +
-        '2%, the long tail has been covered and the report is generated. This default is intentionally ' +
-        'two orders of magnitude beyond what an unaided agent can fit in context.'
+        '2%, the long tail has been covered and the report is generated.'
     ),
   max_pull_minutes: z
     .number()
@@ -195,8 +194,7 @@ export const pocFromSiemSubmitSchema = {
     .describe(
       'Customer-specified target reduction percent. If absent, POC produces a recommendation-only output. ' +
         'If present, POC produces a feasibility verdict (`output.feasibility`) plus a pre-deploy commitment ' +
-        'artifact stub (`output.commitment_artifact`) the agent can surface alongside the per-pattern actions. ' +
-        'The cap CSV ready to commit is attached by a later change.'
+        'artifact stub (`output.commitment_artifact`) the agent can surface alongside the per-pattern actions.'
     ),
   exception_services: z
     .array(z.string())

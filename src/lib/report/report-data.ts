@@ -1,7 +1,7 @@
 /**
  * ReportData — the renderer input for the POC report.html deliverable.
  *
- * Contract (docs/poc-report-renderer-design.md): report.html =
+ * Contract: report.html =
  * render(template_vN, data), deterministic, golden-file tested. Every
  * field here is computed by tool code from the extraction/enrichment
  * pipeline. The ONLY agent-originated bytes are the `annotation` slots

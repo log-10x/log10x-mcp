@@ -56,7 +56,7 @@ Add this entry to the client's MCP config file:
 
 1. The server pulls up to 1,000,000 events from the last 14 days by default. The engine ranks each statement and service by cost.
 2. `log10x_advise_install` reads the cluster and returns a Helm plan that runs the engine beside the forwarder it finds.
-3. `log10x_configure_engine` turns a monthly budget or target percentage into a cap and an action per service. The policy takes effect when its pull request is merged.
+3. `log10x_configure_engine` turns a budget or target percentage into a cap and an action per service. The policy takes effect when its pull request is merged.
 4. `log10x_commitment_report` compares delivered volume with the budget each week.
 
 Sources: Splunk, Datadog, Elasticsearch, CloudWatch, Azure Monitor, Google Cloud Logging, Sumo Logic, ClickHouse, local files and `kubectl` logs.
