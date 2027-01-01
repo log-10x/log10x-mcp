@@ -1,136 +1,73 @@
-# The fenced POC
+# Offline POC
 
-An evaluation mode where the whole POC — MCP server and log engine — runs in
-one container started with `--network none`, over a log sample the user
-exported with their own tools. "Cannot exfiltrate" is then a kernel fact the
-user checks, not a claim we make about our own code.
+Run the whole cost POC, MCP server and engine, in one container started with `--network none`. The input is a log sample exported with the team's own tools, and `docker inspect` shows that the container has no network.
 
-Four steps. All of them boring, which is the point.
+The POC needs Docker, and a clone of this repository to build the image from. Step 3 needs the Log10x MCP server already installed in the AI client, and the `./poc/...` paths resolve from the folder the AI client was started in.
 
----
+## 1. Build the image
 
-## The invariant
+```sh
+git clone https://github.com/log-10x/log10x-mcp.git && cd log10x-mcp
+scripts/build-poc-image.sh              # log10x/poc:local
+```
 
-**Vendor code and network access never coexist.**
+To fix the exact engine build, set `ENGINE_IMAGE` to an image digest:
 
-Code that sees log data has no network. Code that has network is either the
-user's own `aws` / `curl`, or a script short enough for the user to read once.
+```sh
+ENGINE_IMAGE=log10x/edge-10x@sha256:<digest> scripts/build-poc-image.sh
+```
 
-That is the whole design, and everything below is bookkeeping around it.
+## 2. Get a license
 
-### Why not an egress allowlist
-
-An allowlist is the obvious alternative and it does not hold. An allowlist
-constrains **hosts**, but tenancy is chosen by the **credential inside TLS**.
-Vendor code carrying an attacker's own Datadog or AWS key could write the
-user's logs to the attacker's tenant through an allowed host:
-`api.datadoghq.com` accepts writes with any valid key, `logs.*.amazonaws.com`
-serves `PutLogEvents`, and a presigned S3 `PUT` needs no credential at all.
-
-A competent security reviewer rejects the proxy as a guarantee, and they are
-right to. It is defence in depth at most; it is not the headline.
-
-`--network none` is different in kind: there is no interface to send on, the
-user can see that in `docker inspect`, and they can confirm it by unplugging.
-
----
-
-## Step 1 — mint the licence, before any log data is in scope
-
-One visible command, run by the user, on the user's own machine:
+Run this before any log data is on the machine:
 
 ```sh
 curl -s https://api.log10x.com/api/v1/license/demo -d '{}'
 ```
 
-That returns a 14-day anonymous licence JWT. Export it:
+The response carries an anonymous 14-day license, a JWT. Export it:
 
 ```sh
 export TENX_LICENSE_KEY='<the jwt>'
 ```
 
-The engine verifies the JWT offline against an embedded public key, so once
-minted it works for its full 14 days with no network at all. Signed-in
-customers put their own longer-lived licence in the same variable.
+The container reads the license from `TENX_LICENSE_KEY` and verifies it offline. If the key is missing or expired, the run stops and prints these instructions. An account's own license goes in the same variable.
 
-**In this profile the MCP never mints.** A missing or expired
-`TENX_LICENSE_KEY` fails in tens of milliseconds with these instructions —
-never with a fetch. That is deliberate: a process holding the customer's logs
-should not be reaching for credentials, and "it would have failed anyway
-because there is no network" is not the same promise as "it does not try".
+## 3. Export the sample
 
-The ordering matters too. The mint happens *before* any log data is on the
-machine, so even the one step that does use the network cannot be carrying
-anything.
-
----
-
-## Step 2 — export the sample, outside the fence
-
-Ask the agent for an export script:
+Ask the assistant for an export script:
 
 ```
 log10x_emit_sample_plan  siem=cloudwatch  window=14d  scope=/aws/ecs/*
 ```
 
-It writes `export-sample.sh` and returns the same text in the reply. Scripts
-exist for CloudWatch, Splunk, Elasticsearch, OpenSearch and Datadog.
-ClickHouse, Azure Monitor, Coralogix, GCP Logging and Sumo Logic are follow-up
-work; for those, export plain text yourself — one log message per line — into
-`poc/logs/` and skip to step 3.
+The tool writes `export-sample.sh` for CloudWatch, Splunk, Elasticsearch, OpenSearch or Datadog. For any other platform, export plain text, one log message per line, into `poc/logs/` and continue with step 4.
 
-### Read it before you run it
+Read the script before running it, and check five things:
 
-The script is vendor-suggested text. What makes it trustworthy is that it is
-short, stereotyped and read-only, and that reading it once is enough. Five
-things to check, all of which the tool also returns as `review_checklist`:
+1. Every network call goes to the log platform. Search for `curl` and `aws`.
+2. The only credentials are the team's own, read from the environment and sent to that platform.
+3. Everything is written under `poc/logs/`, plus a temporary folder that the script removes on exit.
+4. No Log10x address appears in the file.
+5. The header lists the time windows it reads.
 
-1. **Every network call goes to your analyzer.** One API per script. `grep`
-   for `curl` and `aws` and confirm there is nothing else.
-2. **The only credentials it touches are yours**, read from the environment
-   and sent to your own analyzer. The CloudWatch script never handles a key at
-   all — it hands resolution to the `aws` CLI. The HTTP scripts write their
-   header into a 0700 scratch file and pass it as `curl -H @file`, because
-   `argv` is readable through `ps` by every user on the machine.
-3. **Everything it writes lands under `poc/logs/`**, plus that `mktemp -d`
-   scratch directory, which the `EXIT` trap removes.
-4. **No log10x address appears in the file.** The server refuses to emit a
-   script that names one, and a test enforces it per analyzer.
-5. **The sub-windows it reads are listed as literal timestamps in the
-   header**, so the time footprint is visible without running anything.
-
-Then:
+Then run it:
 
 ```sh
 chmod +x export-sample.sh && ./export-sample.sh
 ```
 
-### What it draws
+The script samples up to 1,000,000 events across the window and writes plain text, one message per line, into files of up to 45,000 lines or 15 MB.
 
-The same sample the credentialed path draws. Bucket counts and per-bucket caps
-come from the live connector modules, not from constants retyped in the
-emitter — 24 stratified sub-windows for CloudWatch, Elasticsearch, OpenSearch
-and Datadog, 12 for Splunk (a search head's default per-user job concurrency is
-6). The default target is 1,000,000 events, the same default
-`log10x_poc_from_siem` uses. A fenced POC and a credentialed POC over the same
-window differ because the logs differ, not because two samplers disagreed.
+## 4. Run the POC
 
-Output is **plain text, one log message per line**, one set of part files per
-source the analyzer already enumerates — per log group for CloudWatch, per
-index for Elasticsearch. Plain text rather than JSONL because the multi-file
-ingestion lane feeds lines to the templater verbatim, and a JSON wrapper there
-gets tokenized as if the wrapper were the log. The unwrapping belongs in the
-script, in `jq`, where you can see it.
+Create the output folder. On Linux it must be writable by uid 1000:
 
-Files roll at 45,000 lines or 15 MB, under the 50,000-line and 16 MB ceilings
-the analysis reads per file. At the default target that is roughly 23 part
-files.
+```sh
+mkdir -p poc/out && chmod 777 poc/out
+```
 
----
-
-## Step 3 — run the POC inside the fence
-
-MCP config for the agent:
+Add the server to the MCP config of the AI client:
 
 ```json
 {
@@ -147,141 +84,52 @@ MCP config for the agent:
         "-e", "TENX_AIRGAPPED=true",
         "log10x/poc:local"
       ],
-      "env": { "TENX_LICENSE_KEY": "<the jwt from step 1>" }
+      "env": { "TENX_LICENSE_KEY": "<the jwt from step 2>" }
     }
   }
 }
 ```
 
-Then ask for the POC:
+Then ask for the POC. `log10x_emit_sample_plan` returns these arguments in `data.next_call`:
 
 ```
 log10x_poc_from_local  source=file  paths=["/data"]  siem=cloudwatch  window=14d
   per_pod_limit=50000  max_pods=200
 ```
 
-`log10x_emit_sample_plan` returns exactly these arguments in `data.next_call`,
-so the agent does not have to reconstruct them.
+The report is written to `poc/out/log10x-poc-report.html` and the plan to `poc/out/plan.md`.
 
-The report lands at `/out/log10x-poc-report.html` and the plan at
-`/out/plan.md`, both on the host directory you mounted.
-
-### What each flag is doing
-
-| Flag | Why |
+| Flag | What it does |
 |---|---|
-| `--network none` | The guarantee. No interface, no DNS, no sockets. |
-| `--pull=never` | The image is the one you built and inspected, not one fetched at start. |
-| `--hostname localhost` | log4j resolves the container's own hostname while configuring itself; with `--network none` docker writes no `/etc/hosts` entry for a random hostname, so every engine run would open with a 30-line `UnknownHostException`. `localhost` is already in `/etc/hosts`. |
-| `--cap-drop ALL` | Nothing in here needs a capability. |
-| `--security-opt no-new-privileges` | No setuid escalation path. |
-| `-v ./poc/logs:/data:ro` | The sample goes in, read-only. |
-| `-v ./poc/out:/out` | The report comes out. The only writable mount. |
-| `-e TENX_AIRGAPPED=true` | Read by both layers: the engine's airgap switch, and the MCP's fenced profile (`src/lib/fenced.ts`). Also baked into the image, so the profile holds even if the line forgets it. |
+| `--network none` | Gives the container no network interface and no DNS. |
+| `--pull=never` | Uses the image built in step 1. |
+| `--hostname localhost` | Lets the engine's logger resolve the container's own name. |
+| `--cap-drop ALL` | Removes every Linux capability. |
+| `--security-opt no-new-privileges` | Blocks privilege escalation through setuid files. |
+| `-v ./poc/logs:/data:ro` | Mounts the sample, read-only. |
+| `-v ./poc/out:/out` | Mounts the output folder, the only writable mount. |
+| `-e TENX_AIRGAPPED=true` | Turns on the offline mode of the engine and the server. The image sets it too. |
 
-There is **no `docker.sock` mount** and there never will be. The engine is a
-native binary inside the image, spawned as a child process. Mounting the
-daemon socket would be root-equivalent on the host and a one-line bypass of
-every restriction above.
+The engine runs as a child process inside the container, so the Docker socket stays unmounted.
 
-On Linux, `./poc/out` has to be writable by uid 1000. `mkdir -p poc/out &&
-chmod 777 poc/out` avoids it; if the write fails, the reply says so and the
-plan still comes back in the tool result.
+## 5. Check the isolation
 
----
-
-## Step 4 — verify
-
-One line, against the running container:
+Run this while the container is up:
 
 ```sh
 docker inspect --format 'network={{.HostConfig.NetworkMode}} cap_add={{.HostConfig.CapAdd}} cap_drop={{.HostConfig.CapDrop}} privileged={{.HostConfig.Privileged}} security_opt={{.HostConfig.SecurityOpt}} mounts=[{{range .Mounts}}{{.Destination}}:{{if .RW}}rw{{else}}ro{{end}} {{end}}]' "$(docker ps -q --filter ancestor=log10x/poc:local)"
 ```
 
-Expected, exactly:
+The output is exactly:
 
 ```
 network=none cap_add=[] cap_drop=[ALL] privileged=false security_opt=[no-new-privileges] mounts=[/data:ro /out:rw ]
 ```
 
-Two mounts. `/data` read-only. No capabilities added, all dropped. Network
-mode `none`.
+With no network interface, the container has nothing to send on, whichever credentials it holds. Turn Wi-Fi off and run the analysis again: it completes.
 
-**Then the check that settles it: turn Wi-Fi off and run the analysis again.**
-It completes. Nothing about the result depends on a network, so nothing about
-the result can have left over one.
+## What to check
 
----
-
-## The mode is offered, not hidden
-
-A profile nobody is told about is not a choice the product offers, so the
-runtime says so in three places:
-
-- **Both POC tool descriptions name the other mode**, one sentence each. That
-  is what an agent reads, and it is what makes the agent explain the
-  difference when the user's phrasing invites it.
-- **A POC that used the network ends with one sentence saying so** and carries
-  `log10x_emit_sample_plan` in `actions[]` with the arguments that run
-  actually used — same analyzer, same window, same scope and filter. The role
-  is `alternative`, not `recommended-next`: the POC has finished, and an agent
-  told this is the next step would go and redo the work.
-- **A fenced run hands back its own proof** — the `docker inspect` line above
-  and the Wi-Fi sentence — in its output, at the moment you are reading the
-  result rather than only here.
-
-It is an offer, never an interrogation. No pre-flight question, no modal
-choice: choosing is the agent's conversation with you, and a tool that stops
-to ask has taken that away from both of you.
-
-An analyzer with no export emitter yet is not offered the mode. Telling a Sumo
-Logic customer "the same POC runs with no network" and then refusing the
-export would sell the same thing twice.
-
-## Honest residuals
-
-State these; do not hide them.
-
-**The plan text leaves.** Any tool that answers leaks its answer. The report
-is read by a human in a chat window that is not inside the container, and if
-that chat is with a hosted model, pattern bodies reach it. Nothing about the
-fence changes that. What the fence does is make it the *only* path out, and
-put the full detail on your own mounted directory (`/out/plan.md`) so the
-transcript does not have to be the only copy.
-
-**Docker and the kernel are the trust anchor.** `--network none` is enforced
-by the host kernel's network namespaces. If that is not an anchor you accept,
-the paranoid tier is the same two commands in a throwaway VM with no NIC — the
-image and the script are unchanged.
-
-**The export script is vendor-suggested text.** It is read-only and
-stereotyped so that reading it once is enough, but it is still text we wrote
-and you ran. That is why step 2 leads with the review pass and not with the
-`chmod`.
-
-**The sample is a sample.** The report's composition table names every source
-that contributed bytes, and the projection is only as good as that mix
-matching production. Confirm the table before trusting the savings figure.
-
----
-
-## Building the image
-
-There is no publish pipeline yet; build locally.
-
-```sh
-scripts/build-poc-image.sh              # log10x/poc:local
-scripts/build-poc-image.sh v1.29.39     # a specific tag
-```
-
-Or by hand:
-
-```sh
-docker build -f Dockerfile.poc -t log10x/poc:local \
-  --build-arg ENGINE_IMAGE=log10x/edge-10x:latest \
-  --build-arg GIT_SHA="$(git rev-parse HEAD)" \
-  --build-arg BUILD_TIME="$(date -u +%Y-%m-%dT%H:%M:%SZ)" .
-```
-
-Pin `ENGINE_IMAGE` to a digest for anything a customer will run: the default
-tag is mutable, and a mutable tag does not identify a build.
+- The plan text appears in the chat, so a hosted model receives the log patterns it contains. The full report stays in `./poc/out`.
+- The network isolation is enforced by Docker and the host kernel. The same image and script also run in a VM with no network card.
+- The savings figure follows the mix of sources in the sample. The report's composition table lists them.

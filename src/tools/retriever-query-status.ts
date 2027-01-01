@@ -56,7 +56,7 @@ export const retrieverQueryStatusSchema = {
     .boolean()
     .default(true)
     .describe(
-      'When true and a dispatcher_failure is suspected (scanned=0 + submittedTasks>0), attempt kubectl logs on the retriever pod to confirm the chart 1.0.20 include-resolution error. Requires kubectl access from the MCP process. Set false to skip the kubectl call.'
+      'When true and a dispatcher_failure is suspected (scanned=0 + submittedTasks>0), attempt kubectl logs on the retriever pod to confirm it. Requires kubectl access from the MCP process. Set false to skip the kubectl call.'
     ),
 };
 

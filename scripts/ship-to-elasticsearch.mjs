@@ -6,11 +6,12 @@
  * batches of ~5 MB at a time. Adds a synthetic @timestamp so
  * `@timestamp >= since` range queries hit.
  */
+import { homedir } from 'os';
 import { createReadStream } from 'fs';
 import { createInterface } from 'readline';
 import { Client } from '@elastic/elasticsearch';
 
-const FILE = process.argv[2] || '/Users/talweiss/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
+const FILE = process.argv[2] || homedir() + '/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
 const INDEX = process.argv[3] || 'otel-logs';
 const MAX_EVENTS = Number(process.argv[4] || 60_000);
 

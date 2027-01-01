@@ -9,11 +9,12 @@
  * credit card charges. 60K events ~= 60 MB — deep inside the free
  * allowance. Indexing latency is typically <30s.
  */
+import { homedir } from 'os';
 import { createReadStream } from 'fs';
 import { createInterface } from 'readline';
 import { Logging } from '@google-cloud/logging';
 
-const FILE = process.argv[2] || '/Users/talweiss/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
+const FILE = process.argv[2] || homedir() + '/eclipse-workspace/l1x-co/config/config/data/otel-sample-200mb.log';
 const MAX_EVENTS = Number(process.argv[3] || 30_000);
 const PROJECT_ID = process.env.GOOGLE_CLOUD_PROJECT || 'log10x-poc';
 const LOG_NAME = process.env.GCP_LOG_NAME || 'log10x-poc-otel';

@@ -43,7 +43,7 @@ export const extractTemplatesSchema = {
     .literal('summary')
     .default('summary')
     .optional()
-    .describe('summary returns the typed envelope (data.templates[], data.event_count, data.assertions, data.human_summary). The deprecated markdown view was removed; data.human_summary carries the prose distillation for chat rendering.'),
+    .describe('summary returns the typed envelope (data.templates[], data.event_count, data.assertions, data.human_summary). data.human_summary carries the prose for chat rendering.'),
 };
 
 interface ExtractArgs {

@@ -298,7 +298,7 @@ export const baselineSchema = {
     .default('summary')
     .optional()
     .describe(
-      'Output format. Always "summary": the typed envelope. Field retained for backward-compat with callers that still pass `view: "summary"`.'
+      'Output format. Always "summary": the typed envelope.'
     ),
 };
 

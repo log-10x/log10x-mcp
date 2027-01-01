@@ -47,7 +47,7 @@ export const discoverJoinSchema = {
     .array(z.string())
     .max(100)
     .optional()
-    .describe('Optional subset of customer-side labels to probe (max 100). An AI caller reasoning over results can\'t meaningfully digest more than a few dozen; the cap reflects that, not a backend constraint. When omitted, all labels from the customer backend are probed in preferred-first order.'),
+    .describe('Optional subset of customer-side labels to probe (max 100). When omitted, all labels from the customer backend are probed in preferred-first order.'),
   window: z
     .string()
     .optional()

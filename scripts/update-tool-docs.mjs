@@ -206,21 +206,19 @@ function renderSchemaSection(toolName, inputJson, outputEnvelope) {
 
 ??? tenx-input-example "Input example"
 
-    Real call against the demo env (captured by ${repoLink('scripts/capture-tool-envelopes.mjs')}).
-
     \`\`\`json
 ${indent(JSON.stringify(inputJson, null, 2), '    ')}
     \`\`\`
 
 ??? tenx-input-schema "Input schema"
 
-    See the Zod schema in ${sourceLink(toolName)}. The agent-facing JSON Schema is published via \`tools/list\` (every Zod \`.default(...)\` materializes as a \`default\` field; every \`.describe(...)\` becomes the \`description\`).
+    Arguments this tool accepts: see the source, ${sourceLink(toolName)}.
 
 ??? tenx-output-example "Output example"
 
-    Real envelope from the demo env. \`view: "summary"\` returns the full \`StructuredOutput\` with typed \`data\`. Long arrays + base64 PNG bodies trimmed for readability; the real call returns them in full.
+    Long arrays are shortened.
 
-    Headline (the 1-line agent-facing answer):
+    Summary line:
 
     > _${headline.replace(/_/g, '\\_')}_
 
@@ -230,13 +228,11 @@ ${indent(JSON.stringify(trimmedOut, null, 2), '    ')}
 
 ??? tenx-output-schema "Output schema"
 
-    The \`data\` block inside the [StructuredOutput envelope](../index.md#json-by-default-output):
+    The \`data\` block of the result:
 
     \`\`\`typescript
 ${indent(tsSchema, '    ')}
-    \`\`\`
-
-    Envelope-level fields the agent should also read: \`summary.headline\` (1-line answer), \`actions[]\` (next-call chain hints as \`{tool, args, reason}\`), \`truncated: boolean\`, \`images[]\` (PNG attachments where applicable), \`schema_epoch\` (engine-ID stability boundary).`;
+    \`\`\``;
 }
 
 function indent(text, pad) {

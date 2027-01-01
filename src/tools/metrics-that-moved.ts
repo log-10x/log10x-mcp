@@ -108,7 +108,7 @@ export const metricsThatMovedSchema = {
     .array(z.string())
     .min(1)
     .max(100)
-    .describe('Customer-side PromQL expressions to evaluate (max 100). An AI caller reasoning over results can\'t meaningfully digest more than a few dozen; the cap reflects that, not a backend constraint. Pre-filter with `metrics_sharing_resource` or label-scoped `customer_metrics_query` queries.'),
+    .describe('Customer-side PromQL expressions to evaluate (max 100). Pre-filter with `metrics_sharing_resource` or label-scoped `customer_metrics_query` queries.'),
   window: z.string().default('1h').describe('Time window. Alias: `timeRange`.'),
   timeRange: z.string().optional(),
   step: z.string().default('30s').describe('Bucket step.'),
@@ -117,7 +117,7 @@ export const metricsThatMovedSchema = {
     .min(0.0)
     .max(1.0)
     .default(DEFAULT_PHASE_GAP_FLOOR)
-    .describe('Relative gap floor between anchor-high and anchor-low phase means. Candidate is "moved" iff its gap ≥ this. Default 0.15 (=15%) is an uncalibrated default: output is tagged `unvalidated_default` until a caller-side calibration overrides it. See `docs/cross-pillar-primitives.md` for the calibration playbook.'),
+    .describe('Relative gap floor between anchor-high and anchor-low phase means. Candidate is "moved" iff its gap ≥ this. Default 0.15 (=15%). Raise it to list only the strongest movers.'),
   environment: z.string().optional(),
   customer_metrics_url: z
     .string()

@@ -43,8 +43,6 @@
  * window. Existing tools whose schemas have NOT changed continue to
  * work without a client restart — only catalog-shape changes trigger
  * this.
- *
- * See docs/dev-mode-known-limitations.md for the full discussion.
  */
 
 import { writeFileSync, mkdirSync } from 'node:fs';

@@ -133,7 +133,7 @@ export const retrieverQuerySchema = {
     .literal('summary')
     .default('summary')
     .optional()
-    .describe('summary returns the typed envelope (data.events_matched, data.events[], data.query_id, data.diagnostics, data.human_summary). The deprecated markdown view was removed; data.human_summary carries the prose distillation for chat rendering.'),
+    .describe('summary returns the typed envelope (data.events_matched, data.events[], data.query_id, data.diagnostics, data.human_summary). data.human_summary carries the prose for chat rendering.'),
   debug: z
     .boolean()
     .optional()
