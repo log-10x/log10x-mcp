@@ -16,6 +16,7 @@
  * Each demo case has a control showing the same path still calls AWS outside
  * the demo.
  */
+import './helpers/no-aws.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';

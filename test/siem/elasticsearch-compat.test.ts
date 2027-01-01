@@ -9,6 +9,7 @@
  *
  * The stub answers like an 8.x cluster: it refuses a 9 accept header.
  */
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import http from 'node:http';

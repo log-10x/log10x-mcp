@@ -3,6 +3,7 @@
  * a Bearer token) or with the API and application key pair, and its CronJob
  * and GitHub Actions run pass either.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

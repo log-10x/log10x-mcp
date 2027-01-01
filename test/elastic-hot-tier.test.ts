@@ -5,6 +5,7 @@
  * under S once the lines on hot have aged out).
  */
 
+import './helpers/no-aws.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';

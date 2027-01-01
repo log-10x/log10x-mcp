@@ -12,6 +12,7 @@
  *   - actions[] contains log10x_preview_filter, log10x_configure_engine, and log10x_pattern_examples entries
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';

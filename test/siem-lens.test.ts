@@ -11,6 +11,7 @@
  *      an explicit caller rate (rung 1) still wins.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveSiemLens, lensDisclosure, toSiemId, SIEM_LENS_IDS } from '../src/lib/siem/lens.js';

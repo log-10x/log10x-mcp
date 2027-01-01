@@ -11,6 +11,7 @@
  *   UPDATE_EXPORT_PLAN_GOLDEN=1 npm test
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, writeFileSync, mkdirSync, existsSync } from 'node:fs';

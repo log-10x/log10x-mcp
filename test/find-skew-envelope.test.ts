@@ -31,6 +31,7 @@
  * many distinct values → dominant well below the floor (no_signal).
  */
 
+import './helpers/no-aws.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { executeFindSkew, _setExtractPatterns } from '../src/tools/find-skew.js';

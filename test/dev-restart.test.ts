@@ -7,6 +7,7 @@
  *   3. Registration gate — the tool only registers when LOG10X_DEV_MODE=true.
  */
 
+import './helpers/no-aws.js';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { executeDevRestart } from '../src/tools/dev-restart.js';

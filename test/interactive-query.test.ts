@@ -3,6 +3,7 @@
  * slow backend instead of inheriting the 30s default, and degrade to null.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';

@@ -15,6 +15,7 @@
  *      action wins (drop > offload > tier_down > compact > sample > pass).
  *   4. Empty-service entries are skipped (engine keys by container).
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

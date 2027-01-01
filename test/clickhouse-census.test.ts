@@ -5,6 +5,7 @@
  * node CPU, the peak is the hour with the most cores.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

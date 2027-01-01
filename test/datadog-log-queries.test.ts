@@ -4,6 +4,7 @@
  * The reads are GET /api/v1/monitor and GET /api/v2/logs/config/metrics;
  * both are stubbed here with their documented shapes. No network.
  */
+import './helpers/no-aws.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 

@@ -15,6 +15,7 @@
  * downstream callers can warn about stale env vars.
  */
 
+import './helpers/no-aws.js';
 import { describe, it } from 'node:test';
 import { strict as assert } from 'node:assert';
 import {

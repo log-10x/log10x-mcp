@@ -12,6 +12,7 @@
  * `tenx-validate.yaml` template fails install if both are true.
  */
 
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

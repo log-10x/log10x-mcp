@@ -9,6 +9,7 @@
  * path exits 1 after ~4s with a Jackson mapping error and produces no library.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

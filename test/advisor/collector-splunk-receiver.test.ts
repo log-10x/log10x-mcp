@@ -4,6 +4,7 @@
  * before the rollout and after it, and the wizard path that reaches them.
  */
 
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

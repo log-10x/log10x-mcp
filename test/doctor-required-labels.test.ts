@@ -5,6 +5,7 @@
  * nodes or restarts, and a check that demanded them would warn on every
  * healthy install.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { CROSS_PILLAR_REQUIRED_LABELS } from '../src/tools/doctor.js';

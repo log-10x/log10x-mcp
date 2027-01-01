@@ -7,6 +7,7 @@
  * the tools narrate at month scale.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { lineChart } from '../src/lib/line-chart.js';

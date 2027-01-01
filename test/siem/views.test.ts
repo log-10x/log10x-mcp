@@ -5,6 +5,7 @@
  * receiver YAML) fail loudly in CI.
  */
 
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

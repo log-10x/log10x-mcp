@@ -50,6 +50,7 @@
  *     never the allowlist-as-permanent-mute.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';

@@ -13,6 +13,7 @@
  * delta and not a cent more at any retention, and no rendered string sells a
  * storage discount.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';

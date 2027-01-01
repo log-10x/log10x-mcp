@@ -13,6 +13,7 @@
  * enumerations are invisible to `tsc` and shipped broken last time.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';

@@ -19,6 +19,7 @@
  *  12. New mode enum: drop/sample/compact/tier_down/offload/observe_only (6 entries).
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

@@ -12,6 +12,7 @@
  * describeCompactReadback() in lib/cost.ts, and the scan below fails if an
  * unqualified claim comes back.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';

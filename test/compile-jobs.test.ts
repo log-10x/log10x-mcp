@@ -1,3 +1,4 @@
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { redactSecrets, tailLines, parseCompileResults } from '../src/lib/compile-jobs.js';

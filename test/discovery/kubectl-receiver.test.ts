@@ -1,4 +1,5 @@
 /** Discovery of a forwarder that already runs the Receiver, against a stub kubectl. */
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';

@@ -22,6 +22,7 @@
  *   6. Closes the stub.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startStubProm, buildSeries, STUB_ENV, type StubProm } from './helpers/stub-prom.js';

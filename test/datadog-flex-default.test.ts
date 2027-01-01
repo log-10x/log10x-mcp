@@ -17,6 +17,7 @@
  * modeled 0.6 fraction of the bill that every Datadog plan printed as "cut N%
  * of the datadog bill".
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readdirSync, readFileSync, statSync } from 'node:fs';

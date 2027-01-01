@@ -4,6 +4,7 @@
  * scales with the target so different targets move different sets, and the
  * two files in the engine's own grammar.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { bindRecordsToLines, templateEnds } from '../src/lib/pattern-extraction.js';

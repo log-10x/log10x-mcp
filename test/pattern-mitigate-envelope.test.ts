@@ -13,6 +13,7 @@
  * routing, or sub-tool dispatch. Those live in the wrappee tools.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { executePatternMitigate } from '../src/tools/pattern-mitigate.js';

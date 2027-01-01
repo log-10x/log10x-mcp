@@ -2,6 +2,7 @@
  * siem-s3-connector tests — lock the verified Datadog Forwarder / Splunk
  * SQS-based S3 contracts + the notification fan-out gotcha into the recipes.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { siemS3ConnectorRecipe } from '../src/lib/siem-s3-connector.js';

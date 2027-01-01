@@ -14,6 +14,7 @@
  * The parse cases below are the engine's results for the same strings, run
  * through the Java class on 2026-11-13; the TypeScript port must agree.
  */
+import './helpers/no-aws.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {

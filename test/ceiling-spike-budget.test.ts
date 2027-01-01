@@ -4,6 +4,7 @@
  * of the overage from its share of the lines past the budget. Fixture series,
  * no network.
  */
+import './helpers/no-aws.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 

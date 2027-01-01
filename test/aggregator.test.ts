@@ -1,3 +1,4 @@
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { aggregate, parseBucketSize } from '../src/lib/aggregator.js';

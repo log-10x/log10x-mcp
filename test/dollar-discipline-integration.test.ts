@@ -26,6 +26,7 @@
  * $1.50/GB for baseline).
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

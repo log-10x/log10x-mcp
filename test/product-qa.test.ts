@@ -7,6 +7,7 @@
  * fast — no dependence on the real config/mksite/docs tree.
  */
 
+import './helpers/no-aws.js';
 import { describe, it, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';

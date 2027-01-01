@@ -4,6 +4,7 @@
  * verbatim copy of the config repo's pipelines/run/receive/rate/config.yaml;
  * the pin fails when the shipped file and the MCP's constants part.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

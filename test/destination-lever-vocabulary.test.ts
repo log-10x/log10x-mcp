@@ -31,6 +31,7 @@
  * The fixture carries no lever words in its templates, services or sample
  * events, so any match comes from our own prose.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

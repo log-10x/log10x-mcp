@@ -8,6 +8,7 @@
  *  (4) stamp present IFF lensed; no-basis surfaces note but no volume_*_gb.
  *  (+) action-axis parts still sum to total_bytes after scaling.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { executeServices } from '../src/tools/services.js';

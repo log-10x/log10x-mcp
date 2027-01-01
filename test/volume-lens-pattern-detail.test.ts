@@ -9,6 +9,7 @@
  * pattern_detail-specific: the factor is computed from an ENV-WIDE total query
  * (sum(...{tenx_env="X"}[30d])), NOT the pattern's own per-service total.
  */
+import './helpers/no-aws.js';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';

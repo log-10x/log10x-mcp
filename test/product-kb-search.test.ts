@@ -10,6 +10,7 @@
  *      section rather than the page intro.
  */
 
+import './helpers/no-aws.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildIndex, searchIndex, lookupTopic } from '../src/lib/product-kb/search.js';

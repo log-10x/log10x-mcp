@@ -1,3 +1,4 @@
+import './helpers/no-aws.js';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveRetriever, clearRetrieverResolutionCacheForTest } from '../src/lib/retriever-api.js';

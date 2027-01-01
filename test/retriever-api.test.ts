@@ -6,6 +6,7 @@
  * for relative expressions and raw epoch millis for absolute times.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { parseTimeExpression, normalizeTimeExpression, isRetrieverConfiguredSync, eventTimestampMs, buildPatternSearch, UNRESOLVABLE_PATTERN_PREFIX } from '../src/lib/retriever-api.js';

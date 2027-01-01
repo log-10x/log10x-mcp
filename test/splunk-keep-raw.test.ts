@@ -1,3 +1,4 @@
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { splunkKeepRaw, isSplunkDestination, SPLUNK_WORKLOAD_COMPACT_NOTE } from '../src/lib/siem/splunk-keep-raw.js';

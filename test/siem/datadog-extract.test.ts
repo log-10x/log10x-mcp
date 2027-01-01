@@ -6,6 +6,7 @@
  * events with `\n` and the templater fingerprinted a phantom pattern.
  */
 
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

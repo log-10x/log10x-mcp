@@ -12,6 +12,7 @@
  * These tests read the RENDERED report text and the SOLVER's own defaults and
  * assert they agree. Editing one side without the other fails here.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

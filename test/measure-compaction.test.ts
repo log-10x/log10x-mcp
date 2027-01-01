@@ -25,6 +25,7 @@
  * excluded so `tsc -p tsconfig.test.json` (and the publish CI) stays green.
  */
 
+import './helpers/no-aws.js';
 import { test, before, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import type { EnvConfig } from '../src/lib/environments.js';

@@ -10,6 +10,7 @@
  *   - restrictTo narrows the candidate set
  */
 
+import '../helpers/no-aws.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 

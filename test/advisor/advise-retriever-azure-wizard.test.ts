@@ -8,6 +8,7 @@
  * ids. It writes them into the values file it produces instead.
  */
 
+import '../helpers/no-aws.js';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';

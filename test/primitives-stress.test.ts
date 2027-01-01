@@ -22,6 +22,7 @@
  * stub's no-latency baseline so a slow CI doesn't flake the test.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { startStubProm, buildSeries, STUB_ENV } from './helpers/stub-prom.js';

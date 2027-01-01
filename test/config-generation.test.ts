@@ -7,6 +7,7 @@
  * label the engine advertises — proving the running engine executes the exact
  * policy the MCP wrote, not just that a write happened.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

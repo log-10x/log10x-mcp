@@ -9,6 +9,7 @@
  * still chunk one-per-question.
  */
 
+import './helpers/no-aws.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { chunkMarkdown } from '../src/lib/product-kb/index.js';

@@ -1,3 +1,4 @@
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { resolveEnv, setLastUsed, type Environments, type EnvConfig } from '../src/lib/environments.js';

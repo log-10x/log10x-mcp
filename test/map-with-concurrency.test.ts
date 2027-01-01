@@ -8,6 +8,7 @@
  *      items (so one failed S3 read aborts the fetch, not a partial set).
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mapWithConcurrency, downloadEventsUntilBudget } from '../src/lib/retriever-api.js';

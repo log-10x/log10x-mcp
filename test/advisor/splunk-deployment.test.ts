@@ -4,6 +4,7 @@
  * searches in Splunk Web, with no command for a Splunk host.
  */
 
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

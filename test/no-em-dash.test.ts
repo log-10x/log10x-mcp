@@ -4,6 +4,7 @@
  * reports and recipes) and every string in the tool manifest and server.json.
  * Comments are not output and are not scanned.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, readdirSync, statSync } from 'node:fs';

@@ -8,6 +8,7 @@
  * extracted it on edge-10x 1.1.141; the solver and the fleet default run on
  * it here without an engine.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

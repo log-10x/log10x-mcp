@@ -6,6 +6,7 @@
  * on a tier_down service a row at or under the busiest kept row stays in the
  * index.
  */
+import './helpers/no-aws.js';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 

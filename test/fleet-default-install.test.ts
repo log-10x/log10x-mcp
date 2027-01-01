@@ -3,6 +3,7 @@
  * rule), the Receiver values that install it, the engine gate, and the
  * dependency check that treats no error line as kept.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

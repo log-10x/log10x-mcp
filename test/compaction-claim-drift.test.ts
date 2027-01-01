@@ -15,6 +15,7 @@
  * assert it agrees with cost.ts's `compact_mode`, which is the one source of
  * truth. A fourth notion fails here.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

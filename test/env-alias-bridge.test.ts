@@ -8,6 +8,7 @@
  * SaaS EnvConfig as their canonical SaaS nickname.
  */
 
+import './helpers/no-aws.js';
 import { describe, it } from 'node:test';
 import { strict as assert } from 'node:assert/strict';
 import { enrichEnvAliasesFromOnPrem } from '../src/lib/env-alias-bridge.js';

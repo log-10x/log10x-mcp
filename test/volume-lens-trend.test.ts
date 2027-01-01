@@ -6,6 +6,7 @@
  * Magnitudes (time_series[].bytes, totals, peak/low/baseline/recent, $) scale;
  * change_pct / timestamps / sample_count / spike flags are invariant.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { executeTrend } from '../src/tools/trend.js';

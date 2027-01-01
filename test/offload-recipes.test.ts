@@ -9,6 +9,7 @@
  * `SMOKE TEST REQUIRED` prerequisite on the research-derived recipes.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

@@ -17,6 +17,7 @@
  * `search: ''` into its own health probe, so the product told every user their
  * index was stale.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';

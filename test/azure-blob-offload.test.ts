@@ -12,6 +12,7 @@
  *      under a warning is still a generated `aws_s3` sink.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

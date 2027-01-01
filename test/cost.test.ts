@@ -16,6 +16,7 @@
  *     floor, and the modeled flag on every ClickHouse dollar.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

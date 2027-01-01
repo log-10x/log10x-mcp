@@ -4,6 +4,7 @@
  * ratio of margin; when the two do not separate, the cap stays at the
  * largest kept statement and the plan says so.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

@@ -7,6 +7,7 @@
  * envelope ever quotes a list-price dollar as the customer's real number.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { groundedDollar } from '../src/lib/format.js';

@@ -3,6 +3,7 @@
  * events the capture holds, the plan's actions on the patterns, and a raw
  * forwarder record's missing Datadog status read from the engine's severity.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

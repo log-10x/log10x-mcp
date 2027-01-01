@@ -29,6 +29,7 @@
  *   6. Per-pattern overrides (floor / non-default action) do NOT leak
  *      into caps.csv — they belong in action-intent.json.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

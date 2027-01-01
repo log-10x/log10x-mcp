@@ -27,6 +27,7 @@
  * local-file stores. Each test installs its own deterministic resolver.
  */
 
+import './helpers/no-aws.js';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';

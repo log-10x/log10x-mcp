@@ -19,6 +19,7 @@
  * without backend setup: resolve_batch + extract_templates.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { executeResolveBatch } from '../src/tools/resolve-batch.js';

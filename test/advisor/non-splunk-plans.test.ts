@@ -4,6 +4,7 @@
  * and each verify probe passes on a real event and fails without one.
  */
 
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

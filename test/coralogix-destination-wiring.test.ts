@@ -13,6 +13,7 @@
  * Every test here fails if its roster regresses.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';

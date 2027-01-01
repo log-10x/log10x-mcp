@@ -4,6 +4,7 @@
  * (events kept out of the Standard index); the pattern ID counted three ways;
  * and the ingestion line beside the indexing line.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

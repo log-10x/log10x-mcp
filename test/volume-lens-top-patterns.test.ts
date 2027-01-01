@@ -7,6 +7,7 @@
  *  - trend_delta stays a ratio after trend buckets are scaled uniformly.
  *  - stamp present iff lensed.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { executeTopPatterns } from '../src/tools/top-patterns.js';

@@ -6,6 +6,7 @@
  * and must be rejected at the door — BEFORE any backend query — so these tests
  * run with a hollow env and never touch a network.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runEstimateForecast, leversInsteadOfCompact } from '../src/tools/estimate-savings.js';
