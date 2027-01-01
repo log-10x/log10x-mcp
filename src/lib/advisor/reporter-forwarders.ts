@@ -1262,9 +1262,9 @@ config:
         HTTP_Server On
         HTTP_Listen 0.0.0.0
         HTTP_Port {{ .Values.metricsPort }}
-        Health_Check On${destination === 'mock' ? '' : `
+        Health_Check On${destination === 'mock' ? '' : `${destination === 'splunk' ? '' : `
         # Events wait on the pod's disk while ${DESTINATION_NAMES[destination]} is away. Each output
-        # keeps up to 1 GB, then drops its oldest events. A retry comes within about 30 s.
+        # keeps up to 1 GB, then drops its oldest events. A retry comes within about 30 s.`}
         storage.path /fluent-bit/buffer
         storage.max_chunks_up 32
         scheduler.cap 30`}
@@ -1479,9 +1479,7 @@ ${destination === 'splunk' || destination === 'mock' ? '' : `
         skip_master_url true
       </filter>
 
-${destination === 'splunk' ? `      # An empty line is no event, and HEC rejects a whole batch that contains
-      # an empty event.` : '      # An empty line is no event.'}
-      <filter **>
+${destination === 'splunk' ? '' : '      # An empty line is no event.\n'}      <filter **>
         @type grep
         <exclude>
           key log
@@ -2649,8 +2647,6 @@ ${ownPodLogGlobs('opentelemetry-collector', namespace).map((g) => `        - ${g
           combine_field: body
           combine_with: "\\n"
           is_first_entry: 'not (body matches "^(\\\\s|at )")'
-          # An event larger than the queue's batch max_size is dropped with its
-          # request, so a combined event stops growing well below it.
           max_log_size: 512KiB
 
   exporters:
@@ -2662,8 +2658,7 @@ ${ownPodLogGlobs('opentelemetry-collector', namespace).map((g) => `        - ${g
         insecure: true
       # The Receiver answers an export once its lines are written back and
       # acknowledged, which can take its group flush timeout (5 s) plus its
-      # output flush interval (1 s). Below that, an export still being
-      # processed times out and is sent again.
+      # output flush interval (1 s).
       timeout: 30s
       # Retry for as long as the Receiver is unreachable or refuses a request (it
       # refuses with UNAVAILABLE when its queue is full).
@@ -3207,7 +3202,6 @@ function renderFluentBitDestinationOutput(
     return `${cloud ? `${trialCertificateComment('Both Splunk outputs of Fluent Bit verify', '    ', hecUnverified(splunk) && 'TLS.Verify Off in both Splunk outputs')}` : `    # For a lab HEC with Splunk's default self-signed certificate, set
     # TLS.Verify Off in both Splunk outputs. Production keeps On.`}
     # Fluent Bit sends a batch again after a connection error, a 408, a 429 or a 5xx.
-    # It drops a batch HEC refuses with another 4xx, such as 403 for a bad token.
 
     # Template records go to tenx_dml, where the Log10x App reads them.
     [OUTPUT]
@@ -3342,10 +3336,10 @@ function renderFluentBitOutput(
  * The buffer of a Fluentd output to a destination. It is on disk with a size
  * limit, so the return input always accepts what the Receiver sends.
  */
-function fluentdDiskBuffer(id: string, flushInterval: string, limits: string[] = ['chunk_limit_size 8m']): string {
-  return `  # Events wait on the pod's disk while the destination is away: up to 1 GB,
+function fluentdDiskBuffer(id: string, flushInterval: string, limits: string[] = ['chunk_limit_size 8m'], comment = true): string {
+  return `${comment ? `  # Events wait on the pod's disk while the destination is away: up to 1 GB,
   # then the oldest are dropped. A retry comes within about 30 s.
-  <buffer>
+` : ''}  <buffer>
     @type file
     path /fluentd/log/${id}.buffer
     total_limit_size 1g
@@ -3368,7 +3362,7 @@ function fluentdHecOutput(id: string, outputHost?: string, splunkHecToken?: stri
   <format>
     @type json
   </format>
-${fluentdDiskBuffer(id, '1s')}`;
+${fluentdDiskBuffer(id, '1s', undefined, false)}`;
 }
 
 /**

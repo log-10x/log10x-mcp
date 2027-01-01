@@ -174,9 +174,9 @@ const templateRecords = (eventIndex: string, defaults: string, by: CompactedBy):
   defaults +
   `For longer use, set the searchable retention of \`tenx_dml\` to at least that of \`${eventIndex}\` plus the longest time the ${by} runs at a stretch.`;
 
-/** The retention the two indexes need, as the last paragraph of a help text. */
-const retentionHelp = (eventIndex: string, trial: string, by: CompactedBy): string =>
-  `${trial} For longer use, set the searchable retention of \`tenx_dml\` to at least that of \`${eventIndex}\` plus the longest time the ${by} runs at a stretch.`;
+/** The retention the two indexes need, as the last paragraph of a help text. `use` says when it applies. */
+const retentionHelp = (eventIndex: string, use: string, by: CompactedBy): string =>
+  `${use}, set the searchable retention of \`tenx_dml\` to at least that of \`${eventIndex}\` plus the longest time the ${by} runs at a stretch.`;
 
 /** The `tenx-events` macro value that points the app at the compact index. */
 export function tenxEventsMacro(index: string, existing?: string): string {
@@ -196,7 +196,7 @@ export function createIndexesAction(compactIndex: string, by: CompactedBy = 'Rec
       'This needs the `sc_admin` role, which the admin account of a trial has.\n\n' +
       `- \`${compactIndex}\` holds the compact events.\n` +
       '- `tenx_dml` holds the templates the app rebuilds them from.\n\n' +
-      retentionHelp(compactIndex, "The form's defaults suit a trial.", by),
+      retentionHelp(compactIndex, 'For use beyond a trial', by),
     comments:
       `As a user with ${CLOUD_ADMIN}, create them in Splunk Web under Settings > Indexes, leaving out one that exists. ` +
       `\`${compactIndex}\` receives the compact events, each with the id of its template and the event's own values. ` +
@@ -214,7 +214,7 @@ export function createTemplateIndexAction(eventIndex: string): CommentedAction {
       'This needs the `sc_admin` role, which the admin account of a trial has.\n\n' +
       `- \`${eventIndex}\` is the index the forwarders give the events, and it receives the compact events.\n` +
       '- `tenx_dml` holds the templates the app rebuilds them from.\n\n' +
-      retentionHelp(eventIndex, 'A trial needs only a retention that is longer than the trial.', 'add-on'),
+      retentionHelp(eventIndex, 'A trial needs only a retention that is longer than the trial. For longer use', 'add-on'),
     comments:
       `As a user with ${CLOUD_ADMIN}, create them in Splunk Web under Settings > Indexes. ` +
       `\`${eventIndex}\` is the index the forwarders give the events, and it receives the compact events, each with the id of its template and the event's own values. ` +
@@ -419,10 +419,10 @@ export function cloudTemplateTeardownStep(eventIndex: string): PlanStep {
         instruction: `Delete the index \`tenx_dml\` once nobody searches the compact events in \`${eventIndex}\`.`,
         more:
           `In Splunk Web, the index is under Settings > Indexes. Leave \`${eventIndex}\`, which has the other events of the forwarders.\n\n` +
-          `Without \`tenx_dml\` and the app, the compact events in \`${eventIndex}\` stay compact. When another source still sends compact events, leave the index and the app.`,
+          `Keep \`tenx_dml\` and the app for as long as the compact events in \`${eventIndex}\` must be readable. When another source still sends compact events, leave the index and the app.`,
         comments:
           `In Splunk Web, the index is under Settings > Indexes. Leave \`${eventIndex}\`, which has the other events of the forwarders. ` +
-          'Without `tenx_dml` and the app, the compact events there stay compact. When another source still sends compact events, leave the index and the app.',
+          'Keep `tenx_dml` and the app for as long as the compact events there must be readable. When another source still sends compact events, leave the index and the app.',
       },
       {
         id: 'app',

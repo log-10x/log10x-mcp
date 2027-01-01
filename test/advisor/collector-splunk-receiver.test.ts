@@ -535,7 +535,7 @@ test('otel-collector to Splunk: Prepare Splunk names the compact index in the ap
 test('otel-collector to Splunk: teardown names what stays on the Splunk side', async () => {
   const step = (await collectorPlan()).teardown.find((s) => s.title === 'Remove the Splunk side');
   assert.ok(step);
-  for (const part of ['`tenx_dml`', '`k8s_compact`', 'HEC token', 'Log10x App', '`tenx-events`']) assert.ok(step!.rationale.includes(part), part);
+  for (const part of ['`tenx_dml`', '`k8s_compact`', 'HEC token', 'Log10x App', 'must be readable']) assert.ok(step!.rationale.includes(part), part);
   const mock = (await collectorPlan({ destination: 'mock', optimize: false })).teardown;
   assert.ok(!mock.some((s) => s.title === 'Remove the Splunk side'));
 });
