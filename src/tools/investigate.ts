@@ -437,7 +437,7 @@ export async function executeInvestigate(
     const resolved = await resolvePatternInput(env, args.starting_point, 'lookup');
     if (!resolved.ok) return patternNotMatchedEnvelope('log10x_investigate', resolved);
     if (resolved.matched) {
-      return withMatchNote(await executeInvestigate({ ...args, starting_point: resolved.matched }, env), resolved.matched);
+      return withMatchNote(await executeInvestigate({ ...args, starting_point: resolved.value }, env), resolved.matched);
     }
   }
   const startedAt = Date.now();

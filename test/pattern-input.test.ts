@@ -256,9 +256,29 @@ test('a refused text points to log10x_resolve_batch, and a short list of names i
   }
 });
 
+test('part of a name matched in a short list says other patterns may hold the text', async () => {
+  const note = `Matched to pattern ${KNOWN}. The list of names covers only recent patterns, so another pattern may also contain this text.`;
+  const full = env;
+  for (const name of LOOKUP) assert.doesNotMatch(await run(() => tool(name)(PARTIAL)), /only recent patterns/, name);
+  process.env.LOG10X_METRICS_BACKEND_KIND = 'log10x_demo';
+  process.env.LOG10X_LICENSE_JWT = 'test-license';
+  try {
+    env = (await loadEnvironments()).default!;
+    assert.equal(env.metricsBackend.kind, 'log10x_demo');
+    for (const name of LOOKUP) {
+      assert.ok((await run(() => tool(name)(PARTIAL))).includes(note), name);
+      assert.doesNotMatch(await run(() => tool(name)(KNOWN.replace(/_/g, ' '))), /only recent patterns/, name);
+    }
+  } finally {
+    env = full;
+    process.env.LOG10X_METRICS_BACKEND_KIND = 'prometheus';
+    delete process.env.LOG10X_LICENSE_JWT;
+  }
+});
+
 test('identity and service shapes', () => {
-  for (const s of [KNOWN, 'kafka', 'Ab3-_9xYz01', 'template_Ab3-_9xYz01']) assert.ok(isPatternIdentity(s), s);
-  for (const s of ['two words', 'payment-service', 'a{b}', 'a.b', '~abc', '']) assert.ok(!isPatternIdentity(s), s);
+  for (const s of [KNOWN, 'kafka', 'Ab3-_9xYz01', 'template_38924ebe1000f1a0']) assert.ok(isPatternIdentity(s), s);
+  for (const s of ['two words', 'payment-service', 'a{b}', 'a.b', '~abc', '', 'template_user-bob-password-hunter2-and-more-free-text']) assert.ok(!isPatternIdentity(s), s);
   for (const s of ['payment-service', 'Acme.Web.Api', 'team/checkout', 'a'.repeat(120)]) assert.ok(isPatternOrServiceName(s), s);
   for (const s of ['two words', JSON_LINE, 'a=b', 'a:b', `a-${'b'.repeat(100)}`]) assert.ok(!isPatternOrServiceName(s), s);
 });

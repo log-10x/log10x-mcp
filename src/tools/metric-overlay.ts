@@ -177,7 +177,7 @@ export async function executeMetricOverlay(
     const resolved = await resolvePatternInput(env, argsInput.anchor, 'lookup');
     if (!resolved.ok) return patternNotMatchedEnvelope('log10x_metric_overlay', resolved);
     if (resolved.matched) {
-      return withMatchNote(await executeMetricOverlay({ ...argsInput, anchor: resolved.matched }, env), resolved.matched);
+      return withMatchNote(await executeMetricOverlay({ ...argsInput, anchor: resolved.value }, env), resolved.matched);
     }
   }
   let candidateNormalized = argsInput.candidate ?? argsInput.candidates?.[0];

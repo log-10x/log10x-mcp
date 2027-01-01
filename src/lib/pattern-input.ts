@@ -36,17 +36,23 @@ export type PatternMiss =
   | { ok: false; reason: 'names_unavailable' }
   | { ok: false; reason: 'ambiguous'; candidates: string[] };
 
+/** `othersPossible`: part of a name matched, and the list of names was not complete. */
+export interface PatternMatch {
+  name: string;
+  othersPossible: boolean;
+}
+
 /** `matched` is set when the value differs from the input. */
-export type PatternInput = { ok: true; value: string; matched?: string } | PatternMiss;
+export type PatternInput = { ok: true; value: string; matched?: PatternMatch } | PatternMiss;
 
 /**
  * True for the shapes the engine writes: a name (symbol words joined by
- * underscores), the `template_<hash>` name of a line with no symbol words, or
- * an 11-character base64url hash.
+ * underscores, or `template_` and 16 hex digits), or an 11-character base64url
+ * hash.
  */
 export function isPatternIdentity(input: string): boolean {
   const s = input.trim();
-  return /^[A-Za-z0-9_]+$/.test(s) || /^template_[A-Za-z0-9_-]+$/.test(s) || looksLikePatternHash(s);
+  return /^[A-Za-z0-9_]+$/.test(s) || looksLikePatternHash(s);
 }
 
 /** A pattern identity, or a service name of at most 100 characters. */
@@ -83,10 +89,12 @@ export async function resolvePatternInput(
   if (!names) return { ok: false, reason: 'names_unavailable' };
   const found = [...new Set(matchPatternNames(input, names, mode))];
   if (found.length > 1) return { ok: false, reason: 'ambiguous', candidates: found.sort() };
-  if (found.length === 0) {
-    return { ok: false, reason: 'no_match', limited: LIMITED_LISTING.has(env.metricsBackend.kind) };
-  }
-  return found[0] === input ? { ok: true, value: input } : { ok: true, value: found[0], matched: found[0] };
+  const limited = LIMITED_LISTING.has(env.metricsBackend.kind);
+  if (found.length === 0) return { ok: false, reason: 'no_match', limited };
+  const name = found[0];
+  if (name === input) return { ok: true, value: input };
+  const othersPossible = limited && displayForm(name) !== displayForm(input);
+  return { ok: true, value: name, matched: { name, othersPossible } };
 }
 
 /** The reply for an input that does not name one known pattern. */
@@ -135,11 +143,13 @@ export function patternNotMatchedEnvelope(tool: string, miss: PatternMiss): Stru
 }
 
 /** Say in the reply which pattern name was used for the caller's text. */
-export function withMatchNote<R extends string | StructuredOutput>(reply: R, matched: string): R {
-  const note = `Matched to pattern ${matched}.`;
+export function withMatchNote<R extends string | StructuredOutput>(reply: R, matched: PatternMatch): R {
+  const note = `Matched to pattern ${matched.name}.` + (matched.othersPossible
+    ? ' The list of names covers only recent patterns, so another pattern may also contain this text.'
+    : '');
   if (typeof reply === 'string') return `${note}\n\n${reply}` as R;
   const envelope = reply as StructuredOutput;
-  const data: Record<string, unknown> = { ...(envelope.data as Record<string, unknown>), matched_pattern: matched };
+  const data: Record<string, unknown> = { ...(envelope.data as Record<string, unknown>), matched_pattern: matched.name };
   if (typeof data.human_summary === 'string') data.human_summary = `${note} ${data.human_summary}`;
   for (const field of ['must_render_verbatim', 'markdown']) {
     if (typeof data[field] === 'string') data[field] = `${note}\n\n${data[field]}`;
@@ -156,7 +166,7 @@ export async function guardPatternArgs<T extends { pattern?: string; pattern_has
   env: EnvConfig,
   args: T,
   mode: MatchMode,
-): Promise<{ args: T; matched?: string; miss?: undefined } | { miss: PatternMiss }> {
+): Promise<{ args: T; matched?: PatternMatch; miss?: undefined } | { miss: PatternMiss }> {
   if (args.pattern_hash) {
     if (!isPatternIdentity(args.pattern_hash)) return { miss: { ok: false, reason: 'no_match', limited: false } };
     if (args.pattern && !isPatternIdentity(args.pattern)) return { args: { ...args, pattern: undefined } };

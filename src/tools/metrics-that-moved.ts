@@ -280,7 +280,7 @@ export async function executeMetricsThatMoved(
     const resolved = await resolvePatternInput(env, args.anchor, 'lookup');
     if (!resolved.ok) return patternNotMatchedEnvelope('log10x_metrics_that_moved', resolved);
     if (resolved.matched) {
-      return withMatchNote(await executeMetricsThatMoved({ ...args, anchor: resolved.matched }, env), resolved.matched);
+      return withMatchNote(await executeMetricsThatMoved({ ...args, anchor: resolved.value }, env), resolved.matched);
     }
   }
   const window = args.window ?? args.timeRange ?? '1h';
