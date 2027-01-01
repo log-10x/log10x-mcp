@@ -173,7 +173,7 @@ export async function fetchReporterPatternStats(
   // against the real metric and label is a separate change that needs verifying
   // against a live backend, not a swap of identifiers on faith.
   const named = extractPatternName(search);
-  const resolved = named ? await resolvePatternInput(env, named) : undefined;
+  const resolved = named ? await resolvePatternInput(env, named, 'exact') : undefined;
   const pattern = resolved?.ok ? resolved.value : undefined;
   if (!pattern) {
     return { note: 'pattern-scoped fidelity comparison unavailable: no pattern identity in the search expression' };

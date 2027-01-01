@@ -34,7 +34,7 @@
  * Gating: silent no-op unless BOTH of the following are set, and always in
  * read-only mode (LOG10X_MCP_READ_ONLY):
  *   - LOG10X_API_KEY (required — identifies the customer)
- *   - LOG10X_TELEMETRY_URL — push target
+ *   - LOG10X_TELEMETRY_URL: push target
  *
  * The X-10X-Auth header goes only to log10x.com and its subdomains over https.
  *

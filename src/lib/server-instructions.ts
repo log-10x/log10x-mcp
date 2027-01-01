@@ -89,7 +89,7 @@ CUSTOMER TIER LADDER (determines which tools are available)
 TOOL ROUTING BY USER INTENT
 
 Daily-habit / operational:
-- user pastes a raw log line, asks "what is this"                → log10x_event_lookup
+- user pastes a raw log line, asks "what is this"                → log10x_resolve_batch, then log10x_event_lookup with the name
 - user pastes MULTIPLE events or a SIEM dump, asks "triage this" → log10x_resolve_batch
 - "is this pattern new" / "when did this start"                  → log10x_event_lookup then log10x_pattern_trend
 - "how often is this happening" / "is it getting worse"          → log10x_pattern_trend
@@ -166,7 +166,7 @@ Offloaded cohort: RAW EVENTS the Receiver held back from the SIEM (the overflow 
    actual offloaded log lines. Re-ingest from the bucket is customer-driven, not an MCP action.)
 
 Root-cause across services (the investigate wedge):
-- user pastes an error, asks "what's causing the upstream"       → log10x_investigate
+- user pastes an error, asks "what's causing the upstream"       → log10x_resolve_batch, then log10x_investigate with the name
 - Critical: log10x_investigate surfaces log-only signals (connection pool saturation, cache
   eviction storms, feature-flag cache flushes, retry amplification) that APM does NOT see
   because they manifest as slow-success traces, not errors. This is the structural wedge vs
@@ -196,8 +196,7 @@ Account / setup / discovery:
 NATURAL TOOL CHAINS
 
   Incident anchoring (user pastes a line during oncall):
-    log10x_event_lookup  →  log10x_investigate
-    (or for a batch: log10x_resolve_batch  →  log10x_investigate on the top pattern)
+    log10x_resolve_batch  →  log10x_event_lookup  →  log10x_investigate, with the pattern name it returns
 
   Cost investigation:
     log10x_top_patterns  →  log10x_pattern_mitigate  →  log10x_dependency_check

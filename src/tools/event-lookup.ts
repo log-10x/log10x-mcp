@@ -29,10 +29,10 @@ import { wrapBackendError } from '../lib/primitive-errors.js';
 import { getOffloadStatus } from '../lib/offload-status.js';
 import { isRetrieverConfigured } from '../lib/retriever-api.js';
 import { normalizeTimeRange } from '../lib/time-range.js';
-import { guardPatternArgs } from '../lib/pattern-input.js';
+import { guardPatternArgs, patternNotMatchedEnvelope, withMatchNote } from '../lib/pattern-input.js';
 
 export const eventLookupSchema = {
-  pattern: z.string().optional().describe('Pattern name or part of one (e.g., "Payment_Gateway_Timeout"), or a raw log line, which is matched to a pattern name on this machine. Omit when passing `pattern_hash` / `tenxHash` instead.'),
+  pattern: z.string().optional().describe('Pattern name or part of one (e.g., "Payment_Gateway_Timeout" or "Gateway Timeout"). Text with spaces is compared with the environment\'s pattern names on this machine; if several names contain it, they are returned to choose from. For a raw log line use log10x_resolve_batch. Omit when passing `pattern_hash` / `tenxHash` instead.'),
   pattern_hash: z.string().optional().describe('Canonical 11-char hash seen on a SIEM / CloudWatch Logs event (e.g. "03ndjreM-sU"). Alias of `tenxHash`; both are accepted. Resolved against the 10x metrics to recover the pattern, then the normal cost/services breakdown is shown.'),
   tenxHash: z.string().optional().describe('Same as `pattern_hash`. Pass either one.'),
   service: z.string().optional().describe('Service to scope the lookup'),
@@ -103,8 +103,9 @@ export async function executeEventLookup(
   // Normalize: pattern_hash is the canonical field; tenxHash is the legacy alias.
   // Merge so downstream code only reads args.tenxHash.
   const hash = args.pattern_hash ?? args.tenxHash;
-  const guarded = await guardPatternArgs('log10x_event_lookup', env, { ...args, pattern_hash: hash });
-  if (guarded.refusal) return guarded.refusal;
+  const guarded = await guardPatternArgs(env, { ...args, pattern_hash: hash }, 'lookup');
+  if (guarded.miss) return patternNotMatchedEnvelope('log10x_event_lookup', guarded.miss);
+  if (guarded.matched) return withMatchNote(await executeEventLookup(guarded.args, env), guarded.matched);
   const argsNormalized = { ...guarded.args, tenxHash: hash };
   const telemetry = newChassisTelemetry();
   const sumOut: { data?: EventLookupSummary; nextActions?: NextAction[] } = {};

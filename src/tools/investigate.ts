@@ -28,7 +28,7 @@ import { iQueryInstant, QUERY_BUDGET } from '../lib/interactive-query.js';
 import * as pql from '../lib/promql.js';
 import { LABELS } from '../lib/promql.js';
 import { parsePrometheusValue } from '../lib/cost.js';
-import { patternNotMatchedEnvelope, resolvePatternInput } from '../lib/pattern-input.js';
+import { isPatternOrServiceName, patternNotMatchedEnvelope, resolvePatternInput, withMatchNote } from '../lib/pattern-input.js';
 import { resolveMetricsEnv } from '../lib/resolve-env.js';
 import { DEFAULT_THRESHOLDS } from '../lib/thresholds.js';
 import { classifyTrajectory, runDriftCorrelation } from '../lib/drift.js';
@@ -112,7 +112,7 @@ function resolvePatternDescriptor(
 export const investigateSchema = {
   starting_point: z
     .string()
-    .describe('The user\'s target, verbatim. Can be a raw log line (matched to a pattern name on this machine), a pattern identity (symbolMessage or tenx_hash), a service name, or the literal string "environment"/"all"/"audit". The tool detects the mode automatically.'),
+    .describe('The user\'s target, verbatim. Can be a pattern name or part of one (text with spaces is compared with the known names on this machine), a pattern identity (symbolMessage or tenx_hash), a service name, or the literal string "environment"/"all"/"audit". The tool detects the mode automatically.'),
   window: z
     .string()
     .optional()
@@ -432,9 +432,14 @@ export async function executeInvestigate(
   },
   env: EnvConfig
 ): Promise<StructuredOutput> {
-  const resolved = await resolvePatternInput(env, args.starting_point, [LABELS.service]);
-  if (!resolved.ok) return patternNotMatchedEnvelope('log10x_investigate', resolved.reason);
-  args = { ...args, starting_point: resolved.value };
+  // One word is a pattern or a service and is queried as given.
+  if (!isPatternOrServiceName(args.starting_point)) {
+    const resolved = await resolvePatternInput(env, args.starting_point, 'lookup');
+    if (!resolved.ok) return patternNotMatchedEnvelope('log10x_investigate', resolved);
+    if (resolved.matched) {
+      return withMatchNote(await executeInvestigate({ ...args, starting_point: resolved.matched }, env), resolved.matched);
+    }
+  }
   const startedAt = Date.now();
   const thresholdBasis = detectThresholdBasis();
   const { wrapBackendError } = await import('../lib/primitive-errors.js');
@@ -980,7 +985,7 @@ async function executeInvestigateInner(
           `**Result**: Could not resolve "${args.starting_point}" to a known pattern or service.`,
           '',
           '**Supported inputs**:',
-          '- A raw log line (matched to a known pattern name on this machine)',
+          '- Part of a pattern name (compared with the known names on this machine)',
           '- A pattern identity (symbolMessage / pattern_hash: 11-char base64url)',
           '- A service name',
           '- The literal string `"environment"`, `"all"`, or `"audit"` for an env-wide sweep',
@@ -1464,7 +1469,7 @@ async function resolveAnchor(
   // unrelated patterns with substring hits. Caught live on otel-demo: the
   // `product-reviews` input was being routed to the `llm` service because the
   // llm patterns contain "product_reviews" in their body text.
-  if (/^~?[A-Za-z0-9_-]+$/.test(sp)) {
+  if (isPatternOrServiceName(sp)) {
     // Try as pattern first.
     //
     // Probe window = the user's investigation window. Previously hardcoded to

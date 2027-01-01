@@ -20,7 +20,7 @@ import { iQueryRange, QUERY_BUDGET } from '../lib/interactive-query.js';
 import { boundedFanout, withTimeout } from '../lib/concurrency.js';
 import { resolveBackend, customerMetricsNotConfiguredMessage, formatDetectionTrace } from '../lib/customer-metrics.js';
 import { buildNotConfiguredEnvelope } from '../lib/not-configured.js';
-import { patternNotMatchedEnvelope, resolvePatternInput } from '../lib/pattern-input.js';
+import { patternNotMatchedEnvelope, resolvePatternInput, withMatchNote } from '../lib/pattern-input.js';
 import { resolveMetricsEnv } from '../lib/resolve-env.js';
 import { buildPatternAnchorRateQuery } from '../lib/anchor-promql.js';
 import { parseTimeframe } from '../lib/format.js';
@@ -221,9 +221,11 @@ export async function executeRankByShapeSimilarity(
   env: EnvConfig,
 ): Promise<StructuredOutput> {
   if (args.anchor_type === 'log10x_pattern') {
-    const resolved = await resolvePatternInput(env, args.anchor);
-    if (!resolved.ok) return patternNotMatchedEnvelope('log10x_rank_by_shape_similarity', resolved.reason);
-    args = { ...args, anchor: resolved.value };
+    const resolved = await resolvePatternInput(env, args.anchor, 'lookup');
+    if (!resolved.ok) return patternNotMatchedEnvelope('log10x_rank_by_shape_similarity', resolved);
+    if (resolved.matched) {
+      return withMatchNote(await executeRankByShapeSimilarity({ ...args, anchor: resolved.matched }, env), resolved.matched);
+    }
   }
   const window = args.window ?? args.timeRange ?? '1h';
   const stepStr = args.step ?? '30s';

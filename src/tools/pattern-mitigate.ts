@@ -43,7 +43,7 @@ import { resolveSiemSelection } from '../lib/siem/resolve.js';
 import { describeCompactReadback } from '../lib/cost.js';
 import { getConnector } from '../lib/siem/index.js';
 import { probeReceiverInPath, eventHasTenxHash } from '../lib/receiver-probe.js';
-import { guardPatternArgs } from '../lib/pattern-input.js';
+import { guardPatternArgs, patternNotMatchedEnvelope, withMatchNote } from '../lib/pattern-input.js';
 import { resolvePatternRefInMetrics } from '../lib/resolve-pattern-hash.js';
 import {
   buildChassisEnvelope,
@@ -555,8 +555,9 @@ export async function executePatternMitigate(args: PatternMitigateArgs): Promise
   const envs = await loadEnvironments().catch(() => undefined);
   const env = envs?.default ?? envs?.lastUsed;
   if (env) {
-    const guarded = await guardPatternArgs('log10x_pattern_mitigate', env, args);
-    if (guarded.refusal) return guarded.refusal;
+    const guarded = await guardPatternArgs(env, args, 'exact');
+    if (guarded.miss) return patternNotMatchedEnvelope('log10x_pattern_mitigate', guarded.miss);
+    if (guarded.matched) return withMatchNote(await executePatternMitigate(guarded.args), guarded.matched);
     args = guarded.args;
   }
 

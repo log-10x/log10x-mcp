@@ -47,7 +47,7 @@ import {
 } from '../lib/chassis-envelope.js';
 import { oneLine } from '../lib/siem/sample.js';
 import { resolvePatternHashFromMetrics } from '../lib/resolve-pattern-hash.js';
-import { guardPatternArgs, isPatternIdentity } from '../lib/pattern-input.js';
+import { guardPatternArgs, isPatternIdentity, patternNotMatchedEnvelope, withMatchNote } from '../lib/pattern-input.js';
 import { resolveVolumeLens, volumeLensDisclosure, type VolumeLensResolution } from '../lib/volume-lens.js';
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
@@ -583,8 +583,9 @@ export async function executePatternDetail(args: {
     });
   }
 
-  const guarded = await guardPatternArgs('log10x_pattern_detail', env, args);
-  if (guarded.refusal) return guarded.refusal;
+  const guarded = await guardPatternArgs(env, args, 'lookup');
+  if (guarded.miss) return patternNotMatchedEnvelope('log10x_pattern_detail', guarded.miss);
+  if (guarded.matched) return withMatchNote(await executePatternDetail(guarded.args), guarded.matched);
   args = guarded.args;
 
   // Resolve hash: prefer the explicit pattern_hash; fall back to name → hash

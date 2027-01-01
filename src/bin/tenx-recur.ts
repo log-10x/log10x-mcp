@@ -23,7 +23,7 @@
  *   LOG10X_CUSTOMER_METRICS_TYPE — backend type (see customer-metrics.ts)
  *   LOG10X_CUSTOMER_METRICS_AUTH — auth credential
  *   LOG10X_GITOPS_REPO_PATH    — local path to the cloned gitops repo
- *   LOG10X_MCP_READ_ONLY       — true: exit without changing anything
+ *   LOG10X_MCP_READ_ONLY       true: exit without changing anything
  *   LOG10X_RETRY_BASE_MS       — retry base delay in ms (default 250)
  *
  * The policy's config_plane.repo may also be an S3 prefix (s3://bucket/prefix)

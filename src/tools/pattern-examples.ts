@@ -31,7 +31,7 @@ import { fmtCount, normalizePattern } from '../lib/format.js';
 import { renderNextActions, type NextAction } from '../lib/next-actions.js';
 import { tenxHash } from '../lib/pattern-hash.js';
 import { resolvePatternHashFromMetrics } from '../lib/resolve-pattern-hash.js';
-import { guardPatternArgs } from '../lib/pattern-input.js';
+import { guardPatternArgs, patternNotMatchedEnvelope, withMatchNote } from '../lib/pattern-input.js';
 import { agentOnly } from '../lib/agent-only.js';
 import {
   buildChassisEnvelope,
@@ -212,9 +212,9 @@ interface PatternExamplesSummary {
   probe_notes: string[];
 }
 
-/** A pasted line has spaces and punctuation; a pattern name has neither. */
+/** A pasted line has quotes or braces, or spaces with punctuation; a pattern name has neither. */
 function isRawLogLine(input: string): boolean {
-  return /\s/.test(input) && /["'{}:/]/.test(input);
+  return /["'{}]/.test(input) || (/\s/.test(input) && /[:/]/.test(input));
 }
 
 export async function executePatternExamples(
@@ -236,9 +236,15 @@ export async function executePatternExamples(
   // the pattern.
   // A pasted line is resolved by the local engine and sends no metrics query.
   const pastedLine = rawArgs.pattern !== undefined && isRawLogLine(rawArgs.pattern);
-  const guarded = await guardPatternArgs('log10x_pattern_examples', env, pastedLine ? { ...rawArgs, pattern: undefined } : rawArgs);
-  if (guarded.refusal) return guarded.refusal;
-  if (!pastedLine) rawArgs = guarded.args;
+  const guarded = await guardPatternArgs(env, pastedLine ? { ...rawArgs, pattern: undefined } : rawArgs, 'lookup');
+  // Words that match no name still search the log analyzer, without a metrics query.
+  const wordsOnly = guarded.miss !== undefined && guarded.miss.reason !== 'ambiguous' &&
+    !rawArgs.pattern_hash && !pastedLine;
+  if (guarded.miss && !wordsOnly) return patternNotMatchedEnvelope('log10x_pattern_examples', guarded.miss);
+  if (!guarded.miss) {
+    if (guarded.matched) return withMatchNote(await executePatternExamples(guarded.args, env), guarded.matched);
+    if (!pastedLine) rawArgs = guarded.args;
+  }
   let resolvedArgs: PatternExamplesArgs = rawArgs;
   let hashResolutionNote: string | undefined;
   if (rawArgs.pattern_hash && !rawArgs.pattern) {
@@ -282,7 +288,7 @@ export async function executePatternExamples(
   }
 
   const sumOut: { data?: PatternExamplesSummary } = {};
-  const md = await executePatternExamplesInner(resolvedArgs, env, sumOut);
+  const md = await executePatternExamplesInner(resolvedArgs, env, sumOut, wordsOnly);
   // The inner drove SIEM queries. Record one query for the probe pass.
   recordQuery(chassisTelemetry);
 
@@ -307,7 +313,7 @@ export async function executePatternExamples(
       },
       telemetry: chassisTelemetry,
       scope: { window: rawArgs.timeRange ?? '1h', window_basis: 'explicit' },
-      contextPayload: pastedLine ? {} : { pattern_ref: rawArgs.pattern },
+      contextPayload: pastedLine || wordsOnly ? {} : { pattern_ref: rawArgs.pattern },
       warnings: [`Original headline: ${headline}`],
       // Pattern volume figures always come from TSDB regardless of whether
       // the SIEM probe succeeded. Pass bytes_source so error envelopes carry
@@ -591,6 +597,7 @@ async function executePatternExamplesInner(
   rawArgs: PatternExamplesArgs,
   env: EnvConfig,
   sumOut?: { data?: PatternExamplesSummary },
+  wordsOnly = false,
 ): Promise<string> {
   // Defensive defaults — match patternExamplesSchema. Tools dispatched
   // outside the MCP-SDK Zod boundary (chains, scripts, harness) can
@@ -673,8 +680,9 @@ async function executePatternExamplesInner(
       ]);
     }
   } else {
-    canonicalPattern = normalizePattern(args.pattern);
-    probeTokenSource = canonicalPattern; // tokens come from underscore-split below
+    probeTokenSource = normalizePattern(args.pattern); // tokens come from underscore-split below
+    // Words that are not a known name keep their spaces, so no later call takes them for a name.
+    canonicalPattern = wordsOnly ? args.pattern.trim() : probeTokenSource;
   }
 
   // ── 3. Build per-vendor probe query ────────────────────────────────
@@ -692,12 +700,12 @@ async function executePatternExamplesInner(
     const all = Array.from(contentTokens(probeTokenSource)).filter((t) => t.length >= 3);
     tokens = all.sort((a, b) => b.length - a.length).slice(0, 10);
   } else {
-    const rawTokens = canonicalPattern.split('_').filter((t) => t.length >= 2);
+    const rawTokens = probeTokenSource.split('_').filter((t) => t.length >= 2);
     tokens = Array.from(new Set(rawTokens));
   }
   if (tokens.length === 0) {
     return graceful('Pattern Examples: pattern has no usable tokens', [
-      `The pattern \`${canonicalPattern}\` produced no tokens after normalization. Pass a real Symbol Message or pasted log line.`,
+      `The ${wordsOnly ? 'input' : `pattern \`${canonicalPattern}\``} produced no tokens after normalization. Pass a real Symbol Message or pasted log line.`,
     ]);
   }
   const vendorQuery = buildVendorQuery(vendor, tokens, args.service, args.severity);
@@ -728,7 +736,7 @@ async function executePatternExamplesInner(
   // wrote to the SIEM) — falls back to the local pattern-name hash only
   // if the metrics don't carry this pattern. For pasted raw lines the
   // hash isn't a reliable probe key, so stay on content tokens.
-  const hashKey = looksLikeRawLogLine
+  const hashKey = looksLikeRawLogLine || wordsOnly
     ? undefined
     : (await resolvePatternHashFromMetrics(env, canonicalPattern)) ?? tenxHash(canonicalPattern);
   const hashQuery = hashKey
@@ -753,7 +761,7 @@ async function executePatternExamplesInner(
   if (probe.events.length === 0) {
     const lines: string[] = [
       `No events matched the probe in the ${args.timeRange} window on ${vendor}.`,
-      ...(looksLikeRawLogLine ? [] : [`Query used: \`${probe.metadata.queryUsed || vendorQuery}\``]),
+      ...(looksLikeRawLogLine || wordsOnly ? [] : [`Query used: \`${probe.metadata.queryUsed || vendorQuery}\``]),
     ];
     // Surface connector-level notes — rate limits, auth issues, partial
     // failures — so the agent can distinguish "no matching events" from
@@ -1109,7 +1117,7 @@ async function executePatternExamplesInner(
   }
 
   // ── 8. Structured NEXT_ACTIONS ─────────────────────────────────────
-  const nextActions: NextAction[] = [
+  const nextActions: NextAction[] = wordsOnly ? [] : [
     {
       tool: 'log10x_dependency_check',
       args: { pattern: canonicalPattern },
@@ -1122,7 +1130,7 @@ async function executePatternExamplesInner(
     },
   ];
   // If multi-line, point at retriever_query for full-trace history.
-  if (isMultiLine) {
+  if (isMultiLine && !wordsOnly) {
     nextActions.push({
       tool: 'log10x_retriever_query',
       args: { pattern: canonicalPattern, from: 'now-7d', to: 'now', limit: 50 },

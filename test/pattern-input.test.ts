@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { loadEnvironments, type EnvConfig } from '../src/lib/environments.js';
-import { isPatternIdentity, matchPatternName } from '../src/lib/pattern-input.js';
+import { isPatternIdentity, isPatternOrServiceName, matchPatternNames } from '../src/lib/pattern-input.js';
 import { fetchReporterPatternStats } from '../src/lib/retriever-fidelity.js';
 import { executeBackfillMetric } from '../src/tools/backfill-metric.js';
 import { executeDependencyCheck } from '../src/tools/dependency-check.js';
@@ -24,22 +24,30 @@ import { executeTrend } from '../src/tools/trend.js';
 
 const METRICS = 'http://metrics.test:9090';
 const KNOWN = 'Payment_Gateway_Timeout_order';
+const PARTIAL = 'Gateway Timeout';
+const DATABASE = 'Failed_to_connect_to_database';
+const OPPOSITE = 'Failed to disconnect from database';
+const JSON_LINE = '{"level":"error","zebrafish":"RAW-SENTINEL-1234","walnut":"quokka/marzipan"}';
 const LINE = '2026-12-30T10:11:12Z ERROR "zebrafish" walnut: RAW-SENTINEL-1234 {quokka} /marzipan';
 const WORDS = ['RAW-SENTINEL-1234', 'SENTINEL', '1234', 'zebrafish', 'walnut', 'quokka', 'marzipan'];
-const MATCHING_LINE = '2026-12-30T10:11:12Z ERROR Payment Gateway Timeout order=981723';
+const WORDS_ONLY = 'zebrafish walnut RAW-SENTINEL-1234 quokka marzipan';
 
-const ENV_KEYS = ['HOME', 'LOG10X_METRICS_BACKEND_KIND', 'LOG10X_METRICS_URL', 'LOG10X_API_KEY', 'LOG10X_CUSTOMER_METRICS_URL', 'ELASTIC_URL'];
+const ENV_KEYS = ['HOME', 'LOG10X_METRICS_BACKEND_KIND', 'LOG10X_METRICS_URL', 'LOG10X_API_KEY', 'LOG10X_CUSTOMER_METRICS_URL', 'ELASTIC_URL',
+  '__SAVE_LOG10X_RETRIEVER_URL__', '__SAVE_LOG10X_RETRIEVER_BUCKET__'];
 const saved = Object.fromEntries(ENV_KEYS.map((k) => [k, process.env[k]]));
 const realFetch = globalThis.fetch;
 const home = mkdtempSync(join(tmpdir(), 'pattern-input-'));
 /** An empty Elasticsearch, so the pattern_examples search completes. */
-const siem = createServer((_req, res) => {
+let siemBodies = '';
+const siem = createServer((req, res) => {
+  req.on('data', (d) => (siemBodies += d));
   res.setHeader('content-type', 'application/json');
   res.setHeader('x-elastic-product', 'Elasticsearch');
   res.end(JSON.stringify({ hits: { total: { value: 0 }, hits: [] } }));
 });
 let sent: string[] = [];
 let namesFail = false;
+let names: string[] = [];
 let env: EnvConfig;
 
 before(async () => {
@@ -48,16 +56,18 @@ before(async () => {
   process.env.LOG10X_METRICS_URL = METRICS;
   process.env.LOG10X_CUSTOMER_METRICS_URL = METRICS;
   await new Promise<void>((r) => siem.listen(0, '127.0.0.1', r));
+  process.env.__SAVE_LOG10X_RETRIEVER_URL__ = 'http://retriever.test:8080';
+  process.env.__SAVE_LOG10X_RETRIEVER_BUCKET__ = 'example-bucket';
   delete process.env.LOG10X_API_KEY;
   globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
     const req = new Request(input, init);
     const headers = JSON.stringify([...req.headers]);
     const body = await req.text();
     sent.push(`${decodeURIComponent(req.url.replace(/\+/g, ' '))}\n${headers}\n${decodeURIComponent(body.replace(/\+/g, ' '))}`);
-    const names = req.url.includes('/label/');
-    if (names && namesFail) return new Response('down', { status: 503 });
-    const data = names
-      ? (req.url.includes('message_pattern') ? [KNOWN, 'Cart_item_added'] : ['payment-service'])
+    const listing = req.url.includes('/label/');
+    if (listing && namesFail) return new Response('down', { status: 503 });
+    const data = listing
+      ? (req.url.includes('message_pattern') ? names : [])
       : { resultType: 'vector', result: [] };
     return new Response(JSON.stringify({ status: 'success', data }), { headers: { 'content-type': 'application/json' } });
   }) as typeof fetch;
@@ -78,7 +88,9 @@ after(() => {
 
 beforeEach(() => {
   sent = [];
+  siemBodies = '';
   namesFail = false;
+  names = [KNOWN, 'Cart_item_added', DATABASE];
 });
 
 const anchor = (text: string) => ({ anchor_type: 'log10x_pattern' as const, anchor: text, candidates: ['http_requests_total'], timeRange: '1h' });
@@ -118,35 +130,106 @@ function assertNoWords(text: string, where: string): void {
   for (const w of WORDS) assert.ok(!text.toLowerCase().includes(w.toLowerCase()), `${where} carries "${w}"`);
 }
 
+const LOOKUP = TOOLS.map(([n]) => n).filter((n) =>
+  !['pattern_mitigate', 'dependency_check', 'backfill_metric', 'retriever fidelity'].includes(n));
+const EXACT = ['pattern_mitigate', 'dependency_check', 'backfill_metric'];
+const tool = (name: string) => TOOLS.find(([n]) => n === name)![1];
+const queries = () => sent.filter((s) => !s.includes('/label/'));
+
 for (const [name, call] of TOOLS) {
-  test(`${name}: an unmatched line never reaches the metrics backend`, async () => {
-    for (const text of [LINE, 'zebrafish walnut RAW-SENTINEL-1234 quokka marzipan']) {
+  test(`${name}: unmatched text never reaches the metrics backend`, async () => {
+    for (const text of [LINE, WORDS_ONLY, JSON_LINE]) {
       const reply = await run(() => call(text));
       assertNoWords(sent.join('\n'), `${name} request`);
       assertNoWords(reply, `${name} reply`);
     }
+    assert.ok(sent.some((s) => s.includes('/label/message_pattern/')), `${name} did not reach the name check`);
     namesFail = true;
-    await run(() => call(LINE));
+    await run(() => call(WORDS_ONLY));
     assertNoWords(sent.join('\n'), `${name} request with names unavailable`);
   });
 
-  test(`${name}: a known name is queried as given`, async () => {
-    await run(() => call(KNOWN));
-    if (name === 'backfill_metric') return; // needs a retriever before any query
-    assert.ok(sent.some((s) => s.includes(KNOWN)), `${name} sent no query for the name`);
+  test(`${name}: a known name is queried as given, with no match note`, async () => {
+    const reply = await run(() => call(KNOWN));
+    assert.doesNotMatch(reply, /Matched to pattern/);
     assert.ok(!sent.some((s) => s.includes('/label/message_pattern/')), `${name} listed names for a name`);
+    if (name !== 'backfill_metric') assert.ok(sent.some((s) => s.includes(KNOWN)), `${name} sent no query for the name`);
+  });
+
+  test(`${name}: text with the opposite meaning is not matched`, async () => {
+    const reply = await run(() => call(OPPOSITE));
+    assert.ok(!sent.some((s) => s.includes('Failed')), sent.join('\n'));
+    assert.ok(!reply.includes(DATABASE), reply);
   });
 }
 
-for (const name of ['event_lookup', 'investigate', 'pattern_trend', 'pattern_detail', 'metrics_that_moved']) {
-  test(`${name}: a line that matches a known name queries that name only`, async () => {
-    const call = TOOLS.find(([n]) => n === name)![1];
-    await run(() => call(MATCHING_LINE));
-    const queries = sent.filter((s) => !s.includes('/label/'));
-    assert.ok(queries.some((s) => s.includes(KNOWN)), sent.join('\n'));
-    assert.ok(!sent.some((s) => s.includes('981723') || s.includes('Payment Gateway')));
+for (const name of [...LOOKUP, ...EXACT]) {
+  test(`${name}: the display form is matched, and the reply says so`, async () => {
+    const reply = await run(() => tool(name)(KNOWN.replace(/_/g, ' ')));
+    if (name === 'backfill_metric') {
+      assert.ok(reply.includes(KNOWN), reply); // the archive search refuses any name, by that name
+      return;
+    }
+    assert.ok(queries().some((s) => s.includes(KNOWN)), sent.join('\n'));
+    assert.ok(reply.includes(`Matched to pattern ${KNOWN}.`), reply);
+    assert.ok(reply.includes(`"matched_pattern":"${KNOWN}"`), reply);
   });
 }
+
+for (const name of LOOKUP) {
+  test(`${name}: part of one name is matched; part of several returns them`, async () => {
+    const reply = await run(() => tool(name)(PARTIAL));
+    assert.ok(queries().some((s) => s.includes(KNOWN)), sent.join('\n'));
+    assert.ok(reply.includes(`Matched to pattern ${KNOWN}.`), reply);
+
+    names = [KNOWN, 'Gateway_Timeout_retry'];
+    sent = [];
+    const several = await run(() => tool(name)(PARTIAL));
+    assert.deepEqual(queries(), []);
+    assert.ok(several.includes(`"candidate_patterns":["Gateway_Timeout_retry","${KNOWN}"]`), several);
+  });
+}
+
+for (const name of EXACT) {
+  test(`${name}: part of a name is not matched`, async () => {
+    const reply = await run(() => tool(name)(PARTIAL));
+    assert.match(reply, /anchor_not_found/);
+    assert.deepEqual(queries(), []);
+  });
+}
+
+test('event_lookup: a partial name with spaces finds the pattern', async () => {
+  names = ['Charge_request_received_amount_currency_userId'];
+  const reply = await run(() => executeEventLookup({ pattern: 'Charge request' }, env));
+  assert.match(reply, /Matched to pattern Charge_request_received_amount_currency_userId\./);
+});
+
+test('investigate: a service name is queried as given, even when a pattern looks like it', async () => {
+  names = ['payment_service_started'];
+  for (const service of ['payment-service', 'Acme.Web.Api', 'team/checkout']) {
+    for (const fail of [false, true]) {
+      sent = [];
+      namesFail = fail;
+      const reply = await run(() => tool('investigate')(service));
+      assert.ok(queries().some((s) => s.includes(`tenx_user_service="${service}"`)), sent.join('\n'));
+      assert.doesNotMatch(reply, /payment_service_started|Matched to pattern/);
+    }
+  }
+});
+
+test('a valid hash is used and the text beside it is not sent', async () => {
+  const both = { pattern_hash: 'AAAbbb111cc', pattern: WORDS_ONLY };
+  for (const call of [
+    () => executeEventLookup(both, env),
+    () => executeTrend({ ...both, timeRange: '1h' }, env),
+    () => executePatternDetail({ ...both, include_samples: false }),
+  ]) {
+    sent = [];
+    await run(call);
+    assert.ok(sent.some((s) => s.includes('AAAbbb111cc')), sent.join('\n'));
+    assertNoWords(sent.join('\n'), 'request');
+  }
+});
 
 test('free text in a hash argument is not sent', async () => {
   await run(() => executeEventLookup({ pattern_hash: LINE }, env));
@@ -156,26 +239,35 @@ test('free text in a hash argument is not sent', async () => {
   assertNoWords(sent.join('\n'), 'hash request');
 });
 
-test('a refused line points to log10x_resolve_batch', async () => {
+test('pattern_examples: unmatched words still search the log analyzer', async () => {
+  await run(() => tool('pattern_examples')(WORDS_ONLY));
+  for (const w of ['zebrafish', 'walnut', 'quokka']) assert.ok(siemBodies.includes(w), siemBodies);
+  assert.deepEqual(queries(), []);
+});
+
+test('a refused text points to log10x_resolve_batch, and a short list of names is disclosed', async () => {
   const reply = await run(() => executeEventLookup({ pattern: LINE }, env));
   assert.match(reply, /anchor_not_found/);
   assert.match(reply, /log10x_resolve_batch/);
+  assert.doesNotMatch(reply, /only recent patterns/);
+  for (const kind of ['datadog', 'log10x_demo', 'elastic_metrics']) {
+    const limited = { ...env, metricsBackend: { kind, endpoint: METRICS, listLabelValues: async () => names } } as unknown as EnvConfig;
+    assert.match(await run(() => executeEventLookup({ pattern: LINE }, limited)), /covers only recent patterns: for another one, pass the exact pattern name or hash/);
+  }
 });
 
-test('investigate accepts a hyphenated service name the backend knows', async () => {
-  await run(() => executeInvestigate({ starting_point: 'payment-service', depth: 'shallow', use_bytes: false } as any, env));
-  assert.ok(sent.some((s) => !s.includes('/label/') && s.includes('payment-service')));
+test('identity and service shapes', () => {
+  for (const s of [KNOWN, 'kafka', 'Ab3-_9xYz01', 'template_Ab3-_9xYz01']) assert.ok(isPatternIdentity(s), s);
+  for (const s of ['two words', 'payment-service', 'a{b}', 'a.b', '~abc', '']) assert.ok(!isPatternIdentity(s), s);
+  for (const s of ['payment-service', 'Acme.Web.Api', 'team/checkout', 'a'.repeat(120)]) assert.ok(isPatternOrServiceName(s), s);
+  for (const s of ['two words', JSON_LINE, 'a=b', 'a:b', `a-${'b'.repeat(100)}`]) assert.ok(!isPatternOrServiceName(s), s);
 });
 
-test('names and hashes are identities; other text is not', () => {
-  for (const s of [KNOWN, 'kafka', 'Ab3-_9xYz01']) assert.ok(isPatternIdentity(s), s);
-  for (const s of ['two words', 'payment-service', 'a{b}', '']) assert.ok(!isPatternIdentity(s), s);
-});
-
-test('matchPatternName: exact, display form, token overlap, tie, no match', () => {
-  const names = ['Payment_Gateway_Timeout', 'Cart_item_added', 'disk_full_node_a1', 'disk_full_node_b1'];
-  assert.equal(matchPatternName('Payment Gateway Timeout', names), 'Payment_Gateway_Timeout');
-  assert.equal(matchPatternName('ERROR payment gateway timeout id=42', names), 'Payment_Gateway_Timeout');
-  assert.equal(matchPatternName('disk full node', names), undefined);
-  assert.equal(matchPatternName(LINE, names), undefined);
+test('matchPatternNames: exact, display form, whole words, case', () => {
+  const all = ['Payment_Gateway_Timeout', 'login ok $', 'disconnect_to_database'];
+  assert.deepEqual(matchPatternNames('login ok $', all, 'exact'), ['login ok $']);
+  assert.deepEqual(matchPatternNames('Payment Gateway_Timeout', all, 'exact'), ['Payment_Gateway_Timeout']);
+  assert.deepEqual(matchPatternNames('payment gateway timeout', all, 'lookup'), []);
+  assert.deepEqual(matchPatternNames('connect to database', all, 'lookup'), []);
+  assert.deepEqual(matchPatternNames(' _ ', all, 'lookup'), []);
 });

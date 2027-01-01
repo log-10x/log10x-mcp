@@ -36,7 +36,7 @@ import { buildEnvelope, type StructuredOutput } from '../lib/output-types.js';
 import { wrapBackendError } from '../lib/primitive-errors.js';
 import { newChassisTelemetry, buildChassisErrorEnvelope } from '../lib/chassis-envelope.js';
 import { requireWriteAccess } from '../lib/read-only-guard.js';
-import { guardPatternArgs } from '../lib/pattern-input.js';
+import { guardPatternArgs, patternNotMatchedEnvelope, withMatchNote } from '../lib/pattern-input.js';
 
 export const backfillMetricSchema = {
   pattern: z
@@ -147,8 +147,9 @@ export async function executeBackfillMetric(
     // branches on data.status, matching retriever_query and the framework.
     return buildNotConfiguredEnvelope({ tool: 'log10x_backfill_metric', kind: 'retriever', remediation: md });
   }
-  const guarded = await guardPatternArgs('log10x_backfill_metric', env, args);
-  if (guarded.refusal) return guarded.refusal;
+  const guarded = await guardPatternArgs(env, args, 'exact');
+  if (guarded.miss) return patternNotMatchedEnvelope('log10x_backfill_metric', guarded.miss);
+  if (guarded.matched) return withMatchNote(await executeBackfillMetric(guarded.args, env), guarded.matched);
   args = guarded.args;
   const sumOut: { data?: BackfillMetricSummary } = {};
   let innerMd: string;

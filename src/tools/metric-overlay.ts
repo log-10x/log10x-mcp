@@ -35,7 +35,7 @@ import { iQueryInstant, iQueryRange, QUERY_BUDGET } from '../lib/interactive-que
 import { withTimeout } from '../lib/concurrency.js';
 import { resolveBackend, customerMetricsNotConfiguredMessage, formatDetectionTrace } from '../lib/customer-metrics.js';
 import { buildNotConfiguredEnvelope } from '../lib/not-configured.js';
-import { patternNotMatchedEnvelope, resolvePatternInput } from '../lib/pattern-input.js';
+import { patternNotMatchedEnvelope, resolvePatternInput, withMatchNote } from '../lib/pattern-input.js';
 import { resolveMetricsEnv } from '../lib/resolve-env.js';
 import { LABELS } from '../lib/promql.js';
 import { parseTimeframe } from '../lib/format.js';
@@ -174,9 +174,11 @@ export async function executeMetricOverlay(
   env: EnvConfig,
 ): Promise<StructuredOutput> {
   if (argsInput.anchor_type === 'log10x_pattern') {
-    const resolved = await resolvePatternInput(env, argsInput.anchor);
-    if (!resolved.ok) return patternNotMatchedEnvelope('log10x_metric_overlay', resolved.reason);
-    argsInput = { ...argsInput, anchor: resolved.value };
+    const resolved = await resolvePatternInput(env, argsInput.anchor, 'lookup');
+    if (!resolved.ok) return patternNotMatchedEnvelope('log10x_metric_overlay', resolved);
+    if (resolved.matched) {
+      return withMatchNote(await executeMetricOverlay({ ...argsInput, anchor: resolved.matched }, env), resolved.matched);
+    }
   }
   let candidateNormalized = argsInput.candidate ?? argsInput.candidates?.[0];
   // Track whether the candidate was auto-sourced from the anchor's top

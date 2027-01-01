@@ -43,7 +43,7 @@ import {
 import type { SiemId } from '../lib/siem/pricing.js';
 import { newChassisTelemetry, recordQuery, buildChassisEnvelope, buildChassisErrorEnvelope } from '../lib/chassis-envelope.js';
 import { loadEnvironments } from '../lib/environments.js';
-import { guardPatternArgs } from '../lib/pattern-input.js';
+import { guardPatternArgs, patternNotMatchedEnvelope, withMatchNote } from '../lib/pattern-input.js';
 import { resolvePatternHashFromMetrics } from '../lib/resolve-pattern-hash.js';
 
 export const dependencyCheckSchema = {
@@ -159,8 +159,9 @@ export async function executeDependencyCheck(args: DependencyCheckArgs): Promise
   const envs = await loadEnvironments().catch(() => undefined);
   const env = envs?.default ?? envs?.lastUsed;
   if (env) {
-    const guarded = await guardPatternArgs('log10x_dependency_check', env, args);
-    if (guarded.refusal) return guarded.refusal;
+    const guarded = await guardPatternArgs(env, args, 'exact');
+    if (guarded.miss) return patternNotMatchedEnvelope('log10x_dependency_check', guarded.miss);
+    if (guarded.matched) return withMatchNote(await executeDependencyCheck(guarded.args), guarded.matched);
     args = guarded.args;
   }
 
