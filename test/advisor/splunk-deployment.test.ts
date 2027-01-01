@@ -521,7 +521,7 @@ test('the token check is one block with a request for each index, on every deplo
         // With no compact index named, the first request of Fluent Bit and Fluentd goes to the token's default index.
         const first = compactIndex ?? (forwarder === 'otel-collector' ? '<compact index>' : undefined);
         assert.deepEqual(requests.map((c) => (JSON.parse(/ -d '(.*)'$/.exec(c)![1]) as { index?: string }).index), [first, 'tenx_dml']);
-        assert.match(block.at(-1)!, /^# {4}.*, so continue once each answer is Success\.$/);
+        assert.match(block.at(-1)!, /^# {4}Continue once each answer is Success\.$/);
       }
     }
   }
@@ -537,8 +537,8 @@ test('per-host plans: compact events carry the source of the log, so the raw sea
       const raw = `index=* NOT tenx_sourcetype=* source="${log}"`;
       assert.ok(search.includes(raw), search);
       const returned = parts.teardown.find((s) => s.title === 'Return the log file to the Universal Forwarder')!.rationale;
-      assert.ok(returned.includes(`\`| tstats count where ${raw}\``), returned);
-      assert.ok(returned.includes(`The monitor resumes \`${log}\` where it stopped`), returned);
+      assert.equal(returned.includes(`\`| tstats count where ${raw}\``), route === 'file-relay', returned);
+      assert.equal(returned.includes(`The monitor resumes \`${log}\` where it stopped`), route === 'file-relay', returned);
       assert.doesNotMatch(returned, /\bmay\b/);
       const inputs = parts.install.flatMap((s) => s.files ?? []).find((f) => f.path.endsWith('inputs.conf'))!.contents;
       assert.match(inputs, /^_meta = tenx_sourcetype::\S+$/m);
@@ -551,12 +551,12 @@ test('per-host plans: compact events carry the source of the log, so the raw sea
 
 // The first half of the SHA-256 of the Splunk steps, with `handActions` left out.
 const HOST_STEPS: Array<[ForwarderKind, string | undefined, string]> = [
-  ['fluentbit', 'app_compact', '6476b143d1fd12b8'],
-  ['fluentbit', undefined, 'b9260af6bd96ba06'],
-  ['fluentd', 'app_compact', 'b69da87a2f9ee685'],
-  ['fluentd', undefined, '2e5e7255b589fb0b'],
-  ['otel-collector', 'app_compact', '7ceb1df439e11717'],
-  ['otel-collector', undefined, 'f4a63ce8fbba3708'],
+  ['fluentbit', 'app_compact', 'd4ebdbc211545a25'],
+  ['fluentbit', undefined, 'dc8562a5fc8c2a53'],
+  ['fluentd', 'app_compact', '7b50ee030f840032'],
+  ['fluentd', undefined, 'de11ad35bfd89848'],
+  ['otel-collector', 'app_compact', '4ad3a0191e37ff83'],
+  ['otel-collector', undefined, 'f28b41d16e0d9fd1'],
 ];
 
 test('standalone and indexer cluster: the acts in Splunk Web are data beside the same commands', async () => {

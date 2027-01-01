@@ -202,7 +202,7 @@ function collectorSplunkSide(compactIndex: string): PlanStep[] {
       (index) =>
         `curl -k https://localhost:8088/services/collector/event -H "Authorization: Splunk <HEC token>" -d '{"event":"token check","sourcetype":"hec_token_check","index":"${index}"}'`,
     ),
-    '#    The Collector drops the events Splunk refuses for a wrong token or index, so continue once each answer is Success.',
+    '#    Continue once each answer is Success.',
   ];
   return [
     {
@@ -259,7 +259,7 @@ function collectorCloudSteps(compactIndex: string, opts: CollectorSplunkOptions)
       after: cloudTokenCheck(
         cloudHec(opts),
         compactIndex,
-        '#    The Collector drops the events Splunk refuses for a wrong token or index, so continue once each answer is Success.',
+        '#    Continue once each answer is Success.',
         hecUnverified(opts),
       ),
       afterLabel: CLOUD_TOKEN_CHECK_LABEL,

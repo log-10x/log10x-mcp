@@ -83,11 +83,8 @@ export function hecTokenInValues(token: string | undefined): string {
 export function splunkHecPrepareStep(forwarderLabel: string, splunk: SplunkHecOptions | undefined): PlanStep {
   const compactIndex = splunk?.compactIndex;
   const index = compactIndex ?? COMPACT_INDEX_PLACEHOLDER;
-  const refused =
-    forwarderLabel === 'Fluentd'
-      ? '#    Fluentd keeps the events Splunk refuses for a wrong token and sends them again, so continue once each answer is Success.'
-      : `#    ${forwarderLabel} drops the events Splunk refuses for a wrong token or index, so continue once each answer is Success.`;
-  if (isSplunkCloud(splunk)) return cloudHecPrepareStep(forwarderLabel, index, cloudHec(splunk), refused, hecUnverified(splunk));
+  const goOn = '#    Continue once each answer is Success.';
+  if (isSplunkCloud(splunk)) return cloudHecPrepareStep(forwarderLabel, index, cloudHec(splunk), goOn, hecUnverified(splunk));
   const tokenIndexes = compactIndex
     ? `The ${forwarderLabel} outputs name both indexes, so the token must be allowed to write to each.`
     : `The ${forwarderLabel} output for compact events sets no index, so Splunk puts them in the token's default index.`;
@@ -97,7 +94,7 @@ export function splunkHecPrepareStep(forwarderLabel: string, splunk: SplunkHecOp
       (name) =>
         `curl -k https://localhost:8088/services/collector/event -H "Authorization: Splunk <HEC token>" -d '{"event":"token check","sourcetype":"hec_token_check"${name ? `,"index":"${name}"` : ''}}'`,
     ),
-    refused,
+    goOn,
   ];
   return {
     title: 'Prepare Splunk',
@@ -158,8 +155,7 @@ export function splunkResultProbe(splunk: SplunkHecOptions | undefined): VerifyP
         `Each row of \`${index}\` shows a percentage under \`Text saved %\`, and the panel \`Events that did not expand\` reads 0.\n\n` +
         '- When `Events that did not expand` is above 0, reload after six minutes, because the app loads templates every five minutes.\n' +
         `- When the panels show no numbers, check that the \`tenx-events\` macro names \`${index}\`, send events and reload.\n` +
-        '- When events still do not expand, the Health page gives the reason.\n' +
-        '- The panel `Reduction` also counts template records, so a small test reads lower, even below zero.',
+        '- When events still do not expand, the Health page gives the reason.',
     },
     ...(cloud ? {} : { expectOutput: '(^|,|\\n)"?measured"?(,|\\r?\\n|$)' }),
     timeoutSec: 600,
@@ -178,7 +174,7 @@ export function splunkTeardownStep(compactIndex: string | undefined, cloud?: { o
     title: 'Remove the Splunk side',
     rationale:
       `Splunk keeps the indexes \`${index}\` and \`tenx_dml\`, the HEC token and the Log10x App until an admin removes them. ` +
-      'On a standalone instance, removing the app also removes its `tenx-events` macro value and its template store.',
+      `Keep the Log10x App and \`tenx_dml\` for as long as the compact events in \`${index}\` must be readable.`,
     commands: [
       '# In Splunk Web, delete the token under Settings > Data inputs > HTTP Event Collector,',
       `# and the indexes ${index} and tenx_dml under Settings > Indexes.`,

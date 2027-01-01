@@ -284,11 +284,11 @@ const rawEvents = (log: string): string => `index=* NOT ${COMPACT_EVENTS} source
 /** What the removal leaves in Splunk. */
 const keepIndexed = (index: string): string => ` Keep the Log10x App and the indexes \`${index}\` and \`tenx_dml\` as long as the compact events already indexed are searched.`;
 
-/** What the forwarder's own monitor does when a per-host plan is removed, and how to find the lines it sends twice. */
-const sentTwice = (log: string, ran: string): string =>
+/** What the forwarder's own monitor does when the file relay is removed, and how to find the lines it sends twice. */
+const sentTwice = (log: string): string =>
   `The monitor resumes \`${log}\` where it stopped when the install turned it off and sends raw the lines written since, which Splunk already holds compact. ` +
   'Those lines are then indexed twice, and the second copy counts as ingest. ' +
-  `To find the raw copies, run \`| tstats count where ${rawEvents(log)}\` over the time ${ran} ran; the search misses lines whose timestamp Splunk cannot parse. ` +
+  `To find the raw copies, run \`| tstats count where ${rawEvents(log)}\` over the time the relay ran; the search misses lines whose timestamp Splunk cannot parse. ` +
   'A user with the `delete_by_keyword` capability, which Splunk grants through the `can_delete` role and not to admin, can remove such lines from search with `| delete`. ' +
   'They stay on disk: `| delete` frees no disk space and does not undo the license usage of their indexing.';
 
@@ -453,7 +453,7 @@ function returnMonitorEdit(log: string, after: string[], afterLabel: string): Ha
     before: [],
     beforeLabel: '',
     instruction: `In the forwarder's own monitor of \`${log}\`, undo the change that stopped it: remove \`disabled = 1\`, or the pattern added to \`blacklist\`.`,
-    more: 'The stanza is the one the install changed. After its restart, the forwarder reads on from where the monitor stopped, so Splunk also gets the original events of the lines written since then.\n\n' + DEPLOYMENT_SERVER_COPY,
+    more: 'The stanza is the one the install changed.\n\n' + DEPLOYMENT_SERVER_COPY,
     after,
     afterLabel,
   };
@@ -776,7 +776,7 @@ function fileRelayParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             rationale:
               `Returns \`${log}\` to the forwarder's own monitor. ` +
               `Undo the change that stopped the forwarder's own monitor of \`${log}\`, remove the app \`tenx_relay\` from the Universal Forwarder, then restart it. ` +
-              sentTwice(log, 'the relay'),
+              sentTwice(log),
             commands: [`# ${undoMonitorEdit(log)}`, AS_FORWARDER, ...removeRelay],
             handEdit: returnMonitorEdit(log, removeRelay, 'Remove the relay and restart the forwarder'),
           },
@@ -852,7 +852,7 @@ function pipeStanza(log: string): string {
   return name === 'templates' ? file : name;
 }
 
-const PIPE_SECOND_LOG = '# For another log, add a stanza to this file. Writing the file again removes the stanzas it has.\n';
+const PIPE_SECOND_LOG = '# For another log, add its stanza at the end of this file with an editor, in place of writing the file again.\n';
 
 /** The add-on's local settings: the template stanza and the stanza of the log. */
 export function pipeFiles(opts: Omit<SplunkUfPlanOptions, 'placement'> = {}): { inputs: PlanFile } {
@@ -931,7 +931,7 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
             'From that restart until the monitor is turned off, Splunk receives each line twice, raw and compact, so that no line is lost at the switch.'),
       files: [pipeFiles(opts).inputs],
       commands: [
-        ...(sample ? ["# The forwarder's rate limit, maxKBps = 256 by default, sets how long the sample takes to arrive.", `# ${SAMPLE_DATES}`] : []),
+        ...(sample ? [`# ${SAMPLE_DATES}`] : []),
         sample
           ? '# The setting start = head makes the add-on read the sample from its start.'
           : '# The add-on starts at the end of the log and reads only the lines written after this restart.',
@@ -1005,11 +1005,9 @@ function pipeParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
           rationale:
             `Returns \`${log}\` to the forwarder's own monitor and stops the add-on, in one restart. ` +
             'Undo the change to the monitor, turn the add-on off, then restart the forwarder. ' +
-            'Where the add-on reads other logs as well, delete the stanza of this log from its `inputs.conf` in place of turning it off, and leave out the block that removes the add-on. ' +
-            sentTwice(log, 'the add-on'),
+            'Where the add-on reads other logs as well, delete the stanza of this log from its `inputs.conf` in place of turning it off, and leave out the block that removes the add-on.',
           commands: [
             `# ${undoMonitorEdit(log)}`,
-            "# The forwarder's monitor resumes from where it stopped, so Splunk also gets the original events of the lines written while the add-on ran.",
             ...stopAddOn,
           ],
           handEdit: returnMonitorEdit(log, stopAddOn, 'Turn the add-on off and restart the forwarder'),
@@ -1293,8 +1291,7 @@ function heavyForwarderParts(opts: SplunkUfPlanOptions): SplunkUfPlanParts {
     {
       title: 'Turn the route to the Log10x add-on off',
       rationale:
-        `Deletes the lines of the route and restarts the heavy forwarder, so that the events of \`${routed}\` go to the indexers raw. ` +
-        'Every source that passes through it pauses during the restart.' +
+        `Deletes the lines of the route and restarts the heavy forwarder, so that the events of \`${routed}\` go to the indexers raw.` +
         (own ? ' To stop one Windows channel, delete only its two lines and restart.' : source ? '' : ' To stop one of several sourcetypes, delete only its two lines and restart.'),
       commands: [`rm -f ${f.props.path} && {\n${RESTART_HF}\n}`],
     },

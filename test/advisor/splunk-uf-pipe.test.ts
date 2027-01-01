@@ -57,7 +57,7 @@ test('route: a value outside the list is refused with a sentence and gets no pla
 
 // The first half of the SHA-256 of each part, with the Receiver image left out.
 const FILE_RELAY = [
-  [OWN, { hosts: '2b8c5fe53cb25648', notes: '541549be6c336da1', install: 'ceb4ea608df44f58', verify: '168a17395f052f11', teardown: 'c57e631f49c0b02b' }],
+  [OWN, { hosts: '2b8c5fe53cb25648', notes: '541549be6c336da1', install: 'ceb4ea608df44f58', verify: '16512fbed4cc8a81', teardown: 'c57e631f49c0b02b' }],
   [SAMPLE, { hosts: '2b8c5fe53cb25648', notes: '3ba15ba0590e5ba8', install: '2c8680acb6d1546d', verify: 'b7ef3f1b6a2769d5', teardown: '4f7131adbb45b553' }],
 ] as const;
 
@@ -141,7 +141,7 @@ test('pipe: the stanzas are those of the docs, and a field profile adds its line
   const values = { logPath: '/var/log/app/app.log', compactIndex: 'app_compact', sourcetype: 'app:log' };
   const want = DOC_INPUTS.replace('*.log', 'app.log').replace('<original sourcetype>', 'app:log');
   const contents = (o: object) => splunkUf.pipeFiles({ ...values, ...o }).inputs.contents;
-  const note = '# For another log, add a stanza to this file. Writing the file again removes the stanzas it has.\n';
+  const note = '# For another log, add its stanza at the end of this file with an editor, in place of writing the file again.\n';
   assert.equal(contents({}), note + want);
   assert.equal(contents({ fieldProfile: 'sysmon' }), `${note}${want}fields = sysmon\n`);
 });
@@ -234,7 +234,7 @@ test('hand edit: before and after are the commands around the comments that desc
     assert.ok(stop.handEdit!.more.includes(changeLine));
     assert.ok(stop.commands.some((c) => c.startsWith(`# In the monitor of ${LOG} itself, set disabled = 1${route === 'pipe' ? ', in place of any disabled line it has.' : `. ${changeLine.replace(/`/g, '')}`}`)));
     for (const marked of [LOG, 'disabled = 1']) assert.ok(back.handEdit!.instruction.includes(`\`${marked}\``), marked);
-    assert.match(back.handEdit!.more, /so Splunk also gets the original events of the lines written since then\.$/m);
+    assert.match(back.handEdit!.more, /^The stanza is the one the install changed\.\n\nWhere a deployment server /);
     const sample = plan({ ...SAMPLE, route });
     assert.ok([...sample.install, ...sample.teardown].every((s) => s.handEdit === undefined));
   }
@@ -298,7 +298,7 @@ test('per host: a plan for a log of the host ends its checks with the Overview p
   }
 });
 
-test('pipe: the comments say where the add-on starts to read and what the removal sends again', () => {
+test('pipe: the comments say where the add-on starts to read, and the removal runs its commands after the edit', () => {
   const [own, sample] = [plan(OWN), plan(SAMPLE)];
   const reads = (p: typeof own) => step(p.install, 'Configure the Log10x add-on').commands.find((c) => /start = head|this restart/.test(c));
   assert.match(reads(own)!, /reads only the lines written after this restart\.$/);
@@ -306,7 +306,7 @@ test('pipe: the comments say where the add-on starts to read and what the remova
   const inputs = (p: typeof own) => step(p.install, 'Configure the Log10x add-on').files![0].contents;
   assert.doesNotMatch(inputs(own), /^start =/m);
   assert.match(inputs(sample), /^start = head$/m);
-  assert.match(step(own.teardown, 'Return the log file to the Universal Forwarder').commands[1], /^# .* resumes from where it stopped, so Splunk also gets the original events of the lines written while the add-on ran\.$/);
+  assert.deepEqual(step(own.teardown, 'Return the log file to the Universal Forwarder').commands.map((c) => c.startsWith('#')), [true, false, false]);
 });
 
 test('file relay: each block on the host of the forwarder names its user, and Docker alone takes root', () => {
