@@ -48,6 +48,7 @@
  */
 
 import { z } from 'zod';
+import { gitBranchName, helmReleaseName, namespaceName } from '../lib/advisor/arg-names.js';
 import {
   getSnapshot,
   getWizardSession,
@@ -61,7 +62,6 @@ import {
   DEFAULT_EXISTING_RELEASE_ROUTE,
   EXISTING_RELEASE_ROUTES,
   decideExistingRelease,
-  logsNamespaceProblem,
   type ExistingRelease,
   type ExistingReleaseRoute,
 } from '../lib/advisor/existing-release.js';
@@ -226,9 +226,8 @@ export const adviseInstallSchema = {
     .string()
     .optional()
     .describe('License JWT supplied by the user when `license_source: "paste"` (passing it alone implies `paste`). Minted from `POST /api/v1/license` (signed-in) or `POST /api/v1/license/demo` (anonymous). Maps to the chart\'s license Secret.'),
-  namespace: z.string().optional().describe('Target namespace. Default: snapshot.recommendations.suggestedNamespace.'),
-  release_name: z
-    .string()
+  namespace: namespaceName().optional().describe('Target namespace. Default: snapshot.recommendations.suggestedNamespace.'),
+  release_name: helmReleaseName()
     .optional()
     .describe('Helm release name. Default: `my-<app>` (e.g., `my-reporter`), or `tenx-trial` for a second release beside an existing one.'),
   existing_release_route: z
@@ -240,9 +239,7 @@ export const adviseInstallSchema = {
         '`in-place` (Fluent Bit) adds the Receiver to the existing release and replaces its inputs, filters and outputs until the removal rolls it back. ' +
         'A release that already runs the Receiver is changed in place unless `beside` is passed.'
     ),
-  logs_namespace: z
-    .string()
-    .refine((ns) => logsNamespaceProblem(ns) === '', 'a Kubernetes namespace name')
+  logs_namespace: namespaceName()
     .optional()
     .describe('The namespace whose container logs a second release reads, with `existing_release_route: "beside"`. The wizard asks for it.'),
   // `destination` / `output_host` / `splunk_hec_token` were deliberately
@@ -335,7 +332,7 @@ export const adviseInstallSchema = {
   policy_git: z
     .object({
       repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/, 'owner/name').describe('The policy repo on GitHub, owner/name (GH_REPO).'),
-      branch: z.string().min(1).optional().describe('The dedicated branch the Receiver pulls and the budget run commits to (GH_BRANCH). Default: log10x-policy.'),
+      branch: gitBranchName().optional().describe('The dedicated branch the Receiver pulls and the budget run commits to (GH_BRANCH). Default: log10x-policy.'),
       token_secret: z.string().min(1).optional().describe('The Secret holding GH_TOKEN for the Receiver. Default: log10x-policy-git.'),
     })
     .optional()

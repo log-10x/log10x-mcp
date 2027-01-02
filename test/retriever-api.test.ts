@@ -21,8 +21,8 @@ test('normalizeTimeExpression: relative expressions get $=now("offset") form', (
   assert.equal(normalizeTimeExpression('now+15m'), '$=now("+15m")');
 });
 
-test('normalizeTimeExpression: already-prefixed forms pass through', () => {
-  assert.equal(normalizeTimeExpression('now(-1h)'), '$=now(-1h)');
+test('normalizeTimeExpression: now(...) forms are sent in the quoted form', () => {
+  assert.equal(normalizeTimeExpression('now(-1h)'), '$=now("-1h")');
   assert.equal(normalizeTimeExpression('$=now("-1h")'), '$=now("-1h")');
 });
 

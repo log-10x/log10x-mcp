@@ -43,6 +43,7 @@
 
 import { engineReadsCeiling, manifestEngineVersion } from './fleet-default-install.js';
 import { getAllowedActionsForDestination, COST_MODEL_BY_DESTINATION } from './cost.js';
+import { shArg } from './shell-quote.js';
 
 export type OffloadForwarderId =
   | 'vector'
@@ -2632,7 +2633,7 @@ ALTER TABLE ${n.db}.${n.hot} ADD COLUMN IF NOT EXISTS day Date MATERIALIZED toDa
 --    backported to 26.9 or older; this order avoids it on any release. The s3 TABLE FUNCTION below lists at
 --    call time and caches nothing, so it is safe to run before the table
 --    exists. Wait for a non-zero count. A bucket listing answers the same
---    question:  aws s3 ls s3://${p.bucket}/ --recursive | head
+--    question:  aws s3 ls ${shArg(`s3://${p.bucket}/`)} --recursive | head
 --
 --    MEASURED, and the trigger is narrower than the issue's summary reads: the
 --    CREATE alone arms nothing, because the S3 engine resolves its listing

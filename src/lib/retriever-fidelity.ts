@@ -19,6 +19,7 @@
 import type { EnvConfig } from './environments.js';
 import { queryInstant } from './api.js';
 import { resolvePatternInput } from './pattern-input.js';
+import { parseRelativeTime } from './retriever-expr.js';
 
 export type FidelityMode = 'full' | 'per_window_sampled';
 
@@ -397,45 +398,10 @@ function scalarValue(resp: unknown): number | undefined {
  */
 export function timeExprToMs(expr: string, nowMs: number = Date.now()): number {
   const trimmed = expr.trim();
-  if (trimmed === 'now') return nowMs;
-  const rel = trimmed.match(/^now\s*([+-])\s*(\d+)\s*([smhdwMy])$/);
-  if (rel) {
-    const sign = rel[1] === '-' ? -1 : 1;
-    const n = parseInt(rel[2], 10);
-    const unit = rel[3];
-    const ms = unitToMs(unit) * n;
-    return nowMs + sign * ms;
-  }
-  const inner = trimmed.match(/^now\s*\(\s*"([+-])(\d+)([smhdwMy])"\s*\)$/);
-  if (inner) {
-    const sign = inner[1] === '-' ? -1 : 1;
-    const n = parseInt(inner[2], 10);
-    const unit = inner[3];
-    return nowMs + sign * unitToMs(unit) * n;
-  }
+  const relative = parseRelativeTime(trimmed);
+  if (relative) return nowMs + relative.offsetMs;
   if (/^\d+$/.test(trimmed)) return parseInt(trimmed, 10);
   const parsed = Date.parse(trimmed);
   if (Number.isFinite(parsed)) return parsed;
   throw new Error(`Cannot interpret time expression: ${expr}`);
-}
-
-function unitToMs(unit: string): number {
-  switch (unit) {
-    case 's':
-      return 1000;
-    case 'm':
-      return 60_000;
-    case 'h':
-      return 3_600_000;
-    case 'd':
-      return 86_400_000;
-    case 'w':
-      return 7 * 86_400_000;
-    case 'M':
-      return 30 * 86_400_000;
-    case 'y':
-      return 365 * 86_400_000;
-    default:
-      throw new Error(`Unknown time unit: ${unit}`);
-  }
 }

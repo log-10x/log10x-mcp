@@ -44,6 +44,7 @@
  */
 
 import { spawnSync } from 'node:child_process';
+import { shName } from '../siem/export-plan/_shared.js';
 import type { PrimitiveError, PrimitiveErrorType } from '../primitive-errors.js';
 
 // ─── public surface ──────────────────────────────────────────────────
@@ -638,7 +639,7 @@ export function buildVerificationHint(namespace: string, configmap: string): str
   // Two-line hint: confirm the ConfigMap, then tail the receiver pods so
   // the user can see the engine pick up the new intent on its next pull.
   return (
-    `kubectl get configmap -n ${namespace} ${configmap} -o yaml | head -40\n` +
-    `kubectl logs -n ${namespace} -l app=tenx-fluentd --tail=200 | grep -i 'action-intent\\|configmap'`
+    `kubectl get configmap -n ${shName(namespace, '<namespace>')} ${shName(configmap, '<configmap>')} -o yaml | head -40\n` +
+    `kubectl logs -n ${shName(namespace, '<namespace>')} -l app=tenx-fluentd --tail=200 | grep -i 'action-intent\\|configmap'`
   );
 }

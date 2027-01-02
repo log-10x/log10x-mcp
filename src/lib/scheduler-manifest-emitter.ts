@@ -10,6 +10,7 @@
  * No network calls. Pure string emitters, fully unit-testable.
  */
 
+import { shName, shQuote } from './shell-quote.js';
 import { SEVERITIES, type SeverityRules } from './policy-loader.js';
 
 // ─── shared types ─────────────────────────────────────────────────────────────
@@ -437,7 +438,7 @@ export function emitK8sBudgetCronJob(opts: PolicyOptions): string {
           `# Holds the Elasticsearch hot tier under ${opts.hot_tier_gb === 'auto' ? "80% of the hot nodes' disk" : `${opts.hot_tier_gb} GB`}: each run writes`,
           `# caps.csv, actions.csv, totals.csv and config-generation.csv into the`,
           `# log10x-action-intent ConfigMap the Receiver reads.`,
-          `# Before applying: kubectl -n ${namespace} create secret generic ${ddSecret} \\`,
+          `# Before applying: kubectl -n ${shName(namespace, '<namespace>')} create secret generic ${shName(ddSecret, '<secret>')} \\`,
           `#   --from-literal=LOG10X_ES_URL=<https://host:9200> --from-literal=LOG10X_ES_API_KEY=<encoded API key>`,
           `# The key needs the monitor and read_ilm cluster privileges, and read and monitor on tenx-*.`,
         ]
@@ -446,7 +447,7 @@ export function emitK8sBudgetCronJob(opts: PolicyOptions): string {
           `# Holds the rows written into ${opts.clickhouse_table ?? 'default.otel_logs'} at ${opts.rows_per_hour === 'auto' ? "the meter's rate at the first run" : `${opts.rows_per_hour} rows an hour`}: each run writes`,
           `# caps.csv, actions.csv, totals.csv and config-generation.csv into the`,
           `# log10x-action-intent ConfigMap the Receiver reads.`,
-          `# Before applying: kubectl -n ${namespace} create secret generic ${ddSecret} \\`,
+          `# Before applying: kubectl -n ${shName(namespace, '<namespace>')} create secret generic ${shName(ddSecret, '<secret>')} \\`,
           `#   --from-literal=CLICKHOUSE_URL=<https://host:8443> --from-literal=CLICKHOUSE_API_KEY=<key> \\`,
           `#   --from-literal=LOG10X_CUSTOMER_METRICS_URL=<the Prometheus the Receiver's scrape lands in>`,
           `# (or CLICKHOUSE_USER and CLICKHOUSE_PASSWORD in place of the key). The ClickHouse user needs`,
@@ -456,7 +457,7 @@ export function emitK8sBudgetCronJob(opts: PolicyOptions): string {
           `# Holds Datadog Standard indexing at ${opts.budget_usd_monthly} USD a month: each run writes`,
           `# caps.csv, actions.csv, totals.csv and config-generation.csv into the`,
           `# log10x-action-intent ConfigMap the Receiver reads.`,
-          `# Before applying: kubectl -n ${namespace} create secret generic ${ddSecret} \\`,
+          `# Before applying: kubectl -n ${shName(namespace, '<namespace>')} create secret generic ${shName(ddSecret, '<secret>')} \\`,
           `#   --from-literal=DD_PAT=<personal access token> [--from-literal=DD_SITE=<site>]`,
           `# or, instead of DD_PAT: --from-literal=DD_API_KEY=<api key> --from-literal=DD_APP_KEY=<application key>`,
         ]),
@@ -679,11 +680,11 @@ export function emitCrontab(opts: PolicyOptions): { crontab_line: string; wrappe
     `set -euo pipefail`,
     ``,
     `export LOG10X_API_KEY="\${LOG10X_API_KEY:-}"  # set in your environment or replace here`,
-    ...(opts.env_id ? [`export LOG10X_ENV_ID="${opts.env_id}"`] : []),
-    `export LOG10X_GITOPS_REPO_PATH="${opts.config_plane}"`,
+    ...(opts.env_id ? [`export LOG10X_ENV_ID=${shQuote(opts.env_id)}`] : []),
+    `export LOG10X_GITOPS_REPO_PATH=${shQuote(opts.config_plane)}`,
     ``,
     `echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] log10x tick starting"`,
-    `npx --yes --package=log10x-mcp@latest tenx-recur --policy "${opts.config_plane}/policy.yaml"`,
+    `npx --yes --package=log10x-mcp@latest tenx-recur --policy ${shQuote(`${opts.config_plane}/policy.yaml`)}`,
     `echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] log10x tick done"`,
     ``,
   ].join('\n');

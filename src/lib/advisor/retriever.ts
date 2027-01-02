@@ -38,6 +38,7 @@ import type { DiscoverySnapshot } from '../discovery/types.js';
 import type { ForwarderKind } from '../discovery/types.js';
 import type { AdvisePlan, PlanStep, VerifyProbe, PreflightCheck } from './types.js';
 import { renderOffloadSection, type OffloadForwarderId } from '../offload-recipes.js';
+import { shArg, shQuote } from '../shell-quote.js';
 import { run } from '../discovery/shell.js';
 
 /** Map a detected forwarder kind to the offload-capable recipe set. filebeat
@@ -372,7 +373,7 @@ export const AZURE_NODE_SIZE_NOTE =
  * Terraform state exists on this path.
  */
 export function buildAzureTeardownCommand(resourceGroup: string): string {
-  return `bash ${AZURE_PROVISION_SCRIPT} --destroy --resource-group ${resourceGroup}`;
+  return `bash ${AZURE_PROVISION_SCRIPT} --destroy --resource-group ${shArg(resourceGroup)}`;
 }
 
 /**
@@ -410,9 +411,9 @@ export function buildAzureProvisionCommands(opts: {
     `helm pull ${RETRIEVER_CHART_REF} --version ${RETRIEVER_CHART_VERSION} --untar`,
     [
       `bash ${AZURE_PROVISION_SCRIPT} \\`,
-      `  --resource-group ${opts.resourceGroup} \\`,
+      `  --resource-group ${shArg(opts.resourceGroup)} \\`,
       `  --location ${opts.location} \\`,
-      `  --account ${opts.account} \\`,
+      `  --account ${shArg(opts.account)} \\`,
       `  --create-aks ${opts.aksCluster} \\`,
       `  --node-size ${AKS_NODE_SIZE} \\`,
       `  --namespace ${opts.namespace} \\`,
@@ -1275,7 +1276,7 @@ function buildAzureInstallSteps(opts: {
       'entry of the same name from winning. The write goes to a file of its own rather than into the default ' +
       'kubeconfig, so nothing already in `~/.kube/config` is touched.',
     commands: [
-      `az aks get-credentials --resource-group ${rg} --name ${aks} \\\n  --file ./${kubeconfigFile} --overwrite-existing`,
+      `az aks get-credentials --resource-group ${shArg(rg)} --name ${aks} \\\n  --file ./${kubeconfigFile} --overwrite-existing`,
       `export KUBECONFIG="$PWD/${kubeconfigFile}"`,
       'kubectl get nodes',
     ],
@@ -1355,7 +1356,7 @@ function buildAzureInstallSteps(opts: {
       `rather than an error. ${uploadContainerNote} ${AZURE_EVENT_TIME_NOTE}`,
     commands: [
       AZURE_SAMPLE_LOG_COMMAND,
-      `az storage blob upload \\\n  --account-name ${opts.storageAccount} \\\n  --auth-mode login \\\n  -c ${opts.inputContainer} \\\n  -n app/test.log \\\n  -f ./test.log \\\n  -o none`,
+      `az storage blob upload \\\n  --account-name ${shArg(opts.storageAccount)} \\\n  --auth-mode login \\\n  -c ${shArg(opts.inputContainer)} \\\n  -n app/test.log \\\n  -f ./test.log \\\n  -o none`,
     ],
   });
 
@@ -1368,8 +1369,8 @@ function buildAzureInstallSteps(opts: {
       'is why the step above stamps the sample with the current time. The second command lists the results ' +
       'prefix recursively, which is how the queryId becomes known: the engine mints it, rather than this plan.',
     commands: [
-      `az storage message put \\\n  --account-name ${opts.storageAccount} \\\n  --auth-mode login \\\n  --queue-name ${opts.queues.query} \\\n  --content '${AZURE_SAMPLE_QUERY_BODY}' \\\n  -o none`,
-      `az storage blob list \\\n  --account-name ${opts.storageAccount} \\\n  --auth-mode login \\\n  -c ${indexContainerName} \\\n  --prefix ${resultsPrefix} \\\n  --query "[].name" -o tsv`,
+      `az storage message put \\\n  --account-name ${shArg(opts.storageAccount)} \\\n  --auth-mode login \\\n  --queue-name ${opts.queues.query} \\\n  --content '${AZURE_SAMPLE_QUERY_BODY}' \\\n  -o none`,
+      `az storage blob list \\\n  --account-name ${shArg(opts.storageAccount)} \\\n  --auth-mode login \\\n  -c ${shArg(indexContainerName)} \\\n  --prefix ${shArg(resultsPrefix)} \\\n  --query "[].name" -o tsv`,
     ],
   });
 
@@ -1381,8 +1382,8 @@ function buildAzureInstallSteps(opts: {
     expectDurationSec:
       AZURE_RESULT_POLL_ATTEMPTS * AZURE_RESULT_POLL_INTERVAL_SEC,
     commands: [
-      `blob="$(az storage blob list \\\n  --account-name ${opts.storageAccount} \\\n  --auth-mode login \\\n  -c ${indexContainerName} \\\n  --prefix ${resultsPrefix} \\\n  --query "sort_by([?ends_with(name, '.jsonl')], &properties.lastModified)[-1].name" \\\n  -o tsv)"`,
-      `az storage blob download \\\n  --account-name ${opts.storageAccount} \\\n  --auth-mode login \\\n  -c ${indexContainerName} \\\n  -n "$blob" \\\n  -f ./results.jsonl \\\n  -o none`,
+      `blob="$(az storage blob list \\\n  --account-name ${shArg(opts.storageAccount)} \\\n  --auth-mode login \\\n  -c ${shArg(indexContainerName)} \\\n  --prefix ${shArg(resultsPrefix)} \\\n  --query "sort_by([?ends_with(name, '.jsonl')], &properties.lastModified)[-1].name" \\\n  -o tsv)"`,
+      `az storage blob download \\\n  --account-name ${shArg(opts.storageAccount)} \\\n  --auth-mode login \\\n  -c ${shArg(indexContainerName)} \\\n  -n "$blob" \\\n  -f ./results.jsonl \\\n  -o none`,
       'cat ./results.jsonl',
     ],
   });
@@ -1646,7 +1647,7 @@ function buildVerifyProbes(opts: {
         name: 'blob-input',
         question: 'Does the input container hold blobs under the app prefix?',
         commands: [
-          `az storage blob list \\\n  --account-name ${account} \\\n  --auth-mode login \\\n  -c ${opts.inputBucket} \\\n  --prefix app/ \\\n  --query "[].name" -o tsv | head -5`,
+          `az storage blob list \\\n  --account-name ${shArg(account)} \\\n  --auth-mode login \\\n  -c ${shArg(opts.inputBucket)} \\\n  --prefix app/ \\\n  --query "[].name" -o tsv | head -5`,
         ],
       });
     }
@@ -1654,7 +1655,7 @@ function buildVerifyProbes(opts: {
       name: 'blob-index-written',
       question: 'Is the indexer writing the index into the index container?',
       commands: [
-        `az storage blob list \\\n  --account-name ${account} \\\n  --auth-mode login \\\n  -c ${indexContainerName} \\\n  --prefix ${indexPath}/ \\\n  --query "[].name" -o tsv | head -5`,
+        `az storage blob list \\\n  --account-name ${shArg(account)} \\\n  --auth-mode login \\\n  -c ${shArg(indexContainerName)} \\\n  --prefix ${shArg(`${indexPath}/`)} \\\n  --query "[].name" -o tsv | head -5`,
       ],
     });
     if (opts.azureQueues) {
@@ -1662,7 +1663,7 @@ function buildVerifyProbes(opts: {
         name: 'storage-queue-drainage',
         question: 'Is the index queue being drained (messages not piling up)?',
         commands: [
-          `az storage message peek \\\n  --account-name ${account} \\\n  --auth-mode login \\\n  --queue-name ${opts.azureQueues.index} \\\n  --num-messages 32 \\\n  --query "length(@)" -o tsv`,
+          `az storage message peek \\\n  --account-name ${shArg(account)} \\\n  --auth-mode login \\\n  --queue-name ${opts.azureQueues.index} \\\n  --num-messages 32 \\\n  --query "length(@)" -o tsv`,
         ],
       });
     }
@@ -1682,14 +1683,14 @@ function buildVerifyProbes(opts: {
       name: 's3-offload-input',
       question: 'Is the forwarder offloading the dropped slice into the source bucket?',
       commands: [
-        `aws s3 ls s3://${inputBucket}/app/ --recursive --summarize 2>/dev/null | tail -5 || echo "no objects under app/ yet: if this stays empty the forwarder offload is NOT wired. See the 'Forwarder offload' section: the receiver needs outputOffload=true, the per-forwarder recipe applied, and the forwarder-write IRSA (s3:PutObject to this bucket/app/)."`,
+        `aws s3 ls ${shArg(`s3://${inputBucket}/app/`)} --recursive --summarize 2>/dev/null | tail -5 || echo "no objects under app/ yet: if this stays empty the forwarder offload is NOT wired. See the 'Forwarder offload' section: the receiver needs outputOffload=true, the per-forwarder recipe applied, and the forwarder-write IRSA (s3:PutObject to this bucket/app/)."`,
       ],
     });
     probes.push({
       name: 's3-indexing-results',
       question: 'Is the indexer writing to the index bucket?',
       commands: [
-        `aws s3 ls s3://${inputBucket}/indexing-results/ --summarize 2>/dev/null | tail -5 || echo "no index results yet (may take a few minutes after first index run). If s3-offload-input is also empty, fix the forwarder offload first: the indexer has nothing to index."`,
+        `aws s3 ls ${shArg(`s3://${inputBucket}/indexing-results/`)} --summarize 2>/dev/null | tail -5 || echo "no index results yet (may take a few minutes after first index run). If s3-offload-input is also empty, fix the forwarder offload first: the indexer has nothing to index."`,
       ],
     });
   }
@@ -1699,7 +1700,7 @@ function buildVerifyProbes(opts: {
       name: 'sqs-drainage',
       question: 'Is the index queue being drained (messages not piling up)?',
       commands: [
-        `aws sqs get-queue-attributes --queue-url "${indexQueueUrl}" --attribute-names ApproximateNumberOfMessages --output json`,
+        `aws sqs get-queue-attributes --queue-url ${shQuote(indexQueueUrl)} --attribute-names ApproximateNumberOfMessages --output json`,
       ],
     });
   }

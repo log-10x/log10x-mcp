@@ -21,6 +21,8 @@
  * sidecar is emitting.
  */
 
+import { shName } from './siem/export-plan/_shared.js';
+
 export type ForwarderId =
   | 'fluentd'
   | 'fluent-bit'
@@ -240,7 +242,7 @@ function applyK8sInstructions(
   namespace: string | undefined,
   relayNote: string
 ): ApplyInstructions {
-  const ns = namespace ?? '<NAMESPACE>';
+  const ns = shName(namespace, '<NAMESPACE>');
   const cmFinder = K8S_CONFIGMAP_FINDER[fwd];
   const restart = K8S_RESTART[fwd];
   const editHint = K8S_EDIT_HINT[fwd];

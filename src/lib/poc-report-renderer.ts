@@ -23,6 +23,7 @@ import {
 import { fmtBytes, fmtCount, fmtDisclosedDollar, fmtDollar, fmtGb, fmtPct } from './format.js';
 import { buildDfContext, buildDisplayName, type DfContext } from './pattern-df.js';
 import { renderNextActions, type NextAction } from './next-actions.js';
+import { buildFieldEqualsFilter, filterFieldName } from './retriever-expr.js';
 import { agentOnly } from './agent-only.js';
 import { renderNativeControlSection } from './datadog-native-control.js';
 import { enrichForPoc, type PocEnrichment } from './poc-enrichers.js';
@@ -1097,19 +1098,21 @@ export function renderPocPattern(input: RenderInput, identity: string): string {
   // Pick a candidate filter slot: lowest non-1 distinct count (not constant,
   // not too high-cardinality). Surface as a worked retriever_query that the
   // agent can run verbatim or adjust.
-  const filterCandidate = slotsByCount.find((s) => s.distinct >= 2 && s.distinct <= 10);
-  if (filterCandidate && filterCandidate.vals[0]) {
-    const slotName = filterCandidate.slot.replace(/^slot_/, 'slot_');
-    const sampleValue = filterCandidate.vals[0];
+  const filterCandidate = slotsByCount.find(
+    (s) => s.distinct >= 2 && s.distinct <= 10 && filterFieldName(s.slot) !== undefined
+  );
+  const sampleValue = filterCandidate?.vals[0];
+  const filter = filterCandidate && sampleValue ? buildFieldEqualsFilter(filterCandidate.slot, sampleValue) : undefined;
+  if (filterCandidate && sampleValue && filter) {
     nextActions.push({
       tool: 'log10x_retriever_query',
       args: {
         pattern: p.identity,
         from: 'now-7d',
         to: 'now',
-        filters: [`event.${slotName} === ${JSON.stringify(sampleValue)}`],
+        filters: [filter],
       },
-      reason: `historical events of this pattern filtered to ${slotName}=${truncate(sampleValue, 30)} (one of ${filterCandidate.distinct} distinct values)`,
+      reason: `historical events of this pattern filtered to ${filterFieldName(filterCandidate.slot)}=${truncate(sampleValue, 30)} (one of ${filterCandidate.distinct} distinct values)`,
     });
   }
   const block = renderNextActions(nextActions);

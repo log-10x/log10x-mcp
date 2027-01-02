@@ -10,6 +10,7 @@
 
 import type { CorrelationResult, ChainLink } from './correlate.js';
 import type { DriftResult } from './drift.js';
+import { shName } from './siem/export-plan/_shared.js';
 import { PATTERN_HASH_REGEX } from './anchor-promql.js';
 
 /**
@@ -173,11 +174,11 @@ export function renderAcuteSpikeReport(input: AcuteSpikeReportInput): string {
   // Verification commands
   lines.push('### Suggested verification commands');
   lines.push('');
-  const rootService = chain[0]?.mover.service || input.service || '<service>';
+  const rootService = shName(chain[0]?.mover.service || input.service, '<service>');
   const windowStart = Math.max(0, input.inflectionTimestamp - 900);
   const windowEnd = input.inflectionTimestamp + 900;
   lines.push('```bash');
-  lines.push(`gh api /repos/$GH_OWNER/${rootService}/commits?since=${new Date(windowStart * 1000).toISOString()}&until=${new Date(windowEnd * 1000).toISOString()}`);
+  lines.push(`gh api "/repos/$GH_OWNER/${rootService}/commits?since=${new Date(windowStart * 1000).toISOString()}&until=${new Date(windowEnd * 1000).toISOString()}"`);
   lines.push(`kubectl get events -n ${rootService} --since=${infMinsAgo}m`);
   lines.push(`dog metric query "avg:trace.${rootService}.requests{*} by {resource_name}" --from ${windowStart} --to ${windowEnd}`);
   lines.push('```');
@@ -287,11 +288,11 @@ export function renderDriftReport(input: DriftReportInput): string {
   lines.push('The drift cause is in a historical deploy window, not recent activity. Look 4–12 weeks back:');
   lines.push('');
   lines.push('```bash');
-  const service = input.service || '<service>';
+  const service = shName(input.service, '<service>');
   const now = new Date();
   const monthsAgo = (n: number) => new Date(now.getTime() - n * 30 * 86400_000).toISOString().slice(0, 10);
-  lines.push(`gh api /repos/$GH_OWNER/${service}/commits?since=${monthsAgo(3)}&until=${monthsAgo(1)}`);
-  lines.push(`gh api /repos/$GH_OWNER/${service}/releases?per_page=30`);
+  lines.push(`gh api "/repos/$GH_OWNER/${service}/commits?since=${monthsAgo(3)}&until=${monthsAgo(1)}"`);
+  lines.push(`gh api "/repos/$GH_OWNER/${service}/releases?per_page=30"`);
   lines.push('# Cross-reference with feature flag changes, config updates, rollouts in the same window.');
   lines.push('```');
   lines.push('');

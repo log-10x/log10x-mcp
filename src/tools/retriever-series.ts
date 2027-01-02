@@ -42,6 +42,7 @@ import { buildNotConfiguredEnvelope } from '../lib/not-configured.js';
 import { buildChassisErrorEnvelope } from '../lib/chassis-envelope.js';
 import { wrapBackendError, type PrimitiveError } from '../lib/primitive-errors.js';
 import { normalizeRetrieverSearch } from '../lib/retriever-search.js';
+import { RETRIEVER_FILTER_SYNTAX } from '../lib/retriever-expr.js';
 
 /** Cap on group-by cardinality. Tail collapsed to "_other_". */
 const TOP_K_GROUPS = 1000;
@@ -71,13 +72,13 @@ export const retrieverSeriesSchema = {
   from: z
     .string()
     .describe(
-      'Start of the query window. ISO8601, epoch millis, or relative (`now-1h`, `now-7d`, `now-30d`).'
+      'Start of the query window. ISO8601, epoch millis, or relative (`now-1h`, `now-7d`, `now-30d`; units `ms`, `s`, `m`, `h`, `d`, `w`).'
     ),
   to: z.string().default('now').describe('End of the query window. Same grammar as `from`. Default `now`.'),
   filters: z
     .array(z.string())
     .optional()
-    .describe('In-memory JS filters applied after the Bloom-scoped fetch (AND-combined).'),
+    .describe(`In-memory filter expressions applied after the Bloom-scoped fetch (AND-combined). ${RETRIEVER_FILTER_SYNTAX}`),
   target: z.string().optional().describe('Target app prefix. Defaults to __SAVE_LOG10X_RETRIEVER_TARGET__.'),
   bucket_size: z
     .string()
@@ -181,9 +182,14 @@ export async function executeRetrieverSeries(
   // window) become structured chassis envelopes carrying status='error'
   // and error_type='schema_invalid' so an agent branches on the typed
   // error instead of getting an MCP protocol exception.
+  const nowMs = Date.now();
+  let fromMs: number;
+  let toMs: number;
   try {
     normalizeTimeExpression(args.from);
     normalizeTimeExpression(args.to);
+    fromMs = timeExprToMs(args.from, nowMs);
+    toMs = timeExprToMs(args.to, nowMs);
   } catch (e) {
     return buildChassisErrorEnvelope({
       tool: 'log10x_retriever_series',
@@ -204,9 +210,6 @@ export async function executeRetrieverSeries(
     });
   }
 
-  const nowMs = Date.now();
-  const fromMs = timeExprToMs(args.from, nowMs);
-  const toMs = timeExprToMs(args.to, nowMs);
   if (toMs <= fromMs) {
     return buildChassisErrorEnvelope({
       tool: 'log10x_retriever_series',

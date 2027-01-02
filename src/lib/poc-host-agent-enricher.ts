@@ -33,6 +33,7 @@
  */
 
 import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
+import { shName } from './siem/export-plan/_shared.js';
 import type { PocEnvelopeV2, PatternOutput } from './poc-envelope-v2.js';
 
 export interface AgentContribution {
@@ -329,7 +330,7 @@ function errandsForFinding(p: PatternOutput, index: number): FindingErrand {
   if (p.emergence.category === 'growing' && p.emergence.acceleration_ratio && p.emergence.acceleration_ratio > 1.5) {
     steps.push(
       `**operational_context**: acceleration=${p.emergence.acceleration_ratio.toFixed(2)}x. ` +
-        `Run \`helm history ${svc} -n <namespace>\` to find recent upgrades. Quote the chart version and revision date.`,
+        `Run \`helm history ${shName(p.service, '<release>')} -n <namespace>\` to find recent upgrades. Quote the chart version and revision date.`,
     );
   }
 
