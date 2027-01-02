@@ -75,7 +75,7 @@ test('mute-list emitters name the checkout in LOG10X_GITOPS_REPO_PATH, the varia
   assert.match(gha, /LOG10X_GITOPS_REPO_PATH: \$\{\{ github\.workspace \}\}/);
   assert.match(gha, /LOG10X_API_KEY: \$\{\{ secrets\.LOG10X_API_KEY \}\}/);
   const cron = emitCrontab({ ...base, scheduler: 'crontab', config_plane: '/srv/log10x-config' });
-  assert.match(cron.wrapper_script, /export LOG10X_GITOPS_REPO_PATH="\/srv\/log10x-config"/);
+  assert.match(cron.wrapper_script, /export LOG10X_GITOPS_REPO_PATH='\/srv\/log10x-config'/);
 });
 
 test('wizard: a Standard budget on a scheduler that cannot hold it is asked to move', async () => {

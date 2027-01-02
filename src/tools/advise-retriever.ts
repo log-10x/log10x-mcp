@@ -29,6 +29,17 @@
 
 import { z } from 'zod';
 import {
+  aksClusterName,
+  azureContainerName,
+  azureLocationName,
+  azureQueueName,
+  azureResourceGroupName,
+  azureStorageAccountName,
+  helmReleaseName,
+  namespaceName,
+  s3BucketName,
+} from '../lib/advisor/arg-names.js';
+import {
   getSnapshot,
   getWizardSession,
   isMintedSnapshotId,
@@ -88,8 +99,7 @@ export const adviseRetrieverSchema = {
     .describe(
       'How the customer provisions AWS infra. **terraform** = emit .tf module block. **cli** = emit aws-cli commands. **existing** = infra already provisioned, wizard skips infra steps and jumps to helm values. Auto-detected as "existing" when the snapshot already has all four SQS URLs + IRSA.'
     ),
-  index_source_bucket: z
-    .string()
+  index_source_bucket: s3BucketName()
     .optional()
     .describe(
       'S3 bucket for source logs (module output: index_source_bucket_name). Auto-filled from snapshot.recommendations.retrieverS3Bucket when present.'
@@ -130,14 +140,12 @@ export const adviseRetrieverSchema = {
     .describe(
       'Which object store the Retriever reads. **aws** (default) = S3 buckets, four SQS queues, IRSA. **azure** = Azure Blob containers, four Azure Storage Queues, AKS workload identity, behind the chart\'s `storage.provider: azure` block. Auto-selected as "azure" when the resolved env-config offload destination has type `azure_blob`. Azure is read and index side: the Retriever indexes and queries blobs already in the container, and forwarder offload recipes stay S3-shaped.'
     ),
-  storage_account: z
-    .string()
+  storage_account: azureStorageAccountName()
     .optional()
     .describe(
       'Azure storage account holding the input and index containers (azure only). Flat namespace only: a hierarchical-namespace account reorders listings and is refused by the engine at construction.'
     ),
-  input_container: z
-    .string()
+  input_container: azureContainerName()
     .optional()
     .describe('Azure Blob container holding source logs (azure only). Bare container name, e.g. `logs`.'),
   index_container: z
@@ -146,16 +154,13 @@ export const adviseRetrieverSchema = {
     .describe(
       'Blob path for indexed results (azure only), as `account/container/path`. Default: `<storage_account>/tenx-index/tenx`.'
     ),
-  resource_group: z
-    .string()
+  resource_group: azureResourceGroupName()
     .optional()
     .describe('Azure resource group for the provisioning command and the teardown (azure only).'),
-  location: z
-    .string()
+  location: azureLocationName()
     .optional()
     .describe('Azure region for the provisioning command, e.g. `eastus` (azure only).'),
-  aks_cluster_name: z
-    .string()
+  aks_cluster_name: aksClusterName()
     .optional()
     .describe(
       'AKS cluster the release installs into (azure only). Used by the provisioning command (`--create-aks` for a new cluster) and by the `az aks get-credentials` step that points kubectl at it.'
@@ -174,10 +179,10 @@ export const adviseRetrieverSchema = {
     ),
   azure_queues: z
     .object({
-      index: z.string().optional(),
-      query: z.string().optional(),
-      subquery: z.string().optional(),
-      stream: z.string().optional(),
+      index: azureQueueName().optional(),
+      query: azureQueueName().optional(),
+      subquery: azureQueueName().optional(),
+      stream: azureQueueName().optional(),
     })
     .optional()
     .describe(
@@ -197,9 +202,8 @@ export const adviseRetrieverSchema = {
     .optional()
     .describe('License JWT supplied by the user when `license_source: "paste"`.'),
   // Passthrough overrides (bypass wizard questions when known).
-  release_name: z.string().optional().describe('Helm release name. Default: `my-retriever`.'),
-  namespace: z
-    .string()
+  release_name: helmReleaseName().optional().describe('Helm release name. Default: `my-retriever`.'),
+  namespace: namespaceName()
     .optional()
     .describe('Target namespace. Default: snapshot.recommendations.suggestedNamespace.'),
   action: z

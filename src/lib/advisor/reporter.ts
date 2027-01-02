@@ -62,6 +62,7 @@ import {
   type ExistingRelease,
   type ExistingReleaseRoute,
 } from './existing-release.js';
+import { shQuote } from '../shell-quote.js';
 import type { CriblPlanOptions } from './cribl.js';
 import { COLLECTOR_SPLUNK_REFUSED_PROFILES, COLLECTOR_SPLUNK_RESTART_NOTE, HEC_TOKEN_SECRET } from './collector-splunk.js';
 import {
@@ -1099,7 +1100,7 @@ function buildInstallSteps(opts: {
       commands: [
         `kubectl create secret generic ${licenseSecretName} \\
   -n ${namespace} \\
-  --from-literal=${licenseSecretKey}='${licenseJwt}'`,
+  --from-literal=${licenseSecretKey}=${shQuote(licenseJwt ?? '')}`,
       ],
     });
   }

@@ -10,7 +10,7 @@
  * No network calls. Pure string emitters, fully unit-testable.
  */
 
-import { shName } from './siem/export-plan/_shared.js';
+import { shName, shQuote } from './shell-quote.js';
 import { SEVERITIES, type SeverityRules } from './policy-loader.js';
 
 // ─── shared types ─────────────────────────────────────────────────────────────
@@ -680,11 +680,11 @@ export function emitCrontab(opts: PolicyOptions): { crontab_line: string; wrappe
     `set -euo pipefail`,
     ``,
     `export LOG10X_API_KEY="\${LOG10X_API_KEY:-}"  # set in your environment or replace here`,
-    ...(opts.env_id ? [`export LOG10X_ENV_ID="${opts.env_id}"`] : []),
-    `export LOG10X_GITOPS_REPO_PATH="${opts.config_plane}"`,
+    ...(opts.env_id ? [`export LOG10X_ENV_ID=${shQuote(opts.env_id)}`] : []),
+    `export LOG10X_GITOPS_REPO_PATH=${shQuote(opts.config_plane)}`,
     ``,
     `echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] log10x tick starting"`,
-    `npx --yes --package=log10x-mcp@latest tenx-recur --policy "${opts.config_plane}/policy.yaml"`,
+    `npx --yes --package=log10x-mcp@latest tenx-recur --policy ${shQuote(`${opts.config_plane}/policy.yaml`)}`,
     `echo "[$(date -u '+%Y-%m-%dT%H:%M:%SZ')] log10x tick done"`,
     ``,
   ].join('\n');

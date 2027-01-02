@@ -13,6 +13,7 @@
  */
 
 import { z } from 'zod';
+import { awsRegionName, namespaceName } from '../lib/advisor/arg-names.js';
 import { runDiscovery } from '../lib/discovery/orchestrate.js';
 import type { DiscoverySnapshot, ForwarderKind } from '../lib/discovery/types.js';
 import { renderNextActions, type NextAction } from '../lib/next-actions.js';
@@ -27,8 +28,7 @@ export const discoverEnvSchema = {
     .describe(
       'Explicit list of Kubernetes namespaces to probe. If omitted, the tool auto-picks up to 5 likely candidates (demo, logging, observability, otel-demo, default) plus kube-system.'
     ),
-  region: z
-    .string()
+  region: awsRegionName()
     .optional()
     .describe('AWS region to probe. If omitted, uses the region from your AWS CLI profile.'),
   eks_cluster_name: z
@@ -49,8 +49,7 @@ export const discoverEnvSchema = {
     .describe(
       'Override forwarder detection. Use this if multiple forwarders are running and you want the advisor to target a specific one.'
     ),
-  namespace_hint: z
-    .string()
+  namespace_hint: namespaceName()
     .optional()
     .describe('Preferred namespace for new installs. Defaults to "logging" unless an existing forwarder namespace is found.'),
   skip_kubectl: z
