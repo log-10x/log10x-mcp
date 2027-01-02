@@ -58,6 +58,7 @@ import { resolveMetricsEnv } from '../lib/resolve-env.js';
 import { getOffloadStatusBatch } from '../lib/offload-status.js';
 import { buildChassisErrorEnvelope } from '../lib/chassis-envelope.js';
 import { wrapBackendError } from '../lib/primitive-errors.js';
+import { RETRIEVER_FILTER_SYNTAX } from '../lib/retriever-expr.js';
 import { previewText } from '../lib/retriever-preview.js';
 import {
   resolveClusterConfig,
@@ -86,7 +87,7 @@ export const retrieverQuerySchema = {
   from: z
     .string()
     .describe(
-      'Start of the query window. Accepts ISO8601 (`2026-01-15T00:00:00Z`), epoch millis, or relative (`now-1h`, `now-24h`, `now-7d`). Normalized to the engine\'s `now("-1h")` form before dispatch.'
+      'Start of the query window. Accepts ISO8601 (`2026-01-15T00:00:00Z`), epoch millis, or relative (`now-1h`, `now-24h`, `now-7d`; units `s`, `m`, `h`, `d`, `w`). Normalized to the engine\'s `now("-1h")` form before dispatch.'
     ),
   to: z
     .string()
@@ -96,7 +97,9 @@ export const retrieverQuerySchema = {
     .array(z.string())
     .optional()
     .describe(
-      'JavaScript filter expressions evaluated in-memory against each decoded event after the Bloom-scoped fetch. Full TenX JS API: `this.customer_id === "acme-corp"`, `this.http_code.startsWith("5")`. Filters are AND-combined.'
+      'Filter expressions evaluated in-memory against each decoded event after the Bloom-scoped fetch. ' +
+        RETRIEVER_FILTER_SYNTAX +
+        ' Filters are AND-combined.'
     ),
   target: z
     .string()

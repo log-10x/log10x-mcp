@@ -24,6 +24,7 @@ import {
 } from '../lib/cli-output-parser.js';
 import { computeConcentration, type PatternConcentration } from '../lib/variable-concentration.js';
 import { fmtCount, fmtBytes } from '../lib/format.js';
+import { buildFieldEqualsFilter } from '../lib/retriever-expr.js';
 import { renderNextActions, type NextAction } from '../lib/next-actions.js';
 import { type StructuredOutput } from '../lib/output-types.js';
 import { buildNotConfiguredEnvelope } from '../lib/not-configured.js';
@@ -609,7 +610,7 @@ function totalSeverityDistribution(patterns: PatternConcentration[]): Record<str
 
 // ── Next actions ──
 
-function buildNextActions(p: PatternConcentration, environment?: string): string[] {
+export function buildNextActions(p: PatternConcentration, environment?: string): string[] {
   const actions: string[] = [];
   const identity = p.symbolMessage || p.templateHash;
   const envArg = environment ? `, environment: '${environment}'` : '';
@@ -633,10 +634,12 @@ function buildNextActions(p: PatternConcentration, environment?: string): string
   if (strong && strong.topValues[0] && p.symbolMessage) {
     const slot = strong.inferredName.replace(/\s*\(inferred\)$/i, '');
     const val = strong.topValues[0].value;
-    const jsFilter = `event.${slot} === ${JSON.stringify(val)}`;
-    actions.push(
-      `call \`log10x_retriever_query({ pattern: '${p.symbolMessage}', filters: [${JSON.stringify(jsFilter)}] })\` to retrieve all historical events concentrated on ${slot}=${truncate(val, 40)} (requires Retriever tier).`
-    );
+    const filter = buildFieldEqualsFilter(slot, val);
+    if (filter) {
+      actions.push(
+        `call \`log10x_retriever_query({ pattern: '${p.symbolMessage}', filters: [${JSON.stringify(filter)}] })\` to retrieve all historical events concentrated on ${slot}=${truncate(val, 40)} (requires Retriever tier).`
+      );
+    }
     actions.push(
       `native Datadog follow-up: \`dog log search '@${slot}:"${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"' --from now-24h\`: filters to the dominant variable concentration directly in the SIEM.`
     );
@@ -649,7 +652,7 @@ function buildNextActions(p: PatternConcentration, environment?: string): string
  * Structured NEXT_ACTIONS for autonomous-chain agents. Mirrors the prose
  * from buildNextActions but emits typed args ready to consume.
  */
-function buildStructuredNextActions(
+export function buildStructuredNextActions(
   patterns: PatternConcentration[],
   environment?: string
 ): NextAction[] {
@@ -674,6 +677,8 @@ function buildStructuredNextActions(
       if (strong && strong.topValues[0]) {
         const slot = strong.inferredName.replace(/\s*\(inferred\)$/i, '');
         const val = strong.topValues[0].value;
+        const filter = buildFieldEqualsFilter(slot, val);
+        if (!filter) continue;
         out.push({
           tool: 'log10x_retriever_query',
           args: {
@@ -682,7 +687,7 @@ function buildStructuredNextActions(
             // window which matches the prose suggestion's intent for
             // "historical events" — agents can override.
             from: 'now-30d',
-            filters: [`event.${slot} === ${JSON.stringify(val)}`],
+            filters: [filter],
           },
           reason: `historical events concentrated on ${slot}=${truncate(val, 40)}`,
         });

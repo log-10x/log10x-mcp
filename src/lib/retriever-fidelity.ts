@@ -19,6 +19,7 @@
 import type { EnvConfig } from './environments.js';
 import { queryInstant } from './api.js';
 import { resolvePatternInput } from './pattern-input.js';
+import { toRetrieverOffset } from './retriever-expr.js';
 
 export type FidelityMode = 'full' | 'per_window_sampled';
 
@@ -398,20 +399,18 @@ function scalarValue(resp: unknown): number | undefined {
 export function timeExprToMs(expr: string, nowMs: number = Date.now()): number {
   const trimmed = expr.trim();
   if (trimmed === 'now') return nowMs;
-  const rel = trimmed.match(/^now\s*([+-])\s*(\d+)\s*([smhdwMy])$/);
+  const rel = trimmed.match(/^now\s*([+-])\s*(\d+)\s*([A-Za-z]+)$/);
   if (rel) {
     const sign = rel[1] === '-' ? -1 : 1;
-    const n = parseInt(rel[2], 10);
-    const unit = rel[3];
-    const ms = unitToMs(unit) * n;
+    const { amount, unit } = toRetrieverOffset(rel[2], rel[3]);
+    const ms = unitToMs(unit) * parseInt(amount, 10);
     return nowMs + sign * ms;
   }
-  const inner = trimmed.match(/^now\s*\(\s*"([+-])(\d+)([smhdwMy])"\s*\)$/);
+  const inner = trimmed.match(/^now\s*\(\s*"([+-])(\d+)([A-Za-z]+)"\s*\)$/);
   if (inner) {
     const sign = inner[1] === '-' ? -1 : 1;
-    const n = parseInt(inner[2], 10);
-    const unit = inner[3];
-    return nowMs + sign * unitToMs(unit) * n;
+    const { amount, unit } = toRetrieverOffset(inner[2], inner[3]);
+    return nowMs + sign * unitToMs(unit) * parseInt(amount, 10);
   }
   if (/^\d+$/.test(trimmed)) return parseInt(trimmed, 10);
   const parsed = Date.parse(trimmed);
@@ -419,7 +418,7 @@ export function timeExprToMs(expr: string, nowMs: number = Date.now()): number {
   throw new Error(`Cannot interpret time expression: ${expr}`);
 }
 
-function unitToMs(unit: string): number {
+function unitToMs(unit: 's' | 'm' | 'h' | 'd'): number {
   switch (unit) {
     case 's':
       return 1000;
@@ -429,13 +428,5 @@ function unitToMs(unit: string): number {
       return 3_600_000;
     case 'd':
       return 86_400_000;
-    case 'w':
-      return 7 * 86_400_000;
-    case 'M':
-      return 30 * 86_400_000;
-    case 'y':
-      return 365 * 86_400_000;
-    default:
-      throw new Error(`Unknown time unit: ${unit}`);
   }
 }

@@ -35,6 +35,7 @@ import { getRetrieverState } from '../lib/retriever-state.js';
 import { buildEnvelope, type StructuredOutput } from '../lib/output-types.js';
 import { wrapBackendError } from '../lib/primitive-errors.js';
 import { newChassisTelemetry, buildChassisErrorEnvelope } from '../lib/chassis-envelope.js';
+import { RETRIEVER_FILTER_SYNTAX } from '../lib/retriever-expr.js';
 import { requireWriteAccess } from '../lib/read-only-guard.js';
 import { guardPatternArgs, patternNotMatchedEnvelope, withMatchNote } from '../lib/pattern-input.js';
 
@@ -58,7 +59,7 @@ export const backfillMetricSchema = {
     .describe('How to aggregate events within each bucket. `count` is the default and matches the "how many events happened" question.'),
   from: z
     .string()
-    .describe('Start of the backfill window: ISO8601 (`2026-01-15T00:00:00Z`) or relative (`now-90d`).'),
+    .describe('Start of the backfill window: ISO8601 (`2026-01-15T00:00:00Z`) or relative (`now-90d`; units `s`, `m`, `h`, `d`, `w`).'),
   to: z
     .string()
     .default('now')
@@ -70,7 +71,7 @@ export const backfillMetricSchema = {
   filters: z
     .array(z.string())
     .optional()
-    .describe('Optional JS filter expressions over event payloads, passed through to the Retriever query.'),
+    .describe(`Optional filter expressions over event payloads, passed through to the Retriever query. ${RETRIEVER_FILTER_SYNTAX}`),
   unique_field: z
     .string()
     .optional()
