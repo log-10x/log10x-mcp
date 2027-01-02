@@ -2,6 +2,7 @@
  * Item 10: the fleet-default step after the POC on a Datadog Receiver plan,
  * and the isolated number rule it shares with the change report.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

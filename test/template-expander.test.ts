@@ -2,6 +2,7 @@
  * Unit tests for template-expander.ts
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { expandTemplate, expandedByteLength } from '../src/lib/template-expander.js';

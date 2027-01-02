@@ -1,5 +1,6 @@
 /** The per-host routes: the pipe add-on, the file relay beside it, and the choice between them. */
 
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';

@@ -4,6 +4,7 @@
  * every Splunk plan stays short enough to read at a glance.
  */
 
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

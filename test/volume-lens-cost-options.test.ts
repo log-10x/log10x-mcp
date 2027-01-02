@@ -4,6 +4,7 @@
  * provenance leak). It must forward monthly_volume_gb verbatim into every
  * mode's routes_to.args so the downstream estimate_savings inherits it.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { executeCostOptions } from '../src/tools/cost-options.js';

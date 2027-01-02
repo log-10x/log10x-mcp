@@ -1,3 +1,4 @@
+import './helpers/no-aws.js';
 import { test, beforeEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fs } from 'fs';

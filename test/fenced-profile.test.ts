@@ -13,6 +13,7 @@
  * the fence instead of a retry hint pointing at a gateway they cannot reach.
  */
 
+import './helpers/no-aws.js';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { promises as fs } from 'fs';

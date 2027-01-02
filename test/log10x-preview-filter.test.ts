@@ -11,6 +11,7 @@
  *   - no-signal path (empty patterns) renders a text message not a table
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { executePreviewFilter, type PreviewFilterEnvelope } from '../src/tools/preview-filter.js';

@@ -12,6 +12,7 @@
  * every 30 minutes, found no blobs and was reported as the verdict for the
  * whole hour.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { markerSetSettled, probeVerdictLocalizes } from '../src/lib/retriever-api.js';

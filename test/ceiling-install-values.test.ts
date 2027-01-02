@@ -3,6 +3,7 @@
  * install, independent of the fleet default, and the error keep count and
  * totals file on the first engine that declares them (1.1.146).
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

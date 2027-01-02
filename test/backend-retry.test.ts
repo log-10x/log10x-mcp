@@ -8,6 +8,7 @@
  * deterministic failure-rate path used by the stress tests.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer, type Server } from 'node:http';

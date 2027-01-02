@@ -4,6 +4,7 @@
  * GitHub Actions run for the gitops pull, the wizard, the Receiver's events
  * unit on 1.1.146, and the gitops path the mute-list emitters now set.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

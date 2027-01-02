@@ -9,6 +9,7 @@
  * what `runEstimateForecast` actually passes in, against a stubbed metrics
  * backend so nothing here touches a network.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

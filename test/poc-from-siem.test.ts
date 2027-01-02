@@ -12,6 +12,7 @@
  * snapshot_id` rejection path.
  */
 
+import './helpers/no-aws.js';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'crypto';

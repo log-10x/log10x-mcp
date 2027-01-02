@@ -4,6 +4,7 @@
  * being present locally, like file-output-severity.test.ts; the
  * packaged-engine-smoke job runs it after pulling the image.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

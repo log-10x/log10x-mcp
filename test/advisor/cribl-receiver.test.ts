@@ -4,6 +4,7 @@
  * Leader, the Splunk step, detection, and the wizard path that reaches them.
  */
 
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parse, parseAllDocuments } from 'yaml';

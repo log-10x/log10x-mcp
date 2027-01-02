@@ -3,6 +3,7 @@
  * from the per-pattern series the engine's Datadog metric output publishes.
  * Every Datadog response is a stub with the documented shape. No network.
  */
+import './helpers/no-aws.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 

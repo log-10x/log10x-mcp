@@ -4,6 +4,7 @@
  * without a cluster snapshot, and the records the Log10x App reads back.
  */
 
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

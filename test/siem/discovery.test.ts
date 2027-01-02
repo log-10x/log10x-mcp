@@ -9,6 +9,7 @@
  * detection doesn't false-positive or false-negative.
  */
 
+import '../helpers/no-aws.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 

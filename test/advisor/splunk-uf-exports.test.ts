@@ -1,5 +1,6 @@
 /** The names and options a bundle of the advisor library calls. */
 
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

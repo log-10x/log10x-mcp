@@ -12,6 +12,7 @@
  *
  * Mirrors test/volume-lens-cost-options.test.ts's forwarding assertion.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { executeCostOptions } from '../src/tools/cost-options.js';

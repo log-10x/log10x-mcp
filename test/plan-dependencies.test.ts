@@ -3,6 +3,7 @@
  * ALL planned rows, slice disclosure, default-exclude re-solve, honesty notes.
  * Uses the _setInventoryFetcher seam; no network.
  */
+import './helpers/no-aws.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import {

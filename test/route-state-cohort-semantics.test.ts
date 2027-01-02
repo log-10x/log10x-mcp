@@ -19,6 +19,7 @@
  * These tests assert MEANING, not query text. They fail on the old selectors
  * regardless of how the query happens to be spelled.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

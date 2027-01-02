@@ -14,6 +14,7 @@
  * Skips when docker is unavailable (CI's packaged-engine-smoke lane has it;
  * unit-only environments do not).
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';

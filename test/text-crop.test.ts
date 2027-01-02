@@ -8,6 +8,7 @@
  * midEllipsis keeps the tail.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { midEllipsis, codepointLength } from '../src/lib/text-crop.js';

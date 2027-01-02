@@ -15,6 +15,7 @@
  *      byte-cap file with a different value grammar, where a sub-1 "cap"
  *      is a per-container regulator opt-out.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync, readFileSync, existsSync, rmSync } from 'node:fs';

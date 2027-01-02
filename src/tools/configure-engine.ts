@@ -3706,10 +3706,10 @@ function mergeIntentJson(existingJson: string | undefined, entries: ActionIntent
   if (existingJson) {
     const parsed = parseActionIntent(existingJson);
     if (!parsed.json_parse_error) {
-      for (const e of parsed.entries) merged.set(`${e.service} ${e.pattern_hash}`, e);
+      for (const e of parsed.entries) merged.set(`${e.service}\0${e.pattern_hash}`, e);
     }
   }
-  for (const e of entries) merged.set(`${e.service} ${e.pattern_hash}`, e);
+  for (const e of entries) merged.set(`${e.service}\0${e.pattern_hash}`, e);
   return writeActionIntent([...merged.values()], { updated_at_iso: new Date().toISOString() });
 }
 

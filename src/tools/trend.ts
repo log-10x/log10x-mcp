@@ -25,6 +25,7 @@ import {
   recordQuery,
 } from '../lib/chassis-envelope.js';
 import { resolvePatternHashFromMetrics } from '../lib/resolve-pattern-hash.js';
+import { guardPatternArgs, patternNotMatchedEnvelope, withMatchNote } from '../lib/pattern-input.js';
 import { resolveVolumeLens, volumeLensDisclosure, type VolumeLensResolution } from '../lib/volume-lens.js';
 
 export const trendSchema = {
@@ -163,6 +164,11 @@ export async function executeTrend(
       telemetry: chassisTelemetry,
     });
   }
+
+  const guarded = await guardPatternArgs(env, args, 'lookup');
+  if (guarded.miss) return patternNotMatchedEnvelope('log10x_pattern_trend', guarded.miss);
+  if (guarded.matched) return withMatchNote(await executeTrend(guarded.args, env), guarded.matched);
+  args = guarded.args;
 
   // Resolve pattern name from hash when only pattern_hash is given.
   // We need a name for the PromQL query (pattern label selector).

@@ -14,6 +14,7 @@
  *  10. commit_strategy field
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { parsePolicyYaml, PolicyLoadError } from '../src/lib/policy-loader.js';

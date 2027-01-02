@@ -21,6 +21,7 @@
  * built over the raw text that carries the stamped hash. So the retrieval looked
  * healthy at every stage the funnel reports, and returned nothing.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, readFileSync } from 'node:fs';

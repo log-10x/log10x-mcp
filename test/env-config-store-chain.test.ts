@@ -18,6 +18,7 @@
  * the chain (we want to assert which store handled each call).
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

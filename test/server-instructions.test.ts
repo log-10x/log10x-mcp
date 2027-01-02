@@ -5,6 +5,7 @@
  * drop out of it: the orientation handshake, and the prospect lane the
  * homepage teaches ("run a cost POC", "define a plan that cuts 30%").
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { SERVER_INSTRUCTIONS } from '../src/lib/server-instructions.js';

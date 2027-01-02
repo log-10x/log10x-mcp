@@ -13,6 +13,7 @@
  * These tests pin the aggregate behaviour: below the coverage floor the
  * recommender refuses and says why, and above it nothing changes.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

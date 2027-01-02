@@ -147,6 +147,7 @@ All of these variables are optional.
 | `LOG10X_API_BASE` | Base URL for account, sign-in and license calls. Default `https://api.log10x.com`. |
 | `LOG10X_ENV_ID` | Selects which environment in the account to use. |
 | `LOG10X_MCP_DISABLE_WRITE` | `true` registers only the read-only tools. |
+| `LOG10X_MCP_READ_ONLY` | Set `LOG10X_MCP_READ_ONLY=true` to stop the MCP tools from opening pull requests, writing ConfigMaps, signing in or out, or changing your saved settings, environments, API key or metrics backend. Searches and local report files still work. The MCP can still request a license and refresh a saved sign-in. The recurring run is a separate job. Set the variable there too to stop its changes. |
 | `LOG10X_MCP_ENABLED_CATEGORIES`, `LOG10X_MCP_DISABLED_CATEGORIES` | Comma-separated tool groups to allow or skip. |
 | `LOG10X_CUSTOMER_METRICS_URL`, `_TYPE`, `_AUTH` | The Prometheus-compatible backend the cost tools read the engine's metrics from: Grafana Cloud, Amazon Managed Prometheus, Datadog or generic Prometheus. |
 | `LOG10X_TENX_MODE` | `local` or `docker` for tools that run the engine. When unset, the server uses `tenx` from PATH if present, otherwise Docker. |
@@ -158,7 +159,7 @@ All of these variables are optional.
 | `LOG10X_GH_REPO`, `LOG10X_GITOPS_REPO_PATH` | The Git repo the engine pulls its policy from, and its local checkout, for `log10x_configure_engine`. |
 | `LOG10X_RETRIEVER_TIMEOUT_MS`, `LOG10X_RETRIEVER_POLL_MS` | Retriever query timeout (default 180000) and poll interval (default 1500). |
 | `LOG10X_RETRIEVER_LOG_GROUP` | CloudWatch log group of the Retriever's query events, used to explain an empty result. |
-| `LOG10X_RETRIEVER_AUTH_HEADER`, `LOG10X_RETRIEVER_AUTH_VALUE` | Auth header for Retriever queries. |
+| `LOG10X_RETRIEVER_AUTH_HEADER`, `LOG10X_RETRIEVER_AUTH_VALUE` | Auth header for a Retriever behind a proxy that requires one. None is sent by default. |
 | `LOG10X_OFFLOAD_BUCKET` | S3 bucket for offloaded events. |
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | Sends the server's own tool-call traces to an OTLP endpoint. Needs `@opentelemetry/sdk-node`, `@opentelemetry/exporter-trace-otlp-http` and `@opentelemetry/resources` installed beside the package. |
 

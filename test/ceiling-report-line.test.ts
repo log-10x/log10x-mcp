@@ -4,6 +4,7 @@
  * went (Flex storage, or off the bill in S3) and at the Standard rate.
  * Datadog and the Kubernetes API are stubs; no network.
  */
+import './helpers/no-aws.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync } from 'node:fs';

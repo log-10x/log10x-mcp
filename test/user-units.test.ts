@@ -3,6 +3,7 @@
  * every surface a person reads, with the engine's own units left to the CSV
  * rows, and each row's reason the service's sentence.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

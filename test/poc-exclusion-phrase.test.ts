@@ -10,6 +10,7 @@
  *      `literalLeading: false`.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

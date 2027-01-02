@@ -1,6 +1,7 @@
 /**
  * query-probe.ts — window-narrowing math for the localization probe.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { nowOffsetSec, narrowWindow, recentFallbackWindow } from '../src/lib/query-probe.js';

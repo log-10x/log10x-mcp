@@ -3,6 +3,7 @@
  * at 240 characters with no marker, and the homepage demo quoted
  * "... - Transient error StatusCode.UNAVA" as if it were the line.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { PREVIEW_TEXT_MAX_CHARS, previewText } from '../src/lib/retriever-preview.js';

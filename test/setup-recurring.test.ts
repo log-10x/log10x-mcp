@@ -10,6 +10,7 @@
  *   6. Session TTL: expired session IDs start fresh.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';

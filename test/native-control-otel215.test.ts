@@ -7,6 +7,7 @@
  * datadog-service-control, and the selection moves to the services that are
  * now larger than any one Kafka class.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

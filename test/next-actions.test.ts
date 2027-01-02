@@ -4,6 +4,7 @@
  * programmatic callers extract it without regex-parsing markdown.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

@@ -10,6 +10,7 @@
  *      extension, and the honest platform constraints stated.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

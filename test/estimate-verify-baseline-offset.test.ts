@@ -13,6 +13,7 @@
  * Baseline window is "7d" and post window is "14d", so the range bracket
  * (`[7d]` vs `[14d]`) discriminates the two cohorts.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runEstimateVerify } from '../src/tools/estimate-savings.js';

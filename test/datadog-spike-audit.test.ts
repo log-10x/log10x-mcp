@@ -3,6 +3,7 @@
  * Every Datadog response is a stub with the documented /api/v1/query shape
  * (pointlist of [ms, value]). No network.
  */
+import './helpers/no-aws.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 

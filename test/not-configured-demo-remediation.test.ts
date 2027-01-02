@@ -10,6 +10,7 @@
  * "no such tool".
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderNotConfigured, defaultActionsForKind } from '../src/lib/not-configured.js';

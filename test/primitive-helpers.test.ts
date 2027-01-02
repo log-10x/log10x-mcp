@@ -7,6 +7,7 @@
  * Each helper is pure (no I/O, no env), so fixtures pin behavior exactly.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

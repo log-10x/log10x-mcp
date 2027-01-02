@@ -14,6 +14,7 @@
  *   6. target_hash supplied → metric backend is never called.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runRetrieverProbe, type ProbeDeps, REMEDIES } from '../src/lib/retriever-probe.js';

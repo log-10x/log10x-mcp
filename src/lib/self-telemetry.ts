@@ -2,7 +2,7 @@
  * MCP self-telemetry — `log10x_mcp_tool_call_total` and `log10x_mcp_started_total`.
  *
  * Counters that fire on each tool dispatch and on server boot. Periodically
- * flushed to a Prometheus-compatible remote_write endpoint using the native
+ * flushed to the remote_write endpoint in LOG10X_TELEMETRY_URL using the native
  * wire format (protobuf + snappy), so it works against any standard receiver
  * including Log10x's hosted Prometheus at prometheus.log10x.com/api/v1/write.
  *
@@ -31,9 +31,12 @@
  * name + outcome + tier only — env identity is implicit in the tenant the
  * write is auth'd to, not embedded as a label.
  *
- * Gating: silent no-op unless BOTH of the following are set:
+ * Gating: silent no-op unless BOTH of the following are set, and always in
+ * read-only mode (LOG10X_MCP_READ_ONLY):
  *   - LOG10X_API_KEY (required — identifies the customer)
- *   - LOG10X_TELEMETRY_URL (or PROMETHEUS_REMOTE_WRITE_URL fallback) — push target
+ *   - LOG10X_TELEMETRY_URL: push target
+ *
+ * The X-10X-Auth header goes only to log10x.com and its subdomains over https.
  *
  * Counter semantics: counters are CUMULATIVE per process lifetime — never
  * reset on flush (Prometheus counters must monotonically increase between
@@ -43,6 +46,7 @@
 import protobuf from 'protobufjs';
 import snappy from 'snappyjs';
 import type { Environments, EnvConfig } from './environments.js';
+import { isReadOnlyMode } from './read-only-guard.js';
 
 // Prometheus remote_write WriteRequest schema, inline.
 // https://prometheus.io/docs/concepts/remote_write_spec/
@@ -246,17 +250,28 @@ function resolveTargetEnv(envs: Environments, envId: string | undefined): EnvCon
   return envs.default ?? null;
 }
 
+/** True for https addresses on log10x.com or a subdomain of it. */
+function isLog10xHttpsUrl(address: string): boolean {
+  try {
+    const { protocol, hostname } = new URL(address);
+    return protocol === 'https:' && (hostname === 'log10x.com' || hostname.endsWith('.log10x.com'));
+  } catch {
+    return false;
+  }
+}
+
 /**
- * Push pending counters to the configured Prometheus remote_write endpoint.
- * Uses native protobuf + snappy. Each writable env gets its own POST with
- * `<apiKey>/<envId>` auth so the metric lands in that env's tenant.
+ * Push pending counters to LOG10X_TELEMETRY_URL. Uses native protobuf +
+ * snappy. Each writable env gets its own POST; on a log10x.com address it
+ * carries `<apiKey>/<envId>` auth so the metric lands in that env's tenant.
  *
  * Counters are NOT reset on flush — they're cumulative for the lifetime
  * of this process; restart = counter reset (handled by PromQL rate()).
  */
 export async function flush(): Promise<void> {
   if (flushInFlight) return;
-  const writeUrl = process.env.LOG10X_TELEMETRY_URL || process.env.PROMETHEUS_REMOTE_WRITE_URL;
+  if (isReadOnlyMode()) return;
+  const writeUrl = process.env.LOG10X_TELEMETRY_URL;
   if (!writeUrl) return;
   const envs = envsProvider?.();
   if (!envs) return; // env list not loaded yet — wait for next flush
@@ -267,6 +282,7 @@ export async function flush(): Promise<void> {
   const grouped = groupPointsByWritableEnv(envs, points);
   if (grouped.size === 0) return; // every point's target env is read-only
 
+  const sendAuth = isLog10xHttpsUrl(writeUrl);
   flushInFlight = true;
   try {
     for (const { env, points: envPoints } of grouped.values()) {
@@ -279,7 +295,7 @@ export async function flush(): Promise<void> {
             'Content-Type': 'application/x-protobuf',
             'Content-Encoding': 'snappy',
             'X-Prometheus-Remote-Write-Version': '0.1.0',
-            'X-10X-Auth': `${env.apiKey}/${env.envId}`,
+            ...(sendAuth ? { 'X-10X-Auth': `${env.apiKey}/${env.envId}` } : {}),
           },
           body: compressed as unknown as BodyInit,
         });

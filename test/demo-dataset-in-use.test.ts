@@ -1,3 +1,4 @@
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { applyDemoEnv, demoDatasetInUse, DEMO_FALLBACK_FLAG } from '../src/lib/demo-env.js';

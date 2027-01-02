@@ -3,6 +3,7 @@
  * list price only where the vendor sells logs per GB, and a default rate
  * everywhere else. Datadog's default also states Datadog's own units.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

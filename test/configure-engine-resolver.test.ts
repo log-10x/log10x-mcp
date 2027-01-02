@@ -9,6 +9,7 @@
  * byte-identical auto_recommend=false legacy path.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { _resolveServiceAction } from '../src/tools/configure-engine.js';

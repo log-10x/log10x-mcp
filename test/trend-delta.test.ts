@@ -4,6 +4,7 @@
  * Covers all five Badge states and their edge cases.
  */
 
+import './helpers/no-aws.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeTrendDelta } from '../src/lib/trend-delta.js';

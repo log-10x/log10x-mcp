@@ -17,6 +17,7 @@
  *  10. readRecentHistory: returns N most recent runs
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';

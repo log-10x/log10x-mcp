@@ -7,6 +7,7 @@
  *  - a github pull against a nonexistent ref scans zero files with engine
  *    success:true — must be `no_signal`, never `success`.
  */
+import './helpers/no-aws.js';
 import { strict as assert } from 'node:assert';
 import { test } from 'node:test';
 import { deriveOutcome } from '../src/tools/compile-status.js';

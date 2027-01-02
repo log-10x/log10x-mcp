@@ -9,6 +9,7 @@
  *   4. The internal helpers correctly gate the action menu by tier.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

@@ -8,6 +8,7 @@
  * actions list and markdown; this one now does too.
  */
 
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

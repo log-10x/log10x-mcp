@@ -10,6 +10,7 @@
  *   - jaccardSimilarity: pure Jaccard math
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import { strict as assert } from 'node:assert';
 import { __testables } from '../src/tools/pattern-examples.js';

@@ -10,6 +10,7 @@
  * Fix: a plan is feasible if it hits the byte target OR the dollar target.
  * The per-row saved_dollars already captures tier_down's rate delta.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isPlanFeasible } from '../src/tools/configure-engine.js';

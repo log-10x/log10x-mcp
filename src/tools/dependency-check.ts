@@ -43,6 +43,7 @@ import {
 import type { SiemId } from '../lib/siem/pricing.js';
 import { newChassisTelemetry, recordQuery, buildChassisEnvelope, buildChassisErrorEnvelope } from '../lib/chassis-envelope.js';
 import { loadEnvironments } from '../lib/environments.js';
+import { guardPatternArgs, patternNotMatchedEnvelope, withMatchNote } from '../lib/pattern-input.js';
 import { resolvePatternHashFromMetrics } from '../lib/resolve-pattern-hash.js';
 
 export const dependencyCheckSchema = {
@@ -155,6 +156,15 @@ export async function executeDependencyCheck(args: DependencyCheckArgs): Promise
     });
   }
 
+  const envs = await loadEnvironments().catch(() => undefined);
+  const env = envs?.default ?? envs?.lastUsed;
+  if (env) {
+    const guarded = await guardPatternArgs(env, args, 'exact');
+    if (guarded.miss) return patternNotMatchedEnvelope('log10x_dependency_check', guarded.miss);
+    if (guarded.matched) return withMatchNote(await executeDependencyCheck(guarded.args), guarded.matched);
+    args = guarded.args;
+  }
+
   // Pattern existence validation. Attempt a cheap metrics-backend probe when
   // an env is configured — does NOT block the tool on failure, only discloses.
   const patternValidation: DependencyCheckSummary['pattern_validation'] = {
@@ -163,8 +173,6 @@ export async function executeDependencyCheck(args: DependencyCheckArgs): Promise
     basis: 'not_checked',
   };
   try {
-    const envs = await loadEnvironments();
-    const env = envs.default ?? envs.lastUsed;
     if (env) {
       const canonicalPattern = normalizePattern(args.pattern);
       const hash = await resolvePatternHashFromMetrics(env, canonicalPattern);

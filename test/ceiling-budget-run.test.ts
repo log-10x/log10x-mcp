@@ -7,6 +7,7 @@
  * git path, the hourly schedule and services with their own number.
  * Datadog and the Kubernetes API are stubs; no network.
  */
+import './helpers/no-aws.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';

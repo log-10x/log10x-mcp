@@ -4,6 +4,7 @@
  * `auto_apply: true` call writes it. The gitops delivery still opens its PR,
  * which the operator merges.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { z } from 'zod';

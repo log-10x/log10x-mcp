@@ -18,6 +18,7 @@
  * writes expectedMarkers=0 and the client falls back to a quiet-window guess.
  * The guess is fine. Reporting the guess as fact is not.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { buildRetrieverQueryHumanSummary as buildHumanSummary } from '../src/tools/retriever-query.js';

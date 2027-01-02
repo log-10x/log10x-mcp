@@ -4,6 +4,7 @@
  * from the frozen-tier recipe, and setup_recurring pointing at both.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

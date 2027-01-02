@@ -15,6 +15,7 @@
  * Setup mirrors estimate-verify-baseline-offset.test.ts: a stub metrics backend
  * returns scalar kept/dropped cohorts so the verify math is deterministic.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { runEstimateVerify } from '../src/tools/estimate-savings.js';

@@ -18,6 +18,7 @@
  */
 import type { EnvConfig } from './environments.js';
 import { queryInstant } from './api.js';
+import { resolvePatternInput } from './pattern-input.js';
 
 export type FidelityMode = 'full' | 'per_window_sampled';
 
@@ -171,7 +172,9 @@ export async function fetchReporterPatternStats(
   // this returns early and the fabricated PromQL is never issued. Rewriting it
   // against the real metric and label is a separate change that needs verifying
   // against a live backend, not a swap of identifiers on faith.
-  const pattern = extractPatternName(search);
+  const named = extractPatternName(search);
+  const resolved = named ? await resolvePatternInput(env, named, 'exact') : undefined;
+  const pattern = resolved?.ok ? resolved.value : undefined;
   if (!pattern) {
     return { note: 'pattern-scoped fidelity comparison unavailable: no pattern identity in the search expression' };
   }

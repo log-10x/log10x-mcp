@@ -4,6 +4,7 @@
  * nodes that container runs on; a Receiver beside a central forwarder sees the
  * whole stream and gets the undivided cap.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

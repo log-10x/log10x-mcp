@@ -11,6 +11,7 @@
  * caps.csv) to the same branch before opening the PR, mirroring the kubectl
  * path.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { renderPrCommand } from '../src/tools/configure-engine.js';

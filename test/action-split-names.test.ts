@@ -11,6 +11,7 @@
  *      WeeklyVerifyResult rows the commitment-report aggregator merges.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeActionSplit } from '../src/tools/estimate-savings.js';

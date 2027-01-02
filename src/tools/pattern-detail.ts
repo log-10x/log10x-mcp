@@ -47,6 +47,7 @@ import {
 } from '../lib/chassis-envelope.js';
 import { oneLine } from '../lib/siem/sample.js';
 import { resolvePatternHashFromMetrics } from '../lib/resolve-pattern-hash.js';
+import { guardPatternArgs, isPatternIdentity, patternNotMatchedEnvelope, withMatchNote } from '../lib/pattern-input.js';
 import { resolveVolumeLens, volumeLensDisclosure, type VolumeLensResolution } from '../lib/volume-lens.js';
 
 // ─── Schema ───────────────────────────────────────────────────────────────────
@@ -559,7 +560,7 @@ export async function executePatternDetail(args: {
     // Prefer the human-readable pattern name when the caller supplied one
     // (args.pattern); only fall back to a generic descriptor when the caller
     // supplied a hash. The hash stays in payload.pattern_hash + actions.
-    const id = args.pattern ?? '(unnamed pattern)';
+    const id = args.pattern && isPatternIdentity(args.pattern) ? args.pattern : '(unnamed pattern)';
     return buildChassisEnvelope({
       tool: 'log10x_pattern_detail',
       view: 'summary',
@@ -581,6 +582,11 @@ export async function executePatternDetail(args: {
       telemetry,
     });
   }
+
+  const guarded = await guardPatternArgs(env, args, 'lookup');
+  if (guarded.miss) return patternNotMatchedEnvelope('log10x_pattern_detail', guarded.miss);
+  if (guarded.matched) return withMatchNote(await executePatternDetail(guarded.args), guarded.matched);
+  args = guarded.args;
 
   // Resolve hash: prefer the explicit pattern_hash; fall back to name → hash
   // via metrics lookup (same authoritative path as pattern_examples).

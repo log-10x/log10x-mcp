@@ -7,6 +7,7 @@
  * the demo-unavailable line, the demo instructions, product_qa's answer text
  * and identity routing, and the engine pin in the demo image.
  */
+import './helpers/no-aws.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync, existsSync } from 'node:fs';

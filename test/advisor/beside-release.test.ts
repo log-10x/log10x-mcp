@@ -3,6 +3,7 @@
  * a second release beside it by default, and the upgrade in place on request.
  */
 
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';

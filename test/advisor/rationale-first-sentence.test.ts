@@ -4,6 +4,7 @@
  * a check as its row. Every plan is read here by the same rules.
  */
 
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 

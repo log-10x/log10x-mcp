@@ -12,6 +12,7 @@
  * envelope-shape only. The Item-5 follow-up test will assert
  * parts-sum-to-whole on the four-way action split with live data.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

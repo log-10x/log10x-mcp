@@ -10,6 +10,7 @@
  *   - the dep-check tool's vendor-resolution branches via env var setup
  */
 
+import '../helpers/no-aws.js';
 import { test, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 

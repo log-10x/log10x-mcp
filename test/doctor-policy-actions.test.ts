@@ -3,6 +3,7 @@
  * A capped container with no action row never takes its planned action, and
  * the check names it; the old check passed as soon as actions.csv had any row.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { policyActionsChecks } from '../src/tools/doctor.js';

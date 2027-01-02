@@ -2,6 +2,7 @@
  * Snapshot store tests. Covers put/get, TTL eviction, and id generation.
  */
 
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync } from 'node:fs';

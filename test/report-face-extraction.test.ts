@@ -1,3 +1,4 @@
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { segmentLine, buildFace, MAX_FACE_LINES } from '../src/lib/report/face-extraction.js';

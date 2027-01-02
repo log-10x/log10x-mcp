@@ -6,6 +6,7 @@
  * through a fake `aws` on PATH and a stand-in SDK client, and the fall-through
  * between them.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, writeFileSync, chmodSync, rmSync } from 'node:fs';

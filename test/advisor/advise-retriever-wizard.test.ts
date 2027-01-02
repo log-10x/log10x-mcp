@@ -12,6 +12,7 @@
  *   - session isolation: each snapshot_id has its own state
  */
 
+import '../helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { tmpdir } from 'node:os';

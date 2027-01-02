@@ -16,7 +16,7 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { CloudWatchLogsClient, DescribeLogStreamsCommand, GetLogEventsCommand } from '@aws-sdk/client-cloudwatch-logs';
 
-const hdrs = { 'X-10X-Auth': `${process.env.LOG10X_API_KEY}/${process.env.LOG10X_ENV_ID}`, 'Content-Type': 'application/json' };
+const hdrs = { 'Content-Type': 'application/json' };
 const cw = new CloudWatchLogsClient({ region: 'us-east-1' });
 const LG = '/tenx/demo-retriever/query';
 

@@ -11,6 +11,7 @@
  *   7. observe_only replaces 'pass'; no 'manual' mode exists.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

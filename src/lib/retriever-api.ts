@@ -28,9 +28,8 @@
  *     same budget but typically finish in seconds because each query is
  *     scoped to a small sub-window.
  *
- * Authentication piggybacks on the same X-10X-Auth header the Prometheus
- * gateway uses (apiKey/envId). Override via LOG10X_RETRIEVER_AUTH_HEADER /
- * LOG10X_RETRIEVER_AUTH_VALUE if the deployment uses a different scheme.
+ * An auth header is sent only when LOG10X_RETRIEVER_AUTH_HEADER and
+ * LOG10X_RETRIEVER_AUTH_VALUE are both set.
  */
 
 import { execFile } from 'node:child_process';
@@ -853,14 +852,11 @@ async function getDefaultTarget(): Promise<string> {
   return r.target || 'app';
 }
 
-function authHeaders(env: EnvConfig): Record<string, string> {
+function authHeaders(): Record<string, string> {
   const customHeader = process.env.LOG10X_RETRIEVER_AUTH_HEADER;
   const customValue = process.env.LOG10X_RETRIEVER_AUTH_VALUE;
-  if (customHeader && customValue) {
-    return { [customHeader]: customValue, 'Content-Type': 'application/json' };
-  }
   return {
-    'X-10X-Auth': `${env.apiKey}/${env.envId}`,
+    ...(customHeader && customValue ? { [customHeader]: customValue } : {}),
     'Content-Type': 'application/json',
   };
 }
@@ -960,7 +956,7 @@ export function setLambdaUrlPosterForTest(fn: ((url: string, jsonBody: string) =
 }
 
 export async function submitQuery(
-  env: EnvConfig,
+  _env: EnvConfig,
   body: Record<string, unknown>
 ): Promise<SubmitResponse> {
   const base = await getRetrieverUrl();
@@ -1003,7 +999,7 @@ export async function submitQuery(
   const path = process.env.LOG10X_RETRIEVER_QUERY_PATH || '/streamer/query';
   const resp = await fetch(`${base}${path}`, {
     method: 'POST',
-    headers: authHeaders(env),
+    headers: authHeaders(),
     body: JSON.stringify(body),
   });
 

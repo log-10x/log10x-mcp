@@ -8,6 +8,7 @@
  *   3. Existing state field is still present and unchanged.
  */
 
+import './helpers/no-aws.js';
 import { describe, it } from 'node:test';
 import assert from 'node:assert/strict';
 import { computeTrendDelta } from '../src/lib/trend-delta.js';

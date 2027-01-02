@@ -7,6 +7,7 @@
   * isClusterInternalUrl is the gate.
  */
 
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { isClusterInternalUrl } from '../src/tools/doctor.js';

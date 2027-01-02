@@ -17,6 +17,7 @@
  * so they must be set before importing interactive-query (via pattern-detail).
  */
 
+import './helpers/no-aws.js';
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import type { StubProm } from './helpers/stub-prom.js';

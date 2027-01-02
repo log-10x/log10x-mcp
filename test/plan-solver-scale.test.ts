@@ -1,3 +1,4 @@
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { solvePlan, type SolverPattern } from '../src/lib/plan-solver.js';

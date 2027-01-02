@@ -18,6 +18,7 @@
  *   3. Bytes-only / no legacy suffix rows — parse cleanly with no suffix.
  *   4. Action-bucket helpers — empty start + attributed-total arithmetic.
  */
+import './helpers/no-aws.js';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import {

@@ -17,6 +17,7 @@
  * cannot tell which half is wrong.
  */
 
+import './helpers/no-aws.js';
 import { test, beforeEach, afterEach } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
