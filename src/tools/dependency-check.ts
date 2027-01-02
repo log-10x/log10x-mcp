@@ -30,6 +30,7 @@
 import { z } from 'zod';
 import { normalizePattern } from '../lib/format.js';
 import { renderNextActions, type NextAction } from '../lib/next-actions.js';
+import { shQuote } from '../lib/siem/export-plan/_shared.js';
 import { agentOnly } from '../lib/agent-only.js';
 import {
   resolveSiemSelection,
@@ -377,7 +378,7 @@ async function executeDependencyCheckInner(args: DependencyCheckArgs, sumOut?: {
   return block ? `${result}\n\n${block}` : result;
 }
 
-function renderBashFallback(
+export function renderBashFallback(
   vendor: SiemId,
   whyFallback: string,
   pattern: string,
@@ -395,10 +396,10 @@ function renderBashFallback(
   }
 
   const scriptArgs: string[] = [];
-  if (svc) scriptArgs.push(`--service "${svc}"`);
-  if (sev && sev !== 'uncl' && sev !== 'unclassified') scriptArgs.push(`--severity "${sev}"`);
+  if (svc) scriptArgs.push(`--service ${shQuote(svc)}`);
+  if (sev && sev !== 'uncl' && sev !== 'unclassified') scriptArgs.push(`--severity ${shQuote(sev)}`);
   const kwTokens = tokens.filter((t) => t.length > 3).slice(0, 5);
-  if (kwTokens.length > 0) scriptArgs.push(`--keywords "${kwTokens.join(',')}"`);
+  if (kwTokens.length > 0) scriptArgs.push(`--keywords ${shQuote(kwTokens.join(','))}`);
 
   const cmd = [
     `# 1. Set credentials`,

@@ -32,6 +32,7 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 
+import { shName, shQuote } from './siem/export-plan/_shared.js';
 import { s3GetObjectText, s3ListObjects } from './s3-read.js';
 
 const execFileP = promisify(execFile);
@@ -97,11 +98,11 @@ export function storeUri(target: ObjectStoreTarget, prefix = ''): string {
 export function storeListCommand(target: ObjectStoreTarget, prefix = ''): string {
   if (target.kind === 'azure_blob') {
     return (
-      `az storage blob list --account-name ${target.storageAccount ?? '<storage-account>'} ` +
-      `--container-name ${target.container} --prefix '${prefix}' --auth-mode login -o table`
+      `az storage blob list --account-name ${shName(target.storageAccount, '<storage-account>')} ` +
+      `--container-name ${shName(target.container, '<container>')} --prefix ${shQuote(prefix)} --auth-mode login -o table`
     );
   }
-  return `aws s3 ls s3://${target.container}/${prefix}`;
+  return `aws s3 ls ${shQuote(`s3://${target.container}/${prefix}`)}`;
 }
 
 /**

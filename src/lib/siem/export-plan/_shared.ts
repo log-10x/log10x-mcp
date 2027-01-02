@@ -124,6 +124,11 @@ export function shQuote(value: string): string {
   return `'${value.replace(/'/g, `'\\''`)}'`;
 }
 
+/** A name for a command line, or the placeholder when the value is missing or is not a plain name. */
+export function shName(value: string | null | undefined, placeholder: string): string {
+  return value && /^[A-Za-z0-9][A-Za-z0-9._-]*$/.test(value) ? value : placeholder;
+}
+
 /** Strip a value down to something safe to use as a filename stem. */
 export function fileStem(value: string): string {
   const cleaned = value

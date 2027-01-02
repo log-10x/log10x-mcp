@@ -51,6 +51,7 @@ import {
   type ServiceBudgetInput,
   type SeverityRules,
 } from '../lib/policy-loader.js';
+import { shName, shQuote } from '../lib/siem/export-plan/_shared.js';
 import { ELASTIC_KEEP_HOT_DAYS } from '../lib/offload-recipes.js';
 
 // ─── constants ────────────────────────────────────────────────────────────────
@@ -849,11 +850,11 @@ function buildApplyInstructions(session: RecurringWizardSession, opts: PolicyOpt
         `   kubectl apply -f log10x-cronjob.yaml`,
         `   \`\`\``,
         `3. The CronJob runs on schedule \`${cronExpr}\` (UTC).`,
-        `4. Verify it registered: \`kubectl get cronjob -n ${opts.namespace ?? 'log10x'} log10x-recurring\``,
+        `4. Verify it registered: \`kubectl get cronjob -n ${shName(opts.namespace ?? 'log10x', '<namespace>')} log10x-recurring\``,
         `5. Trigger a manual test run:`,
         `   \`\`\`bash`,
-        `   kubectl create job --from=cronjob/log10x-recurring log10x-test-tick -n ${opts.namespace ?? 'log10x'}`,
-        `   kubectl logs -n ${opts.namespace ?? 'log10x'} -l job-name=log10x-test-tick`,
+        `   kubectl create job --from=cronjob/log10x-recurring log10x-test-tick -n ${shName(opts.namespace ?? 'log10x', '<namespace>')}`,
+        `   kubectl logs -n ${shName(opts.namespace ?? 'log10x', '<namespace>')} -l job-name=log10x-test-tick`,
         `   \`\`\``,
       ].join('\n');
 
@@ -914,7 +915,7 @@ function buildApplyInstructions(session: RecurringWizardSession, opts: PolicyOpt
         ``,
         `1. **Upload \`policy.yaml\`** to the config plane:`,
         `   \`\`\`bash`,
-        `   aws s3 cp policy.yaml ${opts.config_plane}/policy.yaml`,
+        `   aws s3 cp policy.yaml ${shQuote(`${opts.config_plane}/policy.yaml`)}`,
         `   \`\`\``,
         `2. **Store the API key** in Secrets Manager:`,
         `   \`\`\`bash`,
@@ -947,8 +948,8 @@ function buildHotTierApplyInstructions(opts: PolicyOptions, cronExpr: string): s
     'A policy of the account\'s own on `tenx-app` needs a phase after hot at the age a kept line leaves hot (`warm`, `cold`, `frozen` or `delete`), or `hot_retention_hours` in policy.yaml.';
   const reads = 'The run reads the cluster (node stats, ILM and the Receiver\'s indices) and writes nothing to it.';
   if (budgetDelivery(opts.scheduler) === 'configmap') {
-    const ns = opts.namespace ?? 'log10x';
-    const secret = opts.elasticsearch_secret_name ?? 'log10x-elasticsearch';
+    const ns = shName(opts.namespace ?? 'log10x', '<namespace>');
+    const secret = shName(opts.elasticsearch_secret_name ?? 'log10x-elasticsearch', '<secret>');
     return [
       `### Apply instructions: hot-tier run, Kubernetes CronJob`,
       ``,
@@ -990,8 +991,8 @@ function buildRowsApplyInstructions(opts: PolicyOptions, cronExpr: string): stri
     'Install (or re-install) the Receiver with `log10x_advise_install` and `log_destination: "clickhouse"` on engine 1.1.146 or later, where it counts lines (`rateReceiverUnit events`) and records that in the policy files (`regulator-unit`); the run refuses a Receiver recorded as counting bytes. The Receiver\'s Prometheus scrape must land in a Prometheus the run can read (`LOG10X_CUSTOMER_METRICS_URL`).';
   const table = opts.clickhouse_table ?? 'default.otel_logs';
   if (budgetDelivery(opts.scheduler) === 'configmap') {
-    const ns = opts.namespace ?? 'log10x';
-    const secret = opts.clickhouse_secret_name ?? 'log10x-clickhouse';
+    const ns = shName(opts.namespace ?? 'log10x', '<namespace>');
+    const secret = shName(opts.clickhouse_secret_name ?? 'log10x-clickhouse', '<secret>');
     return [
       `### Apply instructions: rows run, Kubernetes CronJob`,
       ``,
@@ -1030,8 +1031,8 @@ function buildBudgetApplyInstructions(opts: PolicyOptions, cronExpr: string): st
   const install =
     'Install (or re-install) the Datadog Receiver with `log10x_advise_install` on engine 1.1.146 or later, where it counts events by default and records that in the policy ConfigMap (`regulator-unit`). The run writes limits in events and refuses, writing nothing, when the Receiver is not recorded as counting events.';
   if (budgetDelivery(opts.scheduler) === 'configmap') {
-    const ns = opts.namespace ?? 'log10x';
-    const secret = opts.datadog_secret_name ?? 'log10x-datadog';
+    const ns = shName(opts.namespace ?? 'log10x', '<namespace>');
+    const secret = shName(opts.datadog_secret_name ?? 'log10x-datadog', '<secret>');
     return [
       `### Apply instructions: budget run, Kubernetes CronJob`,
       ``,

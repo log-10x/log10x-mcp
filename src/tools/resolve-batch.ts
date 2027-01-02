@@ -25,6 +25,7 @@ import {
 import { computeConcentration, type PatternConcentration } from '../lib/variable-concentration.js';
 import { fmtCount, fmtBytes } from '../lib/format.js';
 import { buildFieldEqualsFilter } from '../lib/retriever-expr.js';
+import { shQuote } from '../lib/siem/export-plan/_shared.js';
 import { renderNextActions, type NextAction } from '../lib/next-actions.js';
 import { type StructuredOutput } from '../lib/output-types.js';
 import { buildNotConfiguredEnvelope } from '../lib/not-configured.js';
@@ -640,8 +641,9 @@ export function buildNextActions(p: PatternConcentration, environment?: string):
         `call \`log10x_retriever_query({ pattern: '${p.symbolMessage}', filters: [${JSON.stringify(filter)}] })\` to retrieve all historical events concentrated on ${slot}=${truncate(val, 40)} (requires Retriever tier).`
       );
     }
+    const query = `@${slot}:"${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`;
     actions.push(
-      `native Datadog follow-up: \`dog log search '@${slot}:"${val.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"' --from now-24h\`: filters to the dominant variable concentration directly in the SIEM.`
+      `native Datadog follow-up: \`dog log search ${shQuote(query)} --from now-24h\`: filters to the dominant variable concentration directly in the SIEM.`
     );
   }
 

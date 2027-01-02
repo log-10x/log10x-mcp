@@ -18,6 +18,8 @@
  * honestly rather than guessing service paths.
  */
 
+import { shName } from '../siem/export-plan/_shared.js';
+
 export type InstallMethod = 'k8s' | 'host';
 
 /**
@@ -80,8 +82,8 @@ export const POLICY_CONFIGMAP = 'log10x-action-intent';
 export const ACTIONS_FILE_NAME = 'log10x-actions.csv';
 
 function k8sApplyCaps(ctx: CmdCtx): string[] {
-  const ns = ctx.namespace ?? FILL_ME_NS;
-  const wl = ctx.workload ?? FILL_ME_WORKLOAD;
+  const ns = shName(ctx.namespace, FILL_ME_NS);
+  const wl = shName(ctx.workload, FILL_ME_WORKLOAD);
   return [
     `kubectl -n ${ns} create configmap ${POLICY_CONFIGMAP} --from-file=caps.csv=${ctx.capsFileName} \\`,
     `  --from-file=actions.csv=${ctx.actionsFileName ?? ACTIONS_FILE_NAME} --dry-run=client -o yaml | kubectl apply -f -`,
@@ -90,8 +92,8 @@ function k8sApplyCaps(ctx: CmdCtx): string[] {
 }
 
 function k8sUndoCaps(ctx: CmdCtx): string[] {
-  const ns = ctx.namespace ?? FILL_ME_NS;
-  const wl = ctx.workload ?? FILL_ME_WORKLOAD;
+  const ns = shName(ctx.namespace, FILL_ME_NS);
+  const wl = shName(ctx.workload, FILL_ME_WORKLOAD);
   return [
     `kubectl -n ${ns} delete configmap ${POLICY_CONFIGMAP}`,
     `kubectl -n ${ns} rollout restart daemonset ${wl}`,
@@ -99,7 +101,7 @@ function k8sUndoCaps(ctx: CmdCtx): string[] {
 }
 
 function k8sCheckDns(ctx: CmdCtx): string[] {
-  const ns = ctx.namespace ?? FILL_ME_NS;
+  const ns = shName(ctx.namespace, FILL_ME_NS);
   return [
     `kubectl -n ${ns} run log10x-dnscheck --rm -it --image=busybox --restart=Never -- \\`,
     `  sh -c 'nslookup <failing-hostname>'`,
