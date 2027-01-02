@@ -59,7 +59,7 @@ export const backfillMetricSchema = {
     .describe('How to aggregate events within each bucket. `count` is the default and matches the "how many events happened" question.'),
   from: z
     .string()
-    .describe('Start of the backfill window: ISO8601 (`2026-01-15T00:00:00Z`) or relative (`now-90d`; units `s`, `m`, `h`, `d`, `w`).'),
+    .describe('Start of the backfill window: ISO8601 (`2026-01-15T00:00:00Z`) or relative (`now-90d`; units `ms`, `s`, `m`, `h`, `d`, `w`).'),
   to: z
     .string()
     .default('now')

@@ -37,8 +37,8 @@ import { randomUUID } from 'node:crypto';
 import { promisify } from 'node:util';
 import type { EnvConfig } from './environments.js';
 import { attachDiagnostics, pollQueryTrail, trailStopDecision, type TrailStop, type RetrieverQueryDiagnostics } from './retriever-diagnostics.js';
-import { normalizeRetrieverSearch } from './retriever-search.js';
-import { toRetrieverOffset } from './retriever-expr.js';
+import { includesText, normalizeRetrieverSearch } from './retriever-search.js';
+import { parseRelativeTime } from './retriever-expr.js';
 import { isLambdaFunctionUrl, signedLambdaUrlPost } from './lambda-url-sign.js';
 import { diagnoseQuery, diagnoseEmptyQuery, diagnoseFromStats, type DoneMarker, type QueryDiagnosis } from './query-funnel.js';
 import { narrowWindow, recentFallbackWindow } from './query-probe.js';
@@ -382,7 +382,7 @@ export function buildPatternSearch(pattern: string): string {
  */
 export function buildArchiveHashSearch(hash: string): string {
   const safe = hash.trim().replace(/"/g, '');
-  return `includes(text, "${safe}")`;
+  return includesText(safe);
 }
 
 export interface RetrieverEvent {
@@ -891,22 +891,8 @@ export function normalizeTimeExpression(expr: string): string {
   // CronJob-dispatched query bodies use `$=now("-5m")` /
   // `$=now()` and run correctly; the same bodies without the prefix get
   // silently dropped (client-side root cause).
-  if (trimmed === 'now') return '$=now()';
-
-  const rel = trimmed.match(/^now\s*([+-])\s*(\d+)\s*([A-Za-z]+)$/);
-  if (rel) {
-    const offset = toRetrieverOffset(rel[2], rel[3]);
-    return `$=now("${rel[1]}${offset.amount}${offset.unit}")`;
-  }
-
-  // now("-1h") or $=now("-1h"): convert the unit and ensure the eval prefix.
-  if (/^(\$=)?now\s*\(/.test(trimmed)) {
-    const converted = trimmed.replace(/(\d+)\s*([A-Za-z]+)/g, (_match, amount: string, unit: string) => {
-      const offset = toRetrieverOffset(amount, unit);
-      return `${offset.amount}${offset.unit}`;
-    });
-    return converted.startsWith('$=') ? converted : `$=${converted}`;
-  }
+  const relative = parseRelativeTime(trimmed);
+  if (relative) return relative.expression;
 
   // Pure digit string — already epoch millis, pass through as a literal
   // (no $= prefix — the engine treats plain millis as a value, not JS).
@@ -1655,7 +1641,7 @@ export async function runRetrieverQuery(
   //   name           — logical query name, used as the stream handle
   //   from / to      — must be `$=now(...)` runtime-eval form or epoch ms
   //   search         — Bloom-filter-level (fast, index-scoped)
-  //   filters        — post-filter expressions (in-memory after decode)
+  //   filters        - post-filter expressions (in-memory after decode)
   //   writeResults   — gates JSONL output to the `qr/{queryId}/` prefix
   //   id             — correlation key the MCP uses to poll S3 markers
   //

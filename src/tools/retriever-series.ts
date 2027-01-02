@@ -72,7 +72,7 @@ export const retrieverSeriesSchema = {
   from: z
     .string()
     .describe(
-      'Start of the query window. ISO8601, epoch millis, or relative (`now-1h`, `now-7d`, `now-30d`; units `s`, `m`, `h`, `d`, `w`).'
+      'Start of the query window. ISO8601, epoch millis, or relative (`now-1h`, `now-7d`, `now-30d`; units `ms`, `s`, `m`, `h`, `d`, `w`).'
     ),
   to: z.string().default('now').describe('End of the query window. Same grammar as `from`. Default `now`.'),
   filters: z
@@ -182,9 +182,14 @@ export async function executeRetrieverSeries(
   // window) become structured chassis envelopes carrying status='error'
   // and error_type='schema_invalid' so an agent branches on the typed
   // error instead of getting an MCP protocol exception.
+  const nowMs = Date.now();
+  let fromMs: number;
+  let toMs: number;
   try {
     normalizeTimeExpression(args.from);
     normalizeTimeExpression(args.to);
+    fromMs = timeExprToMs(args.from, nowMs);
+    toMs = timeExprToMs(args.to, nowMs);
   } catch (e) {
     return buildChassisErrorEnvelope({
       tool: 'log10x_retriever_series',
@@ -205,9 +210,6 @@ export async function executeRetrieverSeries(
     });
   }
 
-  const nowMs = Date.now();
-  const fromMs = timeExprToMs(args.from, nowMs);
-  const toMs = timeExprToMs(args.to, nowMs);
   if (toMs <= fromMs) {
     return buildChassisErrorEnvelope({
       tool: 'log10x_retriever_series',

@@ -87,7 +87,7 @@ export const retrieverQuerySchema = {
   from: z
     .string()
     .describe(
-      'Start of the query window. Accepts ISO8601 (`2026-01-15T00:00:00Z`), epoch millis, or relative (`now-1h`, `now-24h`, `now-7d`; units `s`, `m`, `h`, `d`, `w`). Normalized to the engine\'s `now("-1h")` form before dispatch.'
+      'Start of the query window. Accepts ISO8601 (`2026-01-15T00:00:00Z`), epoch millis, or relative (`now-1h`, `now-24h`, `now-7d`; units `ms`, `s`, `m`, `h`, `d`, `w`). Normalized to the engine\'s `now("-1h")` form before dispatch.'
     ),
   to: z
     .string()
